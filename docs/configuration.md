@@ -870,6 +870,11 @@ identical candidates suppress warnings; reverting to applied settings clears
 pending state. Credential value changes participate in private memory comparison;
 no secret comparison digest is persisted or published. Invalid reloads keep the
 last-known-good workflow and leave applied/pending exporter settings unchanged.
+If an exporter auth variable is removed from the project `.env` after startup,
+the reload reports the unresolved reference while dispatch continues using that
+last-known-good workflow. Worker startup validates credential names without
+resolving exporter values; previously registered exporter credential names remain
+stripped from worker, hook and publish environments until restart.
 
 Committed project status and `/api/v1/state` have an additive `telemetry` field:
 `enabled`, `state`, `supportedSignals`, safe `applied`/`pending` descriptors,
@@ -910,10 +915,11 @@ maps replace the whole lower-precedence map. Invalid selected protocols or empty
 transport values fail instead of falling back. URLs reject credentials, queries
 and fragments; headers reject reserved names, duplicate names and CR/LF.
 
-The orchestrator invokes the owner resolver before dispatch and checks the
-post-hook project environment again before worker spawn. Owner validation faults
-follow the invalid-workflow reload path: they are reported without interrupting
-other run reconciliation or replacing the last-known-good workflow. It strips
+The orchestrator invokes the owner resolver during startup and workflow reload
+validation. Worker spawn validates exporter credential names only and does not
+resolve exporter values again. Owner validation faults follow the
+invalid-workflow reload path: they are reported without interrupting other run
+reconciliation or replacing the last-known-good workflow. It strips
 header auth reference names from final worker and hook environments after project `.env`,
 process, and explicit merges. Arbitrary names such as `COLLECTOR_AUTH` are covered,
 along with `OTEL_EXPORTER_OTLP_*HEADERS`, `*CLIENT_KEY`, and
