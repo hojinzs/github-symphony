@@ -2,7 +2,8 @@
 
 Internal repository extension for #1008 (C04, Epic #983), separate from the
 per-project `@gh-symphony/control-plane` HTTP server. Requires Node.js 24 on
-Linux/macOS. No fleet command or listener is installed by this package.
+Linux/macOS. C23 (#1089) supplies the production listener and foreground lifecycle
+through the shared `gh-symphony control-plane run --config <file>` command.
 
 ## Configuration and storage
 
@@ -62,7 +63,7 @@ operator audit request IDs are NULL because these methods have no request identi
 Exchange audits the new agent identity and the supplied enrollment request ID. Audits contain no raw
 tokens or credentials and commit with the mutation. These library methods are a
 trusted server boundary: consuming browser routes must resolve their actor with
-`createBrowserSecurity` before invoking them. No HTTP listener is provided here.
+`createBrowserSecurity` before invoking them. `startFleetServer` supplies this boundary in production.
 
 ## Browser access boundary
 
@@ -160,8 +161,11 @@ Actor/key deduplication happens before availability checks. A replay returns the
 original acceptance receipt (command ID and `accepted`), even if the durable
 command has since completed; `getCommand` supplies its current outcome.
 Different project/operation reuse conflicts. Fresh submissions reject offline,
-unmanaged, invalid, unsupported and revoked targets, outstanding project work
-and more than four active/unresolved commands per environment.
+unmanaged, unsupported and revoked targets, outstanding project work
+and more than four active/unresolved commands per environment. Workflow validity
+is required only for start (CP-03, C07 #1011). Stop remains eligible for an invalid
+workflow; the local adapter still verifies process ownership, expected target,
+exit and released locks before reporting success.
 
 Schema v2 enforces one outstanding command per project, including unresolved
 unknown records. A first claim and the 30-second expiry race in one immediate
@@ -201,7 +205,8 @@ at least 90 days after its receipt audit, even when its observation is older.
 Unresolved command records and their
 audits remain fenced and retained. History is newest-first with bounded pages
 and project-bound command-ID cursors. Pruned cursors are rejected explicitly.
-No new fleet listener or CLI command is shipped by this library slice.
+C07 remains a service library; the production listener and CLI are assembled by
+the separate C23 `/runtime` entry described below.
 
 The [C07 implementation plan](../../docs/designs/2026-10-09-control-plane-c07-plan.md)
 records the package boundaries. After `pnpm build`, run
@@ -399,6 +404,60 @@ Verification: `node e2e/fleet-projects-e2e.mjs` and
 enrollment, session, inventory and route services; the loopback HTTP fixture
 does not claim native lifecycle or production HTTPS deployment validation.
 
+### Lifecycle presentation compositions (C17)
+
+`src/command-pages.ts` contains typed command history, CommandProgress,
+RecoveryPanel and start/stop/unresolved-closure confirmation compositions.
+They consume protocol `CommandRecord` values separately from C16 project
+observations: accepted/executing never changes process state, superseded targets
+do not imply replacement-process termination, and audited closure preserves
+unknown with actor/time/reason. Unresolved recovery offers no replay control.
+`CommandContext.disabledReasons` carries service-owned admission reasons in
+addition to observation eligibility. Forms describe intent only; the consuming
+private fleet route must authenticate CSRF, validate input and recheck command
+admission. These compositions do not change the per-project web server. Graphite responsive styles cover desktop, tablet and phone widths.
+
+`createCommandRoutes(commands, browserSecurity, { context })` supplies the private
+fleet mount for GET `/projects/:id/commands`, `/projects/:id/commands/start|stop`
+and `/commands/:id`, and POST `/projects/:id/commands`,
+`/commands/:id/closure-confirmation` and `/commands/:id/close-unresolved`.
+Compose it with C16 `createProjectRoutes` using `commandProjectLinks` and serve
+both dispatchers on the private fleet listener. `context` provides current C06
+observations, environment name and backend admission reasons. C07 rechecks
+admission and persists command identity; this route never executes lifecycle
+operations itself. GET confirmations do not submit commands.
+
+The listener must parse bounded form bodies and reject duplicate keys, pass
+canonical Origin/cookie headers unchanged, and return the dispatcher's security
+headers. Each mutation requires an actual C04 browser session and matching CSRF.
+Session records keep only CSRF digests; a per-process HMAC key derives stable
+tokens for valid cookie holders. Restart invalidates these in-memory sessions.
+The command service, routes and form share one closure-reason byte limit.
+Command GETs reuse a valid browser cookie session without extending its deadline,
+so forms in other tabs and cancelled closure confirmations remain valid. Missing
+or expired sessions receive a new cookie. Closure reasons are limited to 2048
+UTF-8 bytes before review; the textarea also caps input at 2048 characters.
+The unresolved closure review issues an expiring receipt bound to command,
+reason, CSRF and cookie. Direct, changed or expired confirmation is rejected;
+restart discards these receipts without changing durable commands. Native dialog
+enhancement explicitly wraps Tab and Shift+Tab focus, places initial focus on Cancel, supports Escape, and
+returns to the action anchor. Without enhancement the confirmation is still an
+explicit native POST form. Unknown outcomes offer no replay action.
+
+Native forms use `Referrer-Policy: same-origin` so Chromium retains the exact
+Origin on POST while cross-origin referrers remain suppressed. The C04 exact
+Origin check is unchanged. Command progress is refreshed explicitly through the
+Refresh link; unknown has no retry or replacement intent. Invalid workflow
+validation blocks Start but does not prevent an otherwise eligible Stop.
+
+C17 verification: [TC-34](../../e2e/scenarios/34-fleet-command-ui.md) covers
+21 real HTTPS assertions/probes plus native Chromium's 13 assertions/probes,
+including all approved command/recovery states and extra admission/error scenes at 1440/1024/390. Run
+`node e2e/fleet-command-ui-e2e.mjs`, `node e2e/fleet-command-ui-mutations.mjs`
+and `./e2e/run-fleet-command-ui-e2e.sh` after building. Native browser setup and
+artifact mutation commands are in the TC. Process observations and C08 result
+records are independent fixtures; no native lifecycle claim follows.
+
 ### Run/log presentation state (C18)
 
 `src/run-log-model.ts` owns browser-local bounded log state for a known
@@ -448,3 +507,121 @@ Docker. The real-browser walkthrough and copied-browser-artifact probes use
 see TC-34 in AGENT_TEST.md for external Playwright setup. Browser evidence covers
 native controls, visible focus, inert text, offline/expiry/reset recovery and
 1440/1024/390 geometry. Native service isolation remains outside C18.
+
+## Environment connection UI (C15)
+
+`createEnvironmentRoutes(enrollment, browserSecurity, { publicOrigin,
+projectCounts, now? })` supplies the private fleet `/environments` page, local
+assets, `/environments/state` polling and per-environment `/connection` reads.
+The listener supplies bounded, duplicate-key-free JSON and passes Origin,
+cookie and `X-CSRF-Token` headers as `origin`, `cookie`, `csrfToken`. POST
+`/environments` accepts only `{ name }`; POST `/environments/:id/regenerate`
+accepts `{}` for an unused enrollment or explicit replacement after revocation; POST `/environments/:id/revoke`
+requires `{ acknowledged: true }`. Every mutation validates the existing C04
+same-origin browser session. Reads never create or regenerate a token.
+
+Mount this dispatcher on the consuming fleet HTTPS listener alongside project
+routes, supplying `{ environments: "/environments" }` in their links. It does
+not start a listener or change the shipped per-project `--web` service.
+`projectCounts()` returns an inventory-owned map: missing means unknown, and a
+known zero is displayed as zero. Supply counts only from complete authenticated
+inventory; transport success never depends on project readiness. Count-read failures
+fall back to unknown after enrollment mutations, so inventory outages cannot
+prevent revocation, connection reads or the environment list.
+
+The Graphite list and connection dialog support keyboard focus containment,
+Escape/close focus restoration, explicit clipboard success and manual fallback,
+expiry cleanup and automatic current-session first-signal transitions. Creation
+persists a name-only record. Closing clears the displayed secret and preserves
+the record; reopening offers a fresh token rather than recovering the old one.
+Tokens expire after ten minutes and are copied separately from
+`gh-symphony agent setup --server '<configured-origin>'`, then pasted into the
+hidden terminal prompt. Enrolled hosts resume with their saved identity;
+regeneration never replaces an enrolled identity. Revocation ends management
+access while local execution continues. Browser session expiry requires page
+reload to renew the CSRF session; failed mutations are never automatically replayed.
+Successful list refresh clears stale alerts and retry controls. Online connection
+links use the project route’s `environment` filter. The revoked dialog does not
+offer token regeneration; explicit replacement calls follow the enrollment
+service’s transactional policy and never bypass the enrolled-identity guard.
+
+Linux requires current-user systemd and linger for boot/logout operation; macOS
+uses a login LaunchAgent. This UI does not install or validate native services.
+[TC-35](../../e2e/scenarios/35-fleet-environments.md) records HTTPS, browser,
+responsive and mutation verification separately from actual native OS acceptance.
+
+## Runnable configuration contract (C23)
+
+`loadRunnableFleetConfig(file)` from `@gh-symphony/fleet-control-plane/runtime` loads the separate fleet YAML file; it does not
+read or alter a project's `WORKFLOW.md`. The production listener and CLI wiring are supplied in C23 (#1089). The
+configuration contract is:
+
+```yaml
+publicOrigin: https://symphony.lan:4690
+# Defaults: dataDir: ~/.gh-symphony-control-plane (expanded from the service user's home)
+#           bindAddress: 127.0.0.1
+#           port: 4690
+dataDir: /home/operator/.gh-symphony-control-plane
+bindAddress: 127.0.0.1
+port: 4690
+transport:
+  mode: tls
+  certFile: ./tls/server-chain.pem
+  keyFile: ./tls/server-key.pem
+  # caFile: ./tls/private-ca.pem  # optional TLS CA material
+```
+
+TLS file paths resolve relative to the YAML file, while `dataDir` must be
+absolute. Unknown fields, duplicate YAML keys, invalid ports and non-HTTPS
+origins are rejected. Only literal loopback, RFC1918 IPv4 or IPv6 ULA binds are
+supported; wildcard/public binds and DNS bind names are rejected. Port conflicts
+must fail rather than select another port.
+
+For a trusted local reverse proxy terminating HTTPS, use
+`transport: { mode: trusted-proxy }`, with `bindAddress` restricted to
+`127.0.0.1` or `::1`. The configured `publicOrigin` remains the externally visible
+HTTPS origin. The operator must restrict access to the proxy to the private
+network, preserve the public host/origin, and prevent bypass of the HTTPS
+boundary. This first release has no human login: network access grants operator
+access. Agent clients must trust the private CA separately; CA configuration is
+not a substitute for agent enrollment/session authentication.
+
+## Production listener and lifecycle (C23)
+
+The `/runtime` entry keeps transport/YAML out of pure service consumers.
+`startFleetServer(file)` composes enrollment, sessions, observations, lifecycle
+commands, bounded reads and Environments/Projects/Runs pages on one private
+listener. It returns an idempotent asynchronous `close()` method.
+`runFleetControlPlane(file)` adds foreground SIGINT/SIGTERM handling and emits a
+single JSON `fleet-ready` event after successful bind and recovery. `GET /healthz`
+returns `{"status":"ready"}`. All requests, including health, require the Host
+header of the configured public origin. Behind a proxy, preserve that Host and
+the browser Origin; arbitrary forwarded identity headers are never trusted.
+
+Browser mutations require the configured Origin and the session CSRF token
+(header for JSON, hidden field for command forms). Agent endpoints reject browser
+cookies/Origin and require their own bearer credential, derived enrolled agent
+identity and exclusive session. Browser JSON/form and unauthenticated enrollment
+bodies are capped at 16 KiB. Browser duplicate fields are rejected; agent bodies
+use the protocol JSON parser semantics, with other agent bodies capped at 4 MiB.
+No permissive CORS headers are emitted. Empty inventories
+are accepted for the first authenticated signal; the separate project identity
+allocation route (#1061) is not added here.
+
+No port fallback is attempted. Storage permissions, TLS files/certificate errors
+and bind failures stop startup with diagnostics. Recovery happens only after the
+bind succeeds, so a conflicting startup cannot expire the running listener's
+sessions. Shutdown cancels long polls, stops accepting requests, drains handlers
+(with a five-second connection deadline, including unfinished TLS handshakes) and closes SQLite before returning.
+Restart preserves environments and invalidates prior sessions; agents reconnect
+using their saved enrollment credential. Stop the process and wait for exit
+before copying the database for backup.
+
+C23's [TC-36 production subprocess scenario](../../e2e/scenarios/36-fleet-listener.md)
+runs the built CLI, real HTTPS/SQLite, actual CLI agent setup and first signal,
+restart, shutdown and trusted proxy. Its native service manager is an independent
+OS peer, not a native-supervision acceptance claim. Run
+`node e2e/fleet-listener-e2e.mjs` and `node e2e/fleet-listener-mutations.mjs` after
+building, or `bash e2e/run-fleet-listener-e2e.sh` for Linux Docker. Report host OS
+and container evidence separately. Completed empty current-session inventories
+show zero projects; incomplete inventories remain unknown.

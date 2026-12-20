@@ -230,6 +230,10 @@ candidate listing only; they do not make an already-running issue non-routable
 or stop its worker. Use `required_labels` when the label must remain true
 throughout a run.
 
+GitHub logs pickup-label exclusions as `pickupLabel` in the single
+`tracker-dispatchability-derived` event, including with repository scope `"*"`
+and assigned-only mode disabled. Earlier eligibility reasons keep precedence.
+
 ## Label and Timestamp Normalization
 
 Core normalizes workflow pickup labels and tracker-provided labels before label
@@ -800,6 +804,10 @@ values from leaking into new runs.
 
 ### OTLP workflow policy
 
+Release decision: [accepted ADR](adr/2026-10-19_workflow-owned-otlp-export.md).
+Independent delivery, Collector and performance evidence is indexed in the
+[release verification record](reports/2026-10-19-otlp-release-verification.md).
+
 The optional `observability.otlp` mapping is parsed structurally by the shared
 workflow parser. It defaults to disabled; ambient `OTEL_*` variables do not
 enable export. The orchestrator contains a pinned official Logs SDK and bounded
@@ -820,6 +828,23 @@ observability:
     headers:
       Authorization: $COLLECTOR_AUTH
 ```
+
+Signal endpoints are exact URLs. For a Collector behind a path prefix, use:
+
+```yaml
+observability:
+  otlp:
+    enabled: true
+    logs:
+      endpoint: https://collector.example.net/tenant/v1/logs
+    metrics:
+      endpoint: https://collector.example.net/tenant/v1/metrics
+```
+
+This does not append another signal suffix. With a general endpoint of
+`https://collector.example.net/tenant`, the paths become `/tenant/v1/logs` and
+`/tenant/v1/metrics`. Configure authentication with dedicated references as in
+the first example; never place secrets in committed URLs.
 
 Set `COLLECTOR_AUTH` in the project's protected `.env` or process environment;
 use a dedicated name distinct from tracker/agent credentials. Logs and Metrics
@@ -845,6 +870,11 @@ identical candidates suppress warnings; reverting to applied settings clears
 pending state. Credential value changes participate in private memory comparison;
 no secret comparison digest is persisted or published. Invalid reloads keep the
 last-known-good workflow and leave applied/pending exporter settings unchanged.
+If an exporter auth variable is removed from the project `.env` after startup,
+the reload reports the unresolved reference while dispatch continues using that
+last-known-good workflow. Worker startup validates credential names without
+resolving exporter values; previously registered exporter credential names remain
+stripped from worker, hook and publish environments until restart.
 
 Committed project status and `/api/v1/state` have an additive `telemetry` field:
 `enabled`, `state`, `supportedSignals`, safe `applied`/`pending` descriptors,
@@ -881,14 +911,17 @@ overlaid by process values). Transport precedence is signal YAML, general YAML,
 signal environment, general environment, then default. Endpoint defaults are
 absent; protocol defaults to `http/protobuf`, headers to empty. General endpoints
 append `/v1/logs` or `/v1/metrics`; signal endpoints are complete URLs. Header
-maps replace the whole lower-precedence map. Invalid selected protocols or empty
-transport values fail instead of falling back. URLs reject credentials, queries
+maps replace the whole lower-precedence map. Empty or whitespace-only ambient
+`OTEL_EXPORTER_OTLP_*` values are unset and fall through to the next precedence
+level. Empty YAML transport strings (including resolved references) and invalid
+selected protocols remain errors. URLs reject credentials, queries
 and fragments; headers reject reserved names, duplicate names and CR/LF.
 
-The orchestrator invokes the owner resolver before dispatch and checks the
-post-hook project environment again before worker spawn. Owner validation faults
-follow the invalid-workflow reload path: they are reported without interrupting
-other run reconciliation or replacing the last-known-good workflow. It strips
+The orchestrator invokes the owner resolver during startup and workflow reload
+validation. Worker spawn validates exporter credential names only and does not
+resolve exporter values again. Owner validation faults follow the
+invalid-workflow reload path: they are reported without interrupting other run
+reconciliation or replacing the last-known-good workflow. It strips
 header auth reference names from final worker and hook environments after project `.env`,
 process, and explicit merges. Arbitrary names such as `COLLECTOR_AUTH` are covered,
 along with `OTEL_EXPORTER_OTLP_*HEADERS`, `*CLIENT_KEY`, and
@@ -903,19 +936,61 @@ need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no
 credential broker and does not activate network export.
 
-`OTEL_SDK_DISABLED=true` vetoes enabled policy. Disabled policy resolves no
-references and ignores invalid ambient transport settings. Resources merge
-`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SERVICE_NAME`, then YAML; secret-bearing
-resources are rejected by the existing redactor, with only the offending key
-named in the error. Reserved identity key conflict validation and the 16 custom-key
-limit are validated by the SDK-free owner before last-known-good persistence and
-rechecked by orchestrator-owned providers (see the
+`OTEL_SDK_DISABLED` is trimmed and compared case-insensitively with `true` to
+veto enabled policy. Disabled policy resolves no references and ignores invalid
+ambient transport settings. YAML `resource_attributes` stay strict: secret-like
+attributes, reserved identity conflicts, forbidden issue/run/session/turn key
+segments and more than 16 custom keys remain validation errors.
+
+Ambient resources cannot invalidate otherwise valid workflow policy. A malformed
+`OTEL_RESOURCE_ATTRIBUTES` list (including trailing commas, duplicate keys or
+invalid percent encoding) is discarded in full; blank values are unset. Individual
+ambient attributes from that list or `OTEL_SERVICE_NAME` are discarded when they
+use runtime-reserved identity keys, forbidden key segments, or trigger secret
+redaction. YAML attributes take precedence and reserve their share of the 16-key
+custom limit; remaining ambient entries are admitted in list order up to that
+limit. Overflow entries are discarded. Runtime `service.name` stays `gh-symphony`.
+Doctor and status report discarded key names and fixed reasons, never discarded
+values. Diagnostic-only reloads refresh these notices without requiring restart.
+
+This intentionally aligns empty-environment and malformed-resource handling with
+the [OpenTelemetry environment-variable specification](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/).
+Workflow precedence, opt-in activation and the stricter resource identity/secret
+policy remain repository extensions; this does not alter the upstream Symphony
+specification. SDK-free owner validation runs before last-known-good persistence
+and is rechecked by orchestrator-owned providers (see the
 [design’s Resource identity section](designs/2026-10-04-otlp-export-design.md#resource-identity)).
 Safe diagnostics contain only
 endpoint, protocol, header names, resource metadata, auth-reference names and
 unsupported environment names, never header values. Resolved transports belong
 in owner-local memory. The shared loader retains its hashed environment digest
 and last-known-good structural policy, without resolving exporter credentials.
+
+### OTLP token support and cardinality
+
+Codex measured absolute token totals, including valid zero, are eligible for
+export. Missing/unknown provenance omits token series; it is not a measured zero.
+Claude print usage is not interpreted and does not create token series. The
+`symphony.tokens.supported{runtime="codex"}=1` and
+`symphony.tokens.supported{runtime="claude"}=0` gauge points distinguish runtime
+support from observed usage; see the
+[metric projection catalog](architecture.md#6-observability--events-and-status-surfaces).
+
+Metric attributes use fixed bounded enums rather than issue/run/session/turn IDs,
+model names or arbitrary tracker labels. For example, aggregate running counts
+by project/process resource identity rather than adding `issue_id=998` as a
+metric label. Put correlation IDs in structured Logs. At most 16 custom scalar
+resource keys are allowed; reserved identity keys do not count toward this limit.
+Reserved identity keys are accepted when they match the runtime-owned value and
+rejected when they conflict; `service.instance.id` is always rejected.
+Issue/run/session/turn resource keys are always rejected. Each owner has a fresh
+process UUID: select the latest incarnation per project for history gauges rather than summing across UUIDs.
+`total` tokens are an alternative aggregate; do not add them to input/output.
+
+Graceful shutdown is a bounded best effort, not a delivery acknowledgement.
+The shared five-second deadline may discard queued/in-flight telemetry; forced
+termination may lose all pending export. Durable local records survive according
+to local storage policy, but they are never replayed into OTLP on restart.
 
 The internal [management protocol](../packages/management-protocol/README.md)
 package exports fixed v1 wire/capacity contracts. It introduces no runtime
@@ -1063,6 +1138,11 @@ Symlinked runtime/read targets are rejected. Missing runtime/history/log data
 reports unavailable rather than false empty success. The first-release raw-log
 trust boundary applies; metadata projection does not redact arbitrary log text.
 
+Doctor shares the runtime’s SDK-free OTLP credential ownership and resource validation.
+Remediation reports fixed validation reasons without endpoint or header values; unknown
+errors retain generic guidance. Custom resource values must be finite scalars, and
+`service.instance.id` is reserved for the runtime. Disabled checks never probe OTLP.
+
 OTLP CLI validation uses the managed project's effective environment with the
 same resolver as startup. `doctor --otlp-probe` connects only when
 `observability.otlp.enabled` is true and `OTEL_SDK_DISABLED` does not veto it;
@@ -1193,3 +1273,113 @@ Call `install()` and `start()` with the updated absolute executable and
 entrypoint paths. Keep the existing config and private data directory: this
 repair preserves enrollment, allowlist and journal data and does not stop
 managed project orchestrators. Installation requires an executable `nodePath`.
+
+### Fleet lifecycle UI composition (C17)
+
+C17 adds no workflow setting, product environment variable or CLI flag. The
+private fleet listener composes `createCommandRoutes` with C04 browser security,
+C07 command storage and a trusted context provider for C06 observations and
+backend admission reasons; `commandProjectLinks` connects C16 navigation. Serve
+both dispatchers and preserve their response headers. Parse bounded form bodies
+and reject duplicate keys before dispatch. Command pages use same-origin
+referrers for native form Origin verification; cross-origin mutation remains
+rejected. Command GETs reuse unexpired browser sessions without renewing their
+deadline; closure review rejects reasons over 2048 UTF-8 bytes before issuing
+a receipt. Short-lived closure review receipts are discarded on restart without
+changing durable unknown outcomes. See the fleet package README and TC-34.
+
+### Guided agent CLI configuration (C13)
+
+`gh-symphony agent setup --server https://symphony.lan` creates
+`~/.gh-symphony-agent/config.json` once. `agent enroll` creates the same defaults
+without installing a service. Every agent leaf command accepts
+`--agent-config <file>` to select a different private local configuration.
+The file is JSON, version 1, rejects unknown fields, and contains host paths only:
+
+```json
+{
+  "version": 1,
+  "dataDirectory": "/home/operator/.gh-symphony-agent",
+  "projectConfigDir": "/home/operator/.gh-symphony",
+  "nodePath": "/usr/bin/node",
+  "cliPath": "/usr/local/lib/node_modules/@gh-symphony/cli/dist/index.js",
+  "caFile": "/home/operator/private-ca.pem"
+}
+```
+
+All paths must be absolute without control characters. `caFile` is optional;
+when omitted, normal Node.js CA trust applies. A private CA never disables TLS
+verification. The generated executable paths resolve the actual Node binary and
+CLI file, rather than relying on the service PATH. The service entry is the
+bundled `agent-entry.js` next to `cliPath`. On macOS, use the actual user home and
+installed Node/CLI paths; the same JSON schema applies. No environment variables
+are added. The global `--config` is used for `projectConfigDir` only when creating
+defaults; edit this saved local config explicitly for later host changes.
+
+The config file must be a user-owned, single-link regular 0600 file (symlinks
+rejected), bounded to 16 KiB. Its generated containing directory and the agent
+data directory are 0700. `registry.json` retains server-assigned environment/agent
+identity and credential; `commands.json` retains the durable journal. Back up
+these private files together. Never delete journal effect markers to retry work.
+The enrollment token is neither persisted nor accepted as a command-line value.
+
+`setup` checks service prerequisites, resumes/enrolls, installs without starting
+under the owner lock, releases that lock, then starts the service. Installation
+and startup failures retain enrollment for retry. Lower-level `service install`
+only installs; `service start` starts it. Linux/macOS service adapters keep their
+existing absolute-path, ownership and isolation checks. Stop the service before
+editing registrations with `agent project add/list/remove` or running foreground
+recovery: all these commands intentionally share the C03 single-writer lock.
+A conflicting foreground invocation reports the existing owner rather than
+starting a second agent. Service uninstall preserves identity, registrations
+and journal; revocation is a separate server operation.
+
+`AgentRuntimePorts` is a trusted local typed composition port, not a field in this
+file. Until a fleet identity-allocation route is defined, default foreground and
+native entries publish zero-project first signal only; registered inventories
+report `inventory_identity_allocation_unavailable` and retry. Local fixture
+composition supplies server UUIDs to exercise actual inventory/read adapters.
+This explicit incomplete fleet assembly is outside C13 setup/service routing;
+no project UUIDs are minted locally and no new protocol route is invented here.
+
+After a Node.js or CLI upgrade, saved agent `nodePath` and `cliPath` may point
+to removed version-specific files. Re-running setup preserves these paths.
+Stop the agent service, edit only these two absolute paths in the private
+`config.json` (preserving mode 0600 and the data directory), then rerun
+`agent setup --server <existing-origin>` to reinstall and start the service.
+Keep the registry and journal intact so enrollment and registrations resume.
+An unknown `agent project remove <id>` fails with `project_unmanaged`;
+use `agent project list` to find the registered ID.
+
+### Environment connection UI composition (C15)
+
+`createEnvironmentRoutes` consumes the existing fleet `publicOrigin` and C04
+browser security service. It adds no environment variables or workflow keys.
+The private HTTPS listener supplies bounded JSON (reject duplicate keys), exact
+Origin, cookie and `X-CSRF-Token`; mutations require a valid session-bound CSRF
+token. Serve the returned no-store/CSP/security headers without weakening them.
+Use the configured HTTPS origin for the shell-quoted setup command; never put an
+enrollment token in an argument, URL, log or persistent browser storage.
+Inventory-owned project counts are independent from authenticated connectivity;
+a missing count means unknown, while a reported empty inventory is zero. A rejected
+`projectCounts()` read also means unknown and does not block enrollment mutations
+or connection/list reads.
+The dispatcher is a library boundary and is not mounted on per-project `--web`.
+
+### Fleet runnable configuration (C23)
+
+The fleet management plane has a separate YAML configuration contract owned by
+`@gh-symphony/fleet-control-plane` (`loadRunnableFleetConfig` from its `/runtime` entry); it is independent
+of workflow configuration and the per-project `:4680` server. See the
+[fleet package configuration example](../packages/fleet-control-plane/README.md#runnable-configuration-contract-c23).
+It requires an HTTPS `publicOrigin` and explicit `transport.mode` (`tls` with
+`certFile`/`keyFile`, optional `caFile`, or loopback-only `trusted-proxy`).
+`dataDir` defaults to the service user's `~/.gh-symphony-control-plane`,
+`bindAddress` to `127.0.0.1`, and `port` to `4690`. Explicit data paths must be
+absolute; TLS paths resolve relative to the file. Unknown/duplicate fields,
+public/wildcard/DNS bind addresses, insecure origins and invalid ports fail
+validation. No environment variable overrides are introduced. Start the listener with
+`gh-symphony control-plane run --config <file>`. The fleet command scopes
+`--config` to this file; it does not change the per-project configuration directory.
+The ready event and `/healthz` response are emitted only after successful bind
+and session recovery. SIGINT/SIGTERM drains the listener and closes SQLite.

@@ -39,9 +39,10 @@ function link(value: string | undefined, label: string, classes = "") {
 export function projectDocument(
   title: string,
   content: string,
-  links: ProjectLinks = {}
+  links: ProjectLinks = {},
+  area: "projects" | "environments" = "projects"
 ) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${e(title)} · OhMySymphony</title><link rel="stylesheet" href="/fleet-assets/projects.css"><script defer src="/fleet-assets/projects.js"></script></head><body><a class="skip" href="#main">Skip to content</a><div class="shell"><aside class="sidebar"><a class="brand" href="/projects">${icon("imgOhMySymphonyMark")}OhMySymphony</a><span class="muted">WORKSPACE</span><nav aria-label="Workspace"><a class="nav-item" aria-current="page" href="/projects">${icon("imgSymbolLayers")}Projects</a>${link(links.environments, icon("imgSymbolLayers1") + "Environments", "nav-item")}<span class="nav-item">${icon("imgSymbolLayers2")}Commands</span></nav><div class="private"><small>${icon("imgSymbolShieldCheck")} Private network</small><small>Single operator</small></div></aside><div><header class="location">Workspace ${icon("imgSymbolChevronRight")} ${e(title)}<small>Private workspace</small></header><p class="loading notice" role="status">Loading project observations…</p><main id="main">${content}<small>Private workspace · Single operator</small></main></div></div></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${e(title)} · OhMySymphony</title><link rel="stylesheet" href="/fleet-assets/${area}.css"><script defer src="/fleet-assets/${area}.js"></script></head><body><a class="skip" href="#main">Skip to content</a><div class="shell"><aside class="sidebar"><a class="brand" href="/projects">${icon("imgOhMySymphonyMark")}OhMySymphony</a><span class="muted">WORKSPACE</span><nav aria-label="Workspace"><a class="nav-item" ${area === "projects" ? 'aria-current="page"' : ""} href="/projects">${icon("imgSymbolLayers")}Projects</a>${area === "environments" ? `<a class="nav-item" aria-current="page" href="/environments">${icon("imgSymbolLayers1")}Environments</a>` : link(links.environments, icon("imgSymbolLayers1") + "Environments", "nav-item")}<span class="nav-item">${icon("imgSymbolLayers2")}Commands</span></nav><div class="private"><small>${icon("imgSymbolShieldCheck")} Private network</small><small>Single operator</small></div></aside><div><header class="location">Workspace ${icon("imgSymbolChevronRight")} ${e(title)}<small>Private workspace</small></header><p class="loading notice" role="status">Loading project observations…</p><main id="main">${content}<small>Private workspace · Single operator</small></main></div></div></body></html>`;
 }
 function notice(body: string, warning = false) {
   return `<p class="notice${warning ? " warning" : ""}">${e(body)}</p>`;
@@ -155,7 +156,7 @@ function action(
       ? "Lifecycle actions are not connected to this view."
       : undefined);
   const label = kind === "start" ? "Start project" : "Stop project";
-  return `<div>${disabledReason ? `<button disabled aria-describedby="${kind}-reason">${label}</button><small id="${kind}-reason">${e(disabledReason)}</small>` : link(destination, label, "button" + (kind === "stop" ? " destructive" : ""))}</div>`;
+  return `<div id="${kind}-action" tabindex="-1">${disabledReason ? `<button disabled aria-describedby="${kind}-reason">${label}</button><small id="${kind}-reason">${e(disabledReason)}</small>` : link(destination, label, "button" + (kind === "stop" ? " destructive" : ""))}</div>`;
 }
 export function renderProjectDetail(
   project: ObservedProject,

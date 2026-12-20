@@ -30,6 +30,11 @@ COPY --from=build --chown=node:node /app/packages /app/packages
 COPY --from=build --chown=node:node /app/node_modules /app/node_modules
 COPY --from=build --chown=node:node /app/package.json /app/package.json
 
+# C23 production fleet CLI/HTTPS assembly and isolated OS-command peer.
+COPY --from=build --chown=node:node /app/e2e/fleet-listener-e2e.mjs /app/e2e/fleet-listener-e2e.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-listener-mutations.mjs /app/e2e/fleet-listener-mutations.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-listener-os-peer.mjs /app/e2e/fleet-listener-os-peer.mjs
+
 # Copy compiled stub worker
 COPY --from=build --chown=node:node /app/e2e-compiled/stub-worker.js /app/e2e/stub-worker.js
 COPY --from=build --chown=node:node /app/e2e/host-dynamic-tool-e2e.mjs /app/e2e/host-dynamic-tool-e2e.mjs
@@ -66,12 +71,26 @@ COPY --from=build --chown=node:node /app/e2e/lib/json-journal.test.mjs /app/e2e/
 COPY --from=build --chown=node:node /app/e2e/fleet-projects-e2e.mjs /app/e2e/fleet-projects-e2e.mjs
 COPY --from=build --chown=node:node /app/e2e/fleet-projects-mutations.mjs /app/e2e/fleet-projects-mutations.mjs
 
+COPY --from=build --chown=node:node /app/e2e/fleet-command-ui-harness.mjs /app/e2e/fleet-command-ui-harness.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-command-ui-e2e.mjs /app/e2e/fleet-command-ui-e2e.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-command-ui-mutations.mjs /app/e2e/fleet-command-ui-mutations.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-command-ui-browser.mjs /app/e2e/fleet-command-ui-browser.mjs
+
+COPY --from=build --chown=node:node /app/e2e/agent-setup-e2e.mjs /app/e2e/agent-setup-e2e.mjs
+COPY --from=build --chown=node:node /app/e2e/agent-setup-probes.mjs /app/e2e/agent-setup-probes.mjs
+
 COPY --from=build --chown=node:node /app/e2e/fleet-runs-fixture.mjs /app/e2e/fleet-runs-fixture.mjs
 COPY --from=build --chown=node:node /app/e2e/fleet-runs-e2e.mjs /app/e2e/fleet-runs-e2e.mjs
 COPY --from=build --chown=node:node /app/e2e/fleet-runs-browser.mjs /app/e2e/fleet-runs-browser.mjs
 COPY --from=build --chown=node:node /app/e2e/fleet-runs-mutations.mjs /app/e2e/fleet-runs-mutations.mjs
 
 # Copy seed data
+# C15 environment connection UI protocol and browser fixtures.
+COPY --from=build --chown=node:node /app/e2e/fleet-environments-harness.mjs /app/e2e/fleet-environments-harness.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-environments-e2e.mjs /app/e2e/fleet-environments-e2e.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-environments-mutations.mjs /app/e2e/fleet-environments-mutations.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-environments-browser.mjs /app/e2e/fleet-environments-browser.mjs
+
 COPY --chown=node:node e2e/seed /e2e/seed
 
 # Initialize bare git repo for E2E

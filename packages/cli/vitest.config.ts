@@ -10,6 +10,10 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      "@gh-symphony/fleet-control-plane/runtime": resolve(
+        packageRoot,
+        "../fleet-control-plane/src/runtime.ts"
+      ),
       "@gh-symphony/management-agent": resolve(
         packageRoot,
         "../management-agent/src/index.ts"
@@ -30,6 +34,10 @@ export default defineConfig({
       "@gh-symphony/extension-github-workflow": resolve(
         packageRoot,
         "../extension-github-workflow/src/index.ts"
+      ),
+      "@gh-symphony/orchestrator/otlp-validation": resolve(
+        packageRoot,
+        "../orchestrator/src/otlp-validation.ts"
       ),
       "@gh-symphony/orchestrator": resolve(
         packageRoot,

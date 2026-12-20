@@ -532,10 +532,15 @@ failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;
 independent library owners retain the default rejection guard. Construction
 failures report once and exit with code 1, releasing locks and stopping the service.
+If an exporter auth reference stops resolving after startup, reload diagnostics
+report the invalid policy while dispatch continues with the last-known-good
+workflow and exporter credentials remain stripped from child environments.
 Valid OTLP edits require
 restart; additive JSON status reports applied versus pending settings and safe
 exporter health separately from coordination errors. See the
-[OTLP configuration contract](../../docs/configuration.md#otlp-workflow-policy-exporter-support-pending).
+[OTLP configuration contract](../../docs/configuration.md#otlp-workflow-policy).
+
+OTLP release references: [accepted extension ADR](../../docs/adr/2026-10-19_workflow-owned-otlp-export.md) · [release checklist and independent evidence](../../docs/reports/2026-10-19-otlp-release-verification.md) · [token support, cardinality and loss expectations](../../docs/configuration.md#otlp-token-support-and-cardinality).
 
 `gh-symphony doctor` validates the most common first-run prerequisites in one pass. `gh-symphony doctor --smoke` is the recommended final preflight before `gh-symphony project start --project-dir <path> --once`: it resolves the active managed project, reads a target issue through the configured tracker integration, renders `WORKFLOW.md` for that issue, verifies the runtime command, workspace root, and configured hook paths, and exits without dispatching a worker. GitHub projects retain the GitHub Project read path and require `owner/repo#number` for explicit issues; Linear projects read through the Linear adapter, use identifiers such as `DEV-54`, and do not require a GitHub Project binding.
 
@@ -605,34 +610,97 @@ gh-symphony project start --project-dir <path> --once
 
 JSON output includes the resolved auth source as `env` or `gh`.
 
-## Command Reference
+## Shared CLI command tree
 
+The published package is `@gh-symphony/cli`; its executable is `gh-symphony`.
+Use one Node.js 24+ installation per operator on Linux/macOS:
+
+```bash
+npm install -g @gh-symphony/cli
+gh-symphony --version
+gh-symphony version
+gh-symphony --help
+gh-symphony project start --help
+gh-symphony agent setup --help
 ```
-Setup:
-  setup               Generate WORKFLOW.md and initialize the cwd project
-  workflow init       Interactive repository setup wizard
-  workflow validate   Parse and strictly validate WORKFLOW.md
-  workflow preview    Render the final worker prompt from a sample or live issue
-  doctor              Run diagnostics, smoke checks, and optional remediation
-  config show         Show current configuration
-  config set          Set a configuration value
-  config edit         Open config in $EDITOR
 
-Orchestration (project):
-  project list        List cached projects as JSON
-  project start       Start the cwd project folder (`project start --help` lists runtime flags)
-  project status      Show the cwd project folder's status
-  project stop        Stop the cwd project folder's daemon
-  --project-dir <dir> Address an explicit project folder
+Help is available on each command group and leaf. `--version` and `version`
+report the installed package version; source-built features may precede the
+published npm release. After upgrading, check that version and restart existing
+daemons as described in the [CLI migration note](#repository-command-migration).
 
-Global Options:
-  --config <dir>      Config directory (default: initialized cwd runtime, then ~/.gh-symphony)
-  --verbose           Enable verbose output
-  --json              Output in JSON format
-  --no-color          Disable color output
-  --help, -h          Show help
-  --version, -V       Show version
+```text
+gh-symphony
+  setup
+  workflow init | validate | preview
+  doctor
+  config show | set | edit
+  project list | start | status | stop
+  agent setup | enroll | run
+  agent service install | start | stop | restart | status | uninstall
+  agent project add <folder> | list | remove <local-project-id>
+  upgrade
+  completion <shell>
+  version
+  help [command]
 ```
+
+### Current project and management compatibility
+
+| Surface               | Current scope                                                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `project`             | Local orchestration of an existing project folder; `--project-dir <path>` selects the folder.                                                                                        |
+| `project start --web` | Existing per-project dashboard and API; separate from aggregate fleet management.                                                                                                    |
+| `agent`               | Host enrollment, user service and allowlist registration of existing prepared folders. It does not provision project folders or replace their `WORKFLOW.md`.                         |
+| `control-plane`       | Approved aggregate-management design, but no public CLI command or fleet listener assembly is currently shipped. Internal fleet packages are separate from `packages/control-plane`. |
+
+Existing local commands remain valid:
+
+```bash
+gh-symphony project start --project-dir /srv/projects/prepared --once
+gh-symphony project start --project-dir /srv/projects/prepared --web
+gh-symphony project status --project-dir /srv/projects/prepared
+gh-symphony project stop --project-dir /srv/projects/prepared
+```
+
+For an agent, use a separately supplied private HTTPS fleet endpoint and its
+one-use enrollment token. Setup prompts for the token without echo; automation
+may use `--token-stdin`. Never place the token in a command argument.
+
+```bash
+gh-symphony agent setup --server https://symphony.lan
+gh-symphony agent service status
+# Stop the agent before changing the folder allowlist.
+gh-symphony agent service stop
+gh-symphony agent project add /srv/projects/prepared
+gh-symphony agent project list
+gh-symphony agent service start
+```
+
+Registration does not validate a folder into a runnable project. An invalid or
+unstarted folder can be inventoried; fix its workflow before attempting start.
+Unknown removal IDs return `project_unmanaged`; obtain the ID from
+`agent project list`. If service installation fails after enrollment, repeat
+setup against the same server to resume the saved identity. Service
+stop/restart/uninstall preserve project orchestrators, registration and journal
+data. Linux requires systemd 254+ and unified cgroup v2; linger governs
+boot/logout persistence. macOS LaunchAgents start at login and stop at logout.
+Use `agent enroll` plus foreground `agent run` where native service prerequisites
+are unavailable.
+
+Current default agent composition supports the enrolled zero-project first
+signal. Publishing registered projects reports
+`inventory_identity_allocation_unavailable` until a fleet identity allocator is
+supplied. Do not interpret registration or static fleet UI samples as successful
+end-to-end management. Full native Linux/macOS acceptance is a separate release
+gate. Fleet management is a repository-local extension to Symphony, with no
+global scheduler, Docker management deployment, public/OIDC deployment or UI
+project provisioning in this release.
+
+Global options include `--config <dir>`, `--verbose`, `--json`,
+`--no-color`, `--help` and `--version`. `project start`, `project status` and
+`project stop` also accept `--project-dir <path>`, even where leaf help does
+not list it (`status` and `stop`). See leaf help for the remaining flags.
 
 The internal [management protocol](../management-protocol/README.md) package defines the v1 agent/fleet
 transport boundary for the planned management extension. It adds no CLI commands;
@@ -657,7 +725,7 @@ Unreadable or ambiguous runtime lookup produces a diagnostic and exit code 1.
 A missing/invalid workflow remains
 visible and does not prevent verified expected-target stop. The bundled
 `@gh-symphony/cli/management-local` module supplies the local driver; this does
-not add an `agent` command or change the per-project `--web` server into a fleet
+not itself add public commands or change the per-project `--web` server into a fleet
 service. Native service launchers remain a separate implementation boundary.
 
 The bundled `@gh-symphony/cli/management-local` module also exports
@@ -670,6 +738,14 @@ unavailable. Read access survives invalid workflow and has no process effects.
 Raw logs may contain sensitive text and are restricted to trusted operator access.
 
 ### OTLP diagnostics
+
+Doctor shares the runtime’s SDK-free OTLP credential ownership and resource validation.
+Remediation reports fixed validation reasons without endpoint or header values; unknown
+errors retain generic guidance. Custom resource values must be finite scalars, and
+`service.instance.id` is reserved for the runtime. Disabled checks never probe OTLP.
+Ambient resource conflicts, secrets and overflow are discarded with key/reason
+notices in doctor and status; YAML remains strict. Blank OTLP transport environment
+values fall through precedence, and `OTEL_SDK_DISABLED=" TRUE "` vetoes export.
 
 `gh-symphony doctor` validates the project's `observability.otlp` settings using
 its effective environment without loading an OpenTelemetry SDK or contacting the
@@ -709,9 +785,13 @@ Build the baseline from a separate source archive and pack it before running the
 comparison. The audit installs both tarballs with production dependencies only,
 counterbalances 30 fresh processes per build on the same empty file-tracker
 project (each build runs first in fifteen pairs), and writes
-raw startup/RSS samples, loaded modules, sizes and threshold results to the
+raw startup/RSS/offer samples, loaded modules, sizes and threshold results to the
 external JSON report, including the complete startup order. All samples count
-toward the unchanged thresholds; outliers are not filtered. RSS is sampled after the single idle reconciliation, at
+toward the documented decision rule; outliers are not filtered. Reports also retain
+candidate tarball SHA-256, chronological pair/position/start timestamps and elapsed
+times, plus host load averages, memory and cumulative CPU counters immediately
+before and after startup sampling. These are diagnostic observations only; they
+never override a failing gate. No process command lines or host identity are collected. RSS is sampled after the single idle reconciliation, at
 process exit. Healthy, 100ms slow and unavailable transport fixtures each receive
 1,000 bounded synchronous event/tick offers; the audit verifies transport was
 actually exercised. Separate child processes measure 30 full serialized
@@ -725,8 +805,10 @@ omitted enable policy and the SDK-disabled veto. Packed doctor checks verify
 validation-only network silence, disabled explicit probes, both enabled signal
 probes, and credential-free output. A failing startup/RSS/offer threshold returns
 a nonzero exit status. Tarball, installed dependency and ESM bytes are reported
-separately, without a size threshold. A release must keep the CLI capability off
-if any packaged or performance gate fails. The `--production-cli` audit argument
+separately, without a size threshold. Release approval follows the separate
+[platform-series decision rule](#startup-repeatability-on-shared-hosts); per-run
+failures retain nonzero exits even when the complete series passes. Packaged
+functional failures still prevent approval. The `--production-cli` audit argument
 checks the final startup composition; omit it when auditing a candidate whose
 production capability is still off. These loopback fixtures prove shipped
 behavior, while actual Collector dogfood receipt remains a separate Epic gate.
@@ -782,7 +864,7 @@ queries, receipt-based offline/stale state, paged project lists and advisory
 tracker-scope warnings. Complete uploads change membership atomically; partial
 uploads retain unseen projects. These library boundaries are separate from the
 existing `gh-symphony project` commands and per-project `--web` server; fleet HTTP
-and UI assembly remains a consumer integration.
+and UI assembly is supplied by the separate `control-plane run` command (C23).
 
 The bundled `@gh-symphony/cli/management-agent` module exports
 `createInventorySnapshot` for the foreground runner and its authenticated
@@ -804,7 +886,7 @@ The bundled `@gh-symphony/cli/management-agent` module now exports
 `MacOSAgentService` and `launchMacOSProject` for local service composition.
 Install/start/status/stop/restart/uninstall operate only on the current user's
 LaunchAgent and preserve management identity and managed orchestrators. Public
-agent command routing remains C13-owned. Login startup requires the real OS user
+agent command routing is provided by the shared CLI (C13). Login startup requires the real OS user
 home; no pre-login boot or logout survival is promised. See the management-agent
 package README for the typed configuration and TC-31 native validation.
 
@@ -815,6 +897,83 @@ fleet HTTPS listener supplies environment records and optional lifecycle/history
 links. This adds no fleet CLI command; `gh-symphony project` and per-project
 `--web` keep their existing behavior.
 
+The C17 fleet lifecycle UI composition adds Stop confirmation, durable command
+history and reviewed unknown-outcome closure with a required reason. Current
+process observations remain independent from command outcomes. The internal
+fleet package exports a private-listener dispatcher; this adds no CLI command
+and preserves `gh-symphony project` and per-project `--web` behavior.
+
+## Host management agent (C13)
+
+Use the same Node.js 24+ CLI installation for local `project` commands and the
+host management agent:
+
+```bash
+npm install -g @gh-symphony/cli
+gh-symphony --version
+gh-symphony agent --help
+gh-symphony agent setup --help
+gh-symphony agent setup --server https://symphony.lan
+```
+
+Paste the one-use enrollment token at the hidden prompt. Automation may pipe one
+token using `--token-stdin`; never put a token in an argument. Setup checks native
+service prerequisites, saves enrollment, installs and starts the current user's
+service, and reports its stages and auto-start limits. If installation/start
+fails after enrollment, rerun the same setup command: saved identity resumes
+without another token, and project registrations stay intact. A different server
+is rejected; repair local configuration explicitly rather than replacing identity.
+An already-running agent owns the registry lock; use service status/stop before
+setup or foreground recovery.
+
+```bash
+gh-symphony agent enroll --server https://symphony.lan  # enrollment only
+gh-symphony agent service install                     # install without starting
+gh-symphony agent service start
+gh-symphony agent service status
+gh-symphony agent service restart
+gh-symphony agent service stop
+gh-symphony agent run                                 # foreground, same owner lock
+gh-symphony agent project add /srv/projects/prepared
+gh-symphony agent project list
+gh-symphony agent project remove <local-project-id>
+gh-symphony agent service uninstall
+```
+
+Stop the agent before editing its local folder allowlist, then start it again.
+Add registers an existing folder, including an unstarted/invalid workflow for
+local inspection; it does not create a project. Remove only revokes management.
+Service stop/restart/uninstall preserve identity, registrations and command journal.
+They do not stop project orchestrators. Linux requires systemd 254+ with a unified
+cgroup v2 user manager. Boot/logout persistence requires linger; setup reports
+`loginctl enable-linger` guidance without privilege elevation. Unsupported Linux
+managers use enroll plus foreground run. macOS LaunchAgents start at login, not
+before login, and stop at logout. Session teardown/machine shutdown preservation
+is not promised.
+
+Agent host configuration defaults to `~/.gh-symphony-agent/config.json`, with a
+private 0700 directory and 0600 file. `--agent-config <file>` selects another file
+on every leaf command. Setup/enroll create defaults once; subsequent invocations
+preserve them. The global `--config <dir>` selects the project runtime directory
+when those defaults are created. Set private CA trust and absolute executable,
+project-config and agent-data paths in that local file; see
+[agent configuration](../../docs/configuration.md#guided-agent-cli-configuration-c13).
+No token/credential is written into service arguments or this host-path config.
+
+This slice exposes the typed `AgentRuntimePorts.resolveIdentities` composition
+boundary in `@gh-symphony/cli/management-agent`. The v1 protocol has no fleet UUID
+allocation HTTP endpoint yet. Default `agent run` supports the enrolled zero-project
+first signal; registered-project publication reports
+`inventory_identity_allocation_unavailable` until that fleet composition is
+supplied. The typed fixture verifies actual inventory and bounded-read adapters;
+this is not a claim of complete fleet UI/runtime acceptance. Existing local
+`project` and per-project `--web` remain available. Fleet server deployment and
+its `control-plane` command assembly are separate from this agent slice.
+
+The built package version is reported by `--version`; C13 is available in the
+source-built tarball until its patch release is published. Consolidated clean-host
+release installation and full native service acceptance remain the C19–C21 gates.
+
 The internal [C18 run/log view](../fleet-control-plane/README.md#runlog-presentation-state-c18)
 adds paged retained history, allowed-stream selection and bounded follow.
 The consuming private fleet listener mounts run/project/read dispatchers and
@@ -823,3 +982,108 @@ ships `dist/browser/` with local assets. Reads are limited to known run IDs,
 offline fetched content remains historical and reconnect leaves follow paused.
 An expired browser session preserves content and prompts a page reload.
 This adds no CLI command or change to per-project `--web`.
+
+After a Node.js or CLI upgrade, saved agent `nodePath` and `cliPath` may point
+to removed version-specific files. Re-running setup preserves these paths.
+Stop the agent service, edit only these two absolute paths in the private
+`config.json` (preserving mode 0600 and the data directory), then rerun
+`agent setup --server <existing-origin>` to reinstall and start the service.
+Keep the registry and journal intact so enrollment and registrations resume.
+An unknown `agent project remove <id>` fails with `project_unmanaged`;
+use `agent project list` to find the registered ID.
+
+The internal [C15 environment UI](../fleet-control-plane/README.md#environment-connection-ui-c15)
+adds list/connection route composition for a consuming private fleet listener.
+The dialog copies `gh-symphony agent setup --server '<configured-origin>'` and
+the ten-minute single-use token separately; paste the token into the hidden
+terminal prompt. Close/reopen preserves the environment without recovering the
+old secret. Enrolled hosts resume setup with their saved identity; an online
+host with zero projects is successful. This slice adds no fleet listener command
+and does not change per-project `--web` behavior.
+
+#### Startup repeatability on shared hosts
+
+Before measuring, finish builds/installs and avoid overlapping audits or test
+suites from this checkout. On macOS use the ordinary host as-is; do not stop or
+disable background services to manufacture an idle interval. Use the same Node
+executable, baseline archive and candidate build throughout the series, with
+stable power/thermal conditions. At the start and end of **each complete audit**,
+record load averages, CPU idle, memory pressure and swap, power/thermal state,
+and notable concurrent workload outside the checkout. Retain command failures
+or unavailable host metrics explicitly. Record OS/architecture, Node executable
+and version, source SHAs, tarball hashes and timestamps. A container is not a
+macOS scheduling control.
+
+Predeclare three complete baseline/candidate audits and three separate
+identical-artifact controls, alternating comparison 1, control 1, comparison 2,
+control 2, comparison 3, control 3, with distinct external report paths. Within
+each audit, preserve the driver's alternating baseline/candidate pair order
+(AB, BA, AB, BA) so both artifacts encounter changing background load; do not
+run all baseline samples before all candidate samples. Retain every exit code,
+report and sample, including failures. Inspect
+`startupTimeline` by pair and position together with `startupHost` before/after
+load and CPU deltas. Correlated stalls support a host-interference hypothesis,
+but neither correlation nor load averages prove causation. The 30-sample p95 is
+the 29th sorted sample, so two slow samples can move it substantially.
+
+For a negative control, pack the built candidate first and run the same protocol
+using that tarball as the baseline input, the candidate source directory and SHA
+as the baseline metadata, and the same capability flag. The audit packs the
+unchanged candidate source again; verify matching tarball hashes in the report.
+This identical-build comparison tests measurement repeatability; it does not
+measure growth against the pre-SDK baseline. Keep the
+baseline/candidate comparison separate. Under the owner's #1084 policy revision,
+startup passes per run when candidate median minus baseline median is at most
+`max(10 ms, baseline median * 0.05)`. RSS growth remains at most 5 MiB median;
+each healthy/slow/down offer p95 remains strictly below 1 ms. Every per-run
+failure retains its report and nonzero exit. New reports retain raw offer
+`timesMs` as well as startup/RSS samples.
+
+Evaluate the complete six-report series separately with
+`evaluateSeries` in `scripts/otlp-series.mjs`, passing reports in declared order.
+At least two of three comparisons must pass startup, none may exceed twice its
+allowance, and RSS/offer must pass in every comparison. All identical-artifact
+controls must pass; failed controls are gate-sensitivity findings, never waivers.
+Startup p95 deltas remain informational: flag a comparison above the largest
+absolute control p95 delta in its series without failing it for that flag.
+
+Acceptance uses the latest complete predeclared series for the current candidate
+on each platform. Preserve historical failures unchanged and label older-build
+failures “superseded by a later series on a different candidate” only once that
+platform has a qualifying later series. Never select only passing runs, remove
+samples or filter outliers. Report native macOS and Linux/container separately;
+both must pass independently before declaring activation approved. Approval
+does not flip runtime defaults; activation is a separate change. Persistent
+candidate-only slowdown warrants profiling the package.
+
+## Fleet control plane (C23)
+
+```bash
+gh-symphony help control-plane
+gh-symphony control-plane run --config ./control-plane.yaml
+```
+
+This foreground command serves the fleet management UI/APIs and the outbound
+agent protocol, separate from the per-project `--web` server on `:4680`. Use the
+[fleet YAML example](../fleet-control-plane/README.md#runnable-configuration-contract-c23)
+with an HTTPS public origin, TLS certificate/key and private data directory.
+Defaults are `127.0.0.1:4690` and `~/.gh-symphony-control-plane/`; public/wildcard
+binds are rejected and occupied ports fail without fallback. TLS paths resolve
+relative to the file. With a trusted HTTPS reverse proxy, choose
+`transport: { mode: trusted-proxy }` and retain a loopback backend; preserve the
+configured public Host and browser Origin. There is no human login in this
+private-network release.
+
+Wait for the JSON `fleet-ready` event, then open the configured HTTPS origin at
+`/environments`; `/projects` links to project details and Runs. `GET /healthz`
+returns `{"status":"ready"}` and requires the configured Host (including its
+port). For a local proxy backend check, use `curl -H 'Host: symphony.lan'
+http://127.0.0.1:4690/healthz`. Trust your private CA on the browser and configure
+the agent's `caFile` when needed; never disable certificate verification.
+
+SIGINT/SIGTERM cancels long polls, drains the listener and closes storage. Wait
+for exit before backing up `fleet.sqlite`; restart preserves saved environments,
+while agents reopen sessions using their persisted credentials. Zero-project
+agents can enroll and report their first signal. Authenticated project identity
+allocation remains the separate #1061 slice. The packaged CLI includes fleet
+SVG assets and the bounded-log browser script; no CDN is required.

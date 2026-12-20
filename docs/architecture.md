@@ -79,11 +79,15 @@ the tracker adapter:
 
 ### 2. Configuration — typed parsing and validation
 
+- C23 runnable fleet file configuration: `packages/fleet-control-plane/src/runnable-config.ts` owns strict YAML loading, TLS material paths, fixed backend port and the loopback-only trusted-proxy boundary (#1089). It does not add a dependency to orchestration core.
 - Fleet HTTPS origin, explicit private bind and absolute user-owned persistence configuration: `packages/fleet-control-plane/src/config.ts` (C04, #1008). This is independent of workflow configuration.
 
-- C11 Linux service configuration: `packages/management-agent/src/linux-service.ts` owns absolute paths, user-unit rendering, identity-preserving installation recovery and linger/XDG/unified-cgroup diagnosis. Shared public command routing remains in C13.
+- C11 Linux service configuration: `packages/management-agent/src/linux-service.ts` owns absolute paths, user-unit rendering, identity-preserving installation recovery and linger/XDG/unified-cgroup diagnosis. C13 routes these commands through `cli/src/agent-service.ts`, using deferred install/start so the registry lock is released before native startup.
 
 - macOS management service configuration: `management-agent/src/macos-service.ts` validates trusted absolute host paths/current UID and owns a private user LaunchAgent definition (C12, #1016).
+- C13 guided setup: `management-agent/src/setup.ts` sequences enrollment and native service installation through a typed service port, preserves identity on partial failure and releases the registry lock before service startup. This repository-local Configuration/Integration extension leaves upstream orchestration unchanged.
+- C13 host CLI configuration: `cli/src/agent-config.ts` owns strict private host-path JSON and `agent-input.ts` owns hidden/piped bounded token input; `commands/agent.ts` routes setup/enrollment, registrations and native services. `agent-entry.ts` is the bundled native foreground entry, distinct from the project web server. `agent-runtime.ts` composes existing session, journal/executor and bounded-read adapters. Its typed `AgentRuntimePorts.resolveIdentities` preserves the fleet-owned UUID allocation boundary; the absent v1 allocation HTTP route is explicit rather than replaced with local UUIDs.
+
 - Local management allowlist and enrollment persistence: `packages/management-agent` (C03, #1007), with canonical folder IDs and a user-only registry; the CLI remains responsible for workflow validation.
 - Management v1 identity, capacity, wire contracts and strict runtime schemas: `packages/management-protocol`, a dependency-free repository-local extension (C01, #1005; Epic #983). It preserves upstream workflow configuration ownership.
 
@@ -95,7 +99,9 @@ the tracker adapter:
 - Workflow `server.port` configuration and the `project start --port` / `--http`
   status-API options: `packages/core/src/workflow/`,
   `packages/cli/src/commands/start.ts`
-- SDK-free owner-side OTLP resolution: `packages/core/src/workflow/otlp-resolver.ts`; explicit effective-environment input, precedence and transport validation, with secret-free diagnostics. The orchestrator invokes it before dispatch; shared loaders never resolve credentials and exporter activation remains separate.
+- SDK-free owner-side OTLP resolution: `packages/core/src/workflow/otlp-resolver.ts`; explicit effective-environment input, precedence and transport validation, with secret-free diagnostics. Ambient resources are filtered through the shared
+  resource identity policy, with key/reason discard notices; YAML remains strict
+  and blank transport environment values fall through precedence. The orchestrator invokes it during startup and workflow reload validation; shared loaders never resolve credentials and exporter activation remains separate.
 - Structural OTLP policy and reference provenance: `packages/core/src/workflow/otlp.ts`; shared parsing never reads exporter environment values or activates export.
 - Shared lifecycle state normalization and execution-phase classification: `packages/core/src/workflow/lifecycle.ts`
 - MCP declarations are resolved at the host boundary. Codex advertises adapter tools through dynamic-tool schemas without `config.mcp_servers`; Claude's worker starts a loopback HTTP MCP service and generates an `mcp.json` containing only its URL and ephemeral session capability. Repository/project subprocess entries are not exposed to either coding-agent child.
@@ -122,9 +128,13 @@ the tracker adapter:
 
 ### 3. Coordination — the orchestrator
 
+- C23 fleet service assembly is a separate management-plane extension: `packages/fleet-control-plane/src/server.ts` composes enrollment, session, observation, command and read peers on one SQLite connection. It adapts C06 transaction-requiring target reads for C10 consumers and performs session recovery after successful bind. Neither fleet service nor agent becomes an orchestrator dependency.
+
 - Fleet management command coordination is a separate repository extension:
   `packages/fleet-control-plane/src/commands.ts` (C07, #1011) coordinates
   lifecycle submission, atomic claims/expiry, per-project fencing and recovery.
+  CP-03 workflow readiness gates start only; stop retains enrollment/session and
+  availability gates plus C03 local process/expected-target verification.
   It neither schedules issue work nor enters the orchestrator dispatch loop.
 
 - Dispatch loop, concurrency, retry, reconciliation: `packages/orchestrator/src/service.ts`.
@@ -263,9 +273,11 @@ No management protocol, tracker policy, or fleet behavior is added to
 
 ### 5. Integration — tracker adapters (tracker-specific code lives only here)
 
+- C23 `@gh-symphony/fleet-control-plane/runtime` owns the private HTTP(S) listener, trusted-proxy boundary, agent credentials, browser Host/Origin/CSRF route composition and bounded connection/store shutdown (including unfinished TLS handshakes). CLI `commands/control-plane.ts` only forwards the file; its build packages local browser assets. The per-project `control-plane` listener remains independent.
+
 - C05 outbound runtime: `packages/management-agent/src/transport.ts` validates verified HTTPS messages, bounds bodies and correlates identity; `foreground.ts` holds the local registry lock and runs independent observation/poll loops with capped reconnect jitter. The published `@gh-symphony/cli/management-agent` entry is built from `packages/cli/src/management-agent.ts`. C06 `management-agent/src/inventory.ts` supplies the redacted current registry snapshot and consumes a typed server UUID resolver; command/read delivery remains a sibling port.
 
-- C12 macOS OS adapter: `management-agent/src/macos-service.ts` executes absolute `/bin/launchctl` in the current GUI user domain, confirms load/removal and keeps user diagnostics; C13 retains public command routing.
+- C12 macOS OS adapter: `management-agent/src/macos-service.ts` executes absolute `/bin/launchctl` in the current GUI user domain, confirms load/removal and keeps user diagnostics; C13 `agent-service.ts` composes this adapter through the shared public commands.
 - C10 bounded read integration: `packages/fleet-control-plane/src/reads.ts` uses
   synchronous project/session peers and C01 schemas, independently of lifecycle
   slots. `src/read-routes.ts` resolves C04 CSRF for read admission and dispatches
@@ -282,7 +294,7 @@ No management protocol, tracker policy, or fleet behavior is added to
 - Fleet SQLite schema migrations, private filesystem checks and transaction boundaries: `packages/fleet-control-plane` (C04, #1008). Atomic one-use enrollment, credential authentication and revocation invoke peer-owned session/command writes in the same SQLite transaction. First-signal updates require the current session owner's verifier. HTTP consumers remain separate; this package does not dispatch workers or stop orchestrators.
 - `packages/management-protocol` defines validated agent/fleet and operator transport boundaries without tracker, scheduler, HTTP or storage dependencies. The existing `packages/control-plane` remains the per-project server. The local `packages/management-agent` registry adds canonical allowlist inventory and typed lifecycle/reader boundaries. `packages/cli/src/management-local.ts` implements the concrete local driver and `createLocalReadAdapter` canonical-runtime read factory; `local-project-runtime.ts` resolves canonical folders through existing cached aliases and runtime ownership evidence. The CLI bundles this driver under the `management-local` module entry. C05 bundles `management-agent` with enrollment and the foreground HTTPS runtime; C04/C05 fleet services retain a separate store/session boundary. C06 `fleet-control-plane/src/observations.ts` owns server UUID allocation and inventory projection; route assembly and delivery execution remain sibling-owned. C11 adds the Linux user-service adapter and isolated launch context to the bundled `management-agent` export. C03 still rejects a service context without an explicit isolation boundary; C12 supplies the macOS user-service adapter and isolated launch context.
 
-- GitHub Project V2: `packages/tracker-github` (including the adapter-owned linked-PR canonical-subject extension; opaque `nativeRef` data never crosses into orchestration). Source issue state and linked-PR metadata remain distinct from Project workflow status; candidate polling excludes terminal states and can include other non-terminal items. It derives GitHub assignment, repository-scope, pickup-label, and fork-PR eligibility as `dispatchable` with an explainable reason. State-list filtering preserves the exact malformed-item count and bounded diagnostic samples so startup cleanup remains observable.
+- GitHub Project V2: `packages/tracker-github` (including the adapter-owned linked-PR canonical-subject extension; opaque `nativeRef` data never crosses into orchestration). Source issue state and linked-PR metadata remain distinct from Project workflow status; candidate polling excludes terminal states and can include other non-terminal items. It derives GitHub assignment, repository-scope, pickup-label, and fork-PR eligibility as `dispatchable` with an explainable reason. Candidate listing applies the core pickup-label resolver after provider and blocker rules, before emitting the single `tracker-dispatchability-derived` event; label-only exclusions use `pickupLabel`, preserving earlier reason precedence. A nonempty reason breakdown also emits the event for wildcard repository scope without assigned-only mode; unscoped listings without exclusions remain silent. State lookups omit pickup policy, and candidate cache keys include it. State-list filtering preserves the exact malformed-item count and bounded diagnostic samples so startup cleanup remains observable.
 - Tracker adapters expose state reads and mutations to the Coordination layer, but the orchestrator does not author issue comments. Status reports, blocker notices, and other tracker comments are worker-owned operations; GitHub approval-workflow comments remain in `packages/extension-github-workflow`.
 - Linear: `packages/tracker-linear`; it derives provider-native assignment eligibility as the normalized `dispatchable` contract, serves adapter-native CLI smoke reads (`listIssues` / `fetchIssueStatesByIds`) for projects, confirms per-turn `state-read` requests from a fresh issue query, and exposes normalized Linear `branchName` values for dirty-workspace attribution without treating them as checkout refs. State-list normalization isolates recognized malformed-record failures with bounded `skippedItems` samples plus an exact `skippedItemCount`, while unexpected normalization failures and requested-ID refresh, transport, authentication, and pagination remain atomic; list metadata survives pickup-label filtering. The coordination layer treats a failed supplemental active-run refresh as cycle-local and continues dispatching valid list candidates without weakening the adapter's strict refresh contract. Candidate polling and startup cleanup report the exact omitted total and bound rendered identifier/reason samples. Optional malformed blocker identifiers fall back to `null` without hiding an otherwise valid issue. Its pickup labels still filter label-ineligible candidates from the list before dispatch, so they are not retained for explain surfaces as `dispatchable: false` records. This adapter-side label filtering is a repository-level divergence from the upstream scheduler-owned label boundary and differs from the GitHub adapter's retained, reason-bearing records. Linear transition requests are explicitly rejected because state mutation remains worker-owned through `linear_graphql`.
 - File-based (E2E only): `packages/tracker-file`; fixtures may set `dispatchable` and `dispatchReason` directly to exercise the adapter-neutral scheduler gate.
@@ -311,7 +323,33 @@ No management protocol, tracker policy, or fleet behavior is added to
 
 ### 6. Observability — events and status surfaces
 
+- Resource validation in `packages/orchestrator/src/observability/resource-validation.ts`
+  uses the core resource identity policy for strict owner checks. Core filters
+  ambient conflicts and overflow before these checks; lifecycle status refreshes
+  discard diagnostics even when effective exporter settings stay unchanged.
+
+- C23 fleet foreground startup emits `fleet-ready` and serves configured-Host `/healthz` only after successful bind and recovery. Configuration, storage, TLS and bind failures exit with contextual diagnostics, without port fallback. These fleet signals do not change orchestrator status or telemetry contracts.
+
+Release measurement policy is repository-local: CLI audit scripts retain raw
+startup/RSS/offer observations; `packages/cli/scripts/otlp-series.mjs` evaluates
+the predeclared six-run platform series under the owner-approved #1084 median
+startup policy. This tooling does not activate exporters or alter Symphony core
+scheduling. macOS and Linux acceptance remain independent.
+
+The orchestrator’s `@gh-symphony/orchestrator/otlp-validation` subpath exports
+`validateExporterCredentialNames`, `resolveProjectResourceAttributes`, and typed
+`OtlpValidationError` reasons. This SDK-free Observability boundary is shared by
+runtime startup/reload and CLI doctor; it does not evaluate the signal SDKs or
+network transports. Doctor maps typed failures to value-free remediation and
+keeps unknown failures generic. This repository OTLP extension does not change
+the upstream Symphony specification.
+
 - CLI OTLP diagnostics: `packages/cli/src/otlp-diagnostics.ts` validates with the SDK-free core resolver and performs only explicitly requested enabled HTTP probes with a three-second budget per signal. `doctor.ts` exposes safe descriptors and outcomes; `status.ts` renders applied/pending settings and restart requirements. `logs.ts` consumes the shared event severity contract, preserving existing filters.
+
+The [accepted OTLP ADR](adr/2026-10-19_workflow-owned-otlp-export.md) fixes this
+Configuration/Observability extension boundary. The
+[release checklist](reports/2026-10-19-otlp-release-verification.md) links OT-14
+receipt, OT-15 delivery and owner-approved performance acceptance independently.
 
 - Internal lifecycle owner: `packages/orchestrator/src/observability/lifecycle.ts` freezes startup transport settings, compares validated reload candidates privately (including header values), and exposes safe applied/pending descriptors. Disable edits retain the active startup provider until restart; revert clears pending state. Publication and shutdown failures remain isolated from coordination health. Shutdown stops offers and gives the owned pipeline one five-second deadline. The service initializes the SDK-free owner before dispatch and installs Logs at the existing post-append FS store boundary and Metrics at the committed snapshot/tick boundary. `observability/resource-validation.ts` applies provider resource limits before last-known-good persistence without loading the SDK. `observability/pipeline.ts` lazily composes both providers with one resource UUID, samples Logs loss deltas once into Metrics, and projects bounded per-signal diagnostics. Status uses an orchestrator-owned additive field preserved by existing readers; no core contract changes. The library production capability defaults off; audited CLI startup supplies the capability and its release version through H’s existing input. Tests may inject providers.
 
@@ -323,6 +361,8 @@ No management protocol, tracker policy, or fleet behavior is added to
   transactional summary hook supplies validated newest-first summaries to the
   C06 projection owner; C06 retains merge/pruning ownership. Registry and payload
   caps bound retained memory without shortening accepted result retention.
+- C15 environment UI (Integration/Observability): `fleet-control-plane/src/environment-routes.ts` delegates create/regenerate/revoke to C04 after browser session/Origin/CSRF validation. `environment-presentation.ts`, `environment-pages.ts`, `environment-styles.ts` and `environment-browser.ts` compose Graphite EnvironmentRow, ConnectionCard and SetupPanel over protocol records and inventory-owned counts. Inventory count failures degrade to unknown after mutations; C04 transaction policy owns regeneration/replacement. Tokens remain ephemeral; reads never recover them. C05 authenticated current-session signals own online state, independent of project count. The shared C16 page shell selects navigation/assets by workspace area. No per-project listener or scheduling behavior changes.
+- C17 lifecycle presentation: `fleet-control-plane/src/command-pages.ts` renders typed command history, progress, recovery and confirmation compositions using C07 records separately from C16 process observations. Service-provided admission reasons supplement observation guidance. Closure keeps unknown outcome and audit metadata; superseded targets never imply replacement-process termination. The `command-routes.ts` private fleet dispatcher authenticates C04 CSRF, rechecks current admission guidance, delegates all durable mutations to C07 and enforces a separate expiring receipt for unresolved-closure review. `command-browser.ts` enhances native dialog focus, cancellation, announcements and validation. Forms carry intent, not an execution queue. This approved repository-local Observability extension leaves upstream orchestration unchanged. C07 validation blocks Start for an invalid workflow while preserving eligible Stop; C17 native forms use same-origin referrer policy without relaxing exact-Origin CSRF.
 - C16 fleet project presentation: `fleet-control-plane/src/project-presentation.ts` maps C06 observations to environment-qualified widget data, historical labels, fresh-only workspace totals and advisory scope warnings. `project-pages.ts` and `project-styles.ts` render responsive Graphite fleet/detail widgets; `project-routes.ts` adapts the C06 inventory and enrollment directory to read-only routes on a consuming private fleet listener. Optional local links are explicit C17/C18 UI boundaries. Action reasons are presentation guidance; command authorization remains in C07/C17. This repository-local Observability extension adds no scheduler policy.
 - C18 run/log UI: `fleet-control-plane/src/run-routes.ts` adapts C06 retained run inventory to Graphite history/log pages and a read-only connection projection; `run-pages.ts` reuses the C16 shell. The local `run-log-client.ts` browser bundle uses `log-read-client.ts` to submit/poll C10 reads with CSRF, one in-flight read and a total 30-second deadline. Native selection, explicit follow/reset, session-expiry reload guidance and historical offline content are browser concerns; no new listener or lifecycle actions are installed.
 - C18 run/log state: `fleet-control-plane/src/run-log-model.ts` validates bounded C10 log results against a known run/stream selection, retains bounded Unicode text and historical timestamps, fences disconnected requests and requires explicit rotation reset. This browser-local Observability model adds no persistence or scheduler behavior; the consuming read transport owns request deadlines.
@@ -362,6 +402,9 @@ for the service lifetime. Its SDK-free resource identity helper is shared by
 reload validation and production provider construction. Escaping startup errors
 terminate CLI foreground startup with code 1; continuous tick retries remain
 owned by the orchestrator run loop.
+Worker startup retains name-only credential validation without resolving OTLP
+values. An unresolved exporter auth reference on reload preserves dispatch through
+the last-known-good workflow and retains credential-name stripping.
 
 - Structured events and snapshot builder: `packages/core/src/observability/`; the project snapshot exposes the short SHA-256-derived workflow revision and load time applied during its latest tick, and `run-dispatched` records that revision. For external standalone workflows, `packages/orchestrator/src/workflow-source-identity.ts` gives the orchestrator and CLI doctor one repository resolver, compares the loaded path against a configured local repository or the project's newest persisted issue checkout/run directory (never an unrelated operator cwd), and walks reachable base-ref history. It classifies linked/current/stale/independent/no-repository-policy/unavailable policy and adds non-secret source and committed revisions to the snapshot. A historically related stale copy warns, as does an unavailable comparison that could not verify the committed ref; independent policy and a repository with no committed policy remain informational. Retry scheduling emits `run-retried` with the run and issue IDs, attempt, retry kind, due time, and error summary; a capacity-postponed reservation emits one `retry-postponed` signal per distinct (attempt, retained due time, capacity reason) reservation instead of repeating it on every reconciliation poll, while preserving the original retry error in the queue row. Retry queue rows expose the issue ID, attempt, and error. Completed-run reconciliation emits `run-finalization-deferred` with the discriminated unknown cause, diagnostic error, consecutive count, bound, and exhaustion flag, while candidate-level reconciliation emits `tracker-terminal-candidate-reconciled` before any run exists.
 - Core owns the SDK-free export projection in `packages/core/src/observability/event-export.ts`, exported through `@gh-symphony/core`. `getEventSeverity` preserves the CLI's ERROR/17, WARN/13 and INFO/9 classification for all 27 structured kinds; unknown kinds default to INFO. `normalizeEventForExport` accepts structured append events and caller-supplied observed time, project/run fallback IDs and optional integrity. Nested issue IDs take precedence over legacy flat fields; absent session/turn IDs are omitted and incomplete issue context is marked without tracker reads. The caller supplies the immutable event after append-owner secret redaction; payload and extracted event values are preserved without a second redaction pass. Caller-supplied append context is redacted by the mapper. Known context/outcome/error scalars retain their types. Only structured-event schema fields enter the payload, excluding raw worker text, agent params and trace/span fields.
@@ -399,7 +442,9 @@ initialization. CLI packaging audits run from production-only tarball installs
 and measure disabled startup/RSS and synchronous offer thresholds separately from
 package bytes, and measure full reconciliation ticks under healthy/slow/down
 receivers. Startup pairs counterbalance which build runs first, retaining all
-thirty samples per build and recording the complete order. Slice I passed those gates before supplying H’s existing startup
+thirty samples per build and recording the complete order. Audit-only host
+load/memory/CPU snapshots and per-sample timestamps provide scheduling context;
+these observations never filter samples or change activation gates. Slice I passed those gates before supplying H’s existing startup
 capability and CLI release version; independent library owners keep the guard. These diagnostics follow upstream observability expectations without
 changing coordination or tracker contracts.
 
