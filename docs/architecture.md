@@ -507,3 +507,12 @@ normalized tracker identity/filter groups; related-project warnings are bounded.
 Different reported tracker identities do not warn, while unknown scopes and
 differing filters within an identity remain unverified. No orchestration-core
 behavior changes.
+
+### Authenticated fleet project allocation
+
+Integration: `management-protocol` owns strict allocation envelopes and bounded
+identity arrays; `fleet-control-plane/project-identities` composes C05 session
+authentication inside C06 allocation's synchronous transaction. The private
+fleet listener mounts `POST /api/v1/agents/projects/identify`; canonical local
+folder authority stays in the management agent registry. This is a repository
+fleet extension; upstream scheduler behavior is unchanged.

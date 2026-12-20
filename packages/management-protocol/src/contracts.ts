@@ -34,6 +34,14 @@ export interface AgentEnvelope {
   sessionId: UUID;
   requestId: UUID;
 }
+/** Allocation never accepts caller-selected server UUIDs or filesystem paths. */
+export interface ProjectIdentityRequest extends AgentEnvelope {
+  localProjectIds: string[];
+}
+export interface ProjectIdentityResponse extends AgentEnvelope {
+  projects: ProjectIdentity[];
+}
+
 export interface Diagnostic {
   code: ErrorCode;
   message: string;
