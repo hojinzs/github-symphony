@@ -933,6 +933,13 @@ checks two enrolled environments with identical local IDs, repeated allocation,
 credential/environment mismatch, expired/superseded sessions, reconnect stability,
 revocation, unchanged awaiting-signal state, strict duplicate/foreign-field
 validation and request bounds. These service tests do not establish installed
-CLI acceptance. Dedicated installed-package/fleet allocation evidence is pending;
+CLI acceptance. TC-37 supplies clean installed-package/fleet allocation evidence;
 keep it separate from native service acceptance. Existing listener regression:
 `node e2e/fleet-listener-e2e.mjs`; Docker: `bash e2e/run-fleet-listener-e2e.sh`.
+
+| Scenario                                                                                            | Executable evidence                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [TC-37 — authenticated registered-project allocation](e2e/scenarios/37-agent-project-allocation.md) | `node e2e/agent-allocation-installed.mjs` (clean production install, actual fleet HTTPS peer, four allocation assertions); `C1061_ALLOCATION=1 bash e2e/run-fleet-listener-e2e.sh` for bundled Linux Docker variant |
+
+TC-37 evidence is registered-project fleet integration; native service acceptance
+remains separate. The C13 setup/service tests alone do not establish this gate.

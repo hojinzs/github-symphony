@@ -1,6 +1,6 @@
 # Authenticated agent project identity allocation (#1061)
 
-Status: Draft — implementation and acceptance pending
+Status: Implemented — review pending; host integration verified, Docker/native acceptance separate
 
 Symphony Layers: Integration, Execution, Configuration, Coordination
 

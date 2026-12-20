@@ -372,3 +372,22 @@ it("creates the durable delivery handler with its locked registry and drains emp
   expect(delivered).toBe(1);
   expect(ownsRegistry).toBe(true);
 });
+
+it("reopens the session after allocation authentication failure and supplies fresh snapshot context", async () => {
+  const sessions: string[] = [];
+  await runForegroundAgent({
+    ...options(),
+    snapshot: async (_registry, _signal, context) => {
+      sessions.push(context.session.sessionId);
+      if (sessions.length === 1)
+        throw new AgentTransportError("unauthenticated", false);
+      if (sessions.length > 2) controller.abort();
+      return [];
+    },
+  });
+  expect(opens).toBe(2);
+  expect(sessions).toHaveLength(2);
+  expect(sessions[1]).not.toBe(sessions[0]);
+  expect(observations).toHaveLength(1);
+  expect(observations[0].sessionId).toBe(sessions[1]);
+});

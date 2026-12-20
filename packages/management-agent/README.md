@@ -444,3 +444,9 @@ therefore resume without another token or changes to project registrations.
 The registry owner lock is released before service startup so the foreground
 agent can acquire it. Native service adapters retain OS lifecycle ownership;
 this coordinator does not start or stop projects.
+
+The outbound `AgentControlPlaneClient.identifyProjects` method implements
+`POST /api/v1/agents/projects/identify` with strict response validation and
+envelope correlation. Foreground snapshots receive the current session/client
+as a third context argument so the CLI resolver cannot retain an obsolete
+session across reconnect. Existing two-argument snapshot functions remain valid.

@@ -6,6 +6,8 @@ import {
   sessionRequestSchema,
   sessionResponseSchema,
   observationRequestSchema,
+  projectIdentityRequestSchema,
+  projectIdentityResponseSchema,
   acknowledgmentSchema,
   pollRequestSchema,
   pollResponseSchema,
@@ -189,6 +191,13 @@ export function createAgentTransport(
         r,
         sessionRequestSchema,
         sessionResponseSchema
+      ),
+    identifyProjects: (r) =>
+      exchange(
+        "/api/v1/agents/projects/identify",
+        r,
+        projectIdentityRequestSchema,
+        projectIdentityResponseSchema
       ),
     observe: (r) =>
       exchange(

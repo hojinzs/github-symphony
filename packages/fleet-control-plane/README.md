@@ -637,5 +637,6 @@ credential and current session are verified in the allocation transaction.
 Allocation neither refreshes heartbeat expiry nor marks the environment online.
 Foreign, revoked, expired and superseded identities fail closed. Existing
 unpublished-mapping capacity and observation validation remain authoritative.
-The CLI outbound resolver composition and installed-package acceptance are
-still pending in this delivery.
+The default CLI resolver calls this route with the active foreground session.
+`node e2e/agent-allocation-installed.mjs` exercises a clean production install
+against the actual HTTPS fleet listener, with no fixture UUID map.

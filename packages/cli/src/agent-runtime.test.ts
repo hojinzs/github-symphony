@@ -56,6 +56,20 @@ it("composes actual inventory and bounded read adapters against typed independen
         expiresAt: new Date(Date.now() + 60000).toISOString(),
       };
     },
+    async identifyProjects(request) {
+      expect(request.sessionId).toBe(sessionId);
+      expect(request.localProjectIds).toEqual([project.localProjectId]);
+      return {
+        ...request,
+        projects: [
+          {
+            environmentId: request.environmentId,
+            localProjectId: project.localProjectId,
+            projectId,
+          },
+        ],
+      };
+    },
     async observe(request) {
       observations.push(...request.inventory.projects);
       return ack(request);
@@ -100,10 +114,6 @@ it("composes actual inventory and bounded read adapters against typed independen
         signal: controller.signal,
         ports: {
           client: () => client,
-          async resolveIdentities(environmentId, ids) {
-            expect(ids).toEqual([project.localProjectId]);
-            return [{ environmentId, localProjectId: ids[0], projectId }];
-          },
         },
       }
     );

@@ -25,7 +25,8 @@ export interface ForegroundOptions {
   /** Supplies redacted current state. Exceptions retry with backoff; partial errors belong in observations. */
   snapshot: (
     registry: AgentRegistry,
-    signal: AbortSignal
+    signal: AbortSignal,
+    context: { client: ForegroundClient; session: SessionResponse }
   ) => Promise<ProjectObservation[]>;
   /**
    * Handles validated deliveries when createDeliveryHandler is absent.
@@ -50,7 +51,12 @@ export type ForegroundClient = Pick<
   AgentControlPlaneClient,
   "openSession" | "observe" | "poll"
 > &
-  Partial<Pick<AgentControlPlaneClient, "claim" | "publishResult">>;
+  Partial<
+    Pick<
+      AgentControlPlaneClient,
+      "claim" | "publishResult" | "identifyProjects"
+    >
+  >;
 async function wait(ms: number, signal: AbortSignal) {
   try {
     await sleep(ms, undefined, { signal });
@@ -187,8 +193,12 @@ export async function runForegroundAgent(
         async function observe() {
           let projects: ProjectObservation[];
           try {
-            projects = await options.snapshot(registry, signal);
-          } catch {
+            projects = await options.snapshot(registry, signal, {
+              client,
+              session: current,
+            });
+          } catch (error) {
+            if (error instanceof AgentTransportError) throw error;
             throw new AgentTransportError("local_port_failure", true);
           }
           for (const request of observationPages(

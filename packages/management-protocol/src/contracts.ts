@@ -207,6 +207,9 @@ export interface ResultRequest extends AgentEnvelope {
 export interface AgentControlPlaneClient {
   enroll(request: EnrollmentRequest): Promise<EnrollmentResponse>;
   openSession(request: SessionRequest): Promise<SessionResponse>;
+  identifyProjects(
+    request: ProjectIdentityRequest
+  ): Promise<ProjectIdentityResponse>;
   observe(request: ObservationRequest): Promise<Acknowledgment>;
   poll(request: PollRequest): Promise<PollResponse>;
   claim(request: ClaimRequest): Promise<ClaimResponse>;
