@@ -70,3 +70,21 @@ curl --retry 10 --retry-delay 2 http://localhost:4680/healthz
 docker compose -f docker-compose.e2e.yml down
 echo "[]" > e2e/fixtures/issues.json
 ```
+
+## Exhausted budget recovery through Backlog (#1128)
+
+Use an isolated Compose project and the file tracker. Run each poll with
+`project start --once` using the same project and runtime directory so each
+step starts a fresh process.
+
+1. Set `agent.max_failure_retries` to 3 and start with an empty issue list.
+   Seed the project's runtime `issues.json` with a released record for
+   `issue-happy-1` (`test-owner/test-repo#1`), count 3, suppressed state
+   `Ready`, and null current run and retry entry.
+2. Load `happy-path.json` into the tracker and poll. Check that `project status`
+   lists the issue, Ready, and the hint to change tracker state. No worker starts.
+3. Change the fixture state to Backlog and poll once. Check that the released
+   record has `failureRetryCount: 0` and `failureRetrySuppressedState: null`.
+4. Restore Ready and poll once. Expect a running issue with the same cleared
+   budget. Confirm the checks reject a missing hint and copies of both records
+   with the exhausted budget restored. Remove the isolated project.

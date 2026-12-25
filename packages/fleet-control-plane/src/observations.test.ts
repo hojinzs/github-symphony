@@ -73,11 +73,14 @@ async function enrolled(name = "Host") {
   });
   return { credential, session };
 }
-function project(localProjectId = "prepared"): ProjectObservation {
+function project(
+  localProjectId = "prepared",
+  projectId = observations.identifyProjects(identity.environmentId, [
+    localProjectId,
+  ])[0]
+): ProjectObservation {
   return {
-    projectId: observations.identifyProjects(identity.environmentId, [
-      localProjectId,
-    ])[0],
+    projectId,
     localProjectId,
     displayName: "Prepared",
     canonicalPath: "/prepared",
@@ -553,8 +556,17 @@ it("indexes a thousand scopes once and queries each environment once per project
       sessionId = next.session.sessionId;
       sequence = 0;
     }
-    const projects = Array.from({ length: 100 }, (_, index) => ({
-      ...project(`project-${index}`),
+    // Allocate the inventory in one transaction per host.
+    const localIds = Array.from(
+      { length: 100 },
+      (_, index) => `project-${index}`
+    );
+    const projectIds = observations.identifyProjects(
+      identity.environmentId,
+      localIds
+    );
+    const projects = localIds.map((localId, index) => ({
+      ...project(localId, projectIds[index]),
       snapshot: {
         trackerScope: { ...scope, repository: `owner/repo-${host}` },
       },

@@ -454,13 +454,13 @@ idle → [inject issue + refresh]
 | `e2e/scenarios/01-happy-path.md`                        | Issue dispatch → worker completion → lifecycle observation                                                                                                                                                                                                    |
 | `e2e/scenarios/02-multi-issue.md`                       | Verify concurrency limit                                                                                                                                                                                                                                      |
 | `e2e/scenarios/03-stall-detection.md`                   | stall → SIGTERM → retry                                                                                                                                                                                                                                       |
-| `e2e/scenarios/04-fail-retry.md`                        | Failure → retry scheduling                                                                                                                                                                                                                                    |
+| `e2e/scenarios/04-fail-retry.md`                        | Failure → retry scheduling, exhausted budget recovery through Backlog                                                                                                                                                                                         |
 | `e2e/scenarios/05-before-remove-hook-failure.md`        | Verify a `before_remove` hook failure does not block workspace cleanup                                                                                                                                                                                        |
 | `e2e/scenarios/06-retry-title-preservation.md`          | Issue title preservation during retry/recovery                                                                                                                                                                                                                |
 | `e2e/scenarios/07-release-missing-retry.md`             | Release a missing retry queue instead of restarting                                                                                                                                                                                                           |
 | `e2e/scenarios/09-linear-sandbox.md`                    | Verify Linear sandbox lifecycle, confirmed per-turn state reads, dirty-workspace recovery, and reconciliation edge cases                                                                                                                                      |
 | `e2e/scenarios/10-http-auth-hardening.md`               | Verify HTTP localhost default binding, bearer auth gating, and state redaction                                                                                                                                                                                |
-| `e2e/scenarios/10-orchestrator-tracker-state.md`        | Verify run-scoped tracker API authorization, durable rejection, and exact-item concurrency                                                                                                                                                                    |
+| `e2e/scenarios/10-orchestrator-tracker-state.md`        | Verify tracker API authorization, rejection, concurrency and retired payload dispatch pause                                                                                                                                                                   |
 | `e2e/scenarios/12-transition-comment-race.md`           | Verify transition intent changes tracker state without orchestrator-authored comment metadata                                                                                                                                                                 |
 | `e2e/scenarios/13-api-progress-convergence.md`          | Verify confirmed API lifecycle progress persists as a successful run without workspace mutations                                                                                                                                                              |
 | `e2e/scenarios/13-standalone-project-model.md`          | Verify the standalone project model (project `.env`, MCP, workspace, and branch isolation) — `pnpm e2e:standalone-project`                                                                                                                                    |
@@ -946,3 +946,15 @@ keep it separate from native service acceptance. Existing listener regression:
 
 TC-37 evidence is registered-project fleet integration; native service acceptance
 remains separate. The C13 setup/service tests alone do not establish this gate.
+
+### C21 multi-environment release gate
+
+| Scenario                                                                                                                                   | Commands                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [TC-38 — two enrolled agents, prepared projects, listener crash and recovery, native service isolation](e2e/scenarios/38-fleet-dogfood.md) | After `pnpm build`, run `C21_DOGFOOD=1 node e2e/agent-allocation-installed.mjs` on both hosts and `bash e2e/run-fleet-dogfood-e2e.sh` for Linux Docker. |
+
+TC-38 maps CP-01–23 and walkthroughs 1–10 to their evidence. Require a
+successful installed run and the separate native service suite on each OS.
+A simulator, Docker, a skipped prerequisite or a UI screenshot cannot satisfy
+the native requirement. Keep release on hold until the session and operator
+checks in TC-38 are recorded.
