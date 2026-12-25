@@ -131,11 +131,11 @@ boot/logout persistence. macOS LaunchAgents start at login and stop at logout.
 Use `agent enroll` plus foreground `agent run` where native service prerequisites
 are unavailable.
 
-Current default agent composition supports the enrolled zero-project first
-signal. Publishing registered projects reports
-`inventory_identity_allocation_unavailable` until a fleet identity allocator is
-supplied. Do not interpret registration or static fleet UI samples as successful
-end-to-end management. Full native Linux/macOS acceptance is a separate release
+Default agent composition allocates server project UUIDs through authenticated
+`POST /api/v1/agents/projects/identify` before publishing registered folders.
+The current session fences allocation; reconnect preserves environment-scoped
+mappings. Canonical local registrations remain the allowlist. The installed
+package/fleet scenario verifies publication; static UI samples alone do not. Full native Linux/macOS acceptance is a separate release
 gate. Fleet management is a repository-local extension to Symphony, with no
 global scheduler, Docker management deployment, public/OIDC deployment or UI
 project provisioning in this release.

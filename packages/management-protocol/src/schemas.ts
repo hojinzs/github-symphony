@@ -81,6 +81,40 @@ const base = {
 };
 const envelope = { ...base, environmentId: uuidSchema, sessionId: uuidSchema };
 export const agentEnvelopeSchema: Schema<C.AgentEnvelope> = object(envelope);
+const allocationLocalId = refine(
+  text,
+  (id) => Boolean(id.trim()) && utf8Bytes(id) <= 4096,
+  "expected bounded nonblank local project ID"
+);
+export const projectIdentityRequestSchema: Schema<C.ProjectIdentityRequest> =
+  object({
+    ...envelope,
+    localProjectIds: refine(
+      array(allocationLocalId, LIMITS.managedProjectsPerAgent),
+      (ids) => new Set(ids).size === ids.length,
+      "duplicate local project IDs"
+    ),
+  });
+export const projectIdentityResponseSchema: Schema<C.ProjectIdentityResponse> =
+  refine(
+    object({
+      ...envelope,
+      projects: array(projectIdentitySchema, LIMITS.managedProjectsPerAgent),
+    }),
+    (response) =>
+      response.projects.every(
+        (p) =>
+          p.environmentId === response.environmentId &&
+          Boolean(p.localProjectId.trim()) &&
+          utf8Bytes(p.localProjectId) <= 4096
+      ) &&
+      new Set(response.projects.map((p) => p.projectId)).size ===
+        response.projects.length &&
+      new Set(response.projects.map((p) => p.localProjectId)).size ===
+        response.projects.length,
+    "invalid allocation identities"
+  );
+
 const host = object({
   hostname: text,
   os: enumeration(["linux", "darwin"] as const),

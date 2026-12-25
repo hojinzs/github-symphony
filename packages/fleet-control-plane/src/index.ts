@@ -98,3 +98,5 @@ export {
   type EnvironmentPresentation,
   type ConnectionStage,
 } from "./environment-presentation.js";
+
+export { createProjectIdentityService } from "./project-identities.js";

@@ -21,7 +21,7 @@ import {
 import type { AgentHostConfig } from "./agent-config.js";
 declare const __CLI_VERSION__: string;
 
-/** Fleet UUID allocation has no v1 HTTP route yet. Never mint server identities locally. */
+/** Optional trusted composition overrides; production uses authenticated allocation. */
 export interface AgentRuntimePorts {
   resolveIdentities?: ProjectIdentityResolver;
   client?: (
@@ -52,21 +52,31 @@ export async function runAgentRuntime(
           ca,
           signal,
         })),
-    snapshot: async (registry, signal) => {
+    snapshot: async (registry, signal, { client, session }) => {
       const resolveIdentities: ProjectIdentityResolver =
         options.ports?.resolveIdentities ??
-        (async (_environment, ids) => {
-          if (ids.length) {
-            options.report?.(
-              "blocked",
-              "inventory_identity_allocation_unavailable"
-            );
+        (async (environmentId, ids) => {
+          if (!ids.length) return [];
+          if (!client.identifyProjects)
             throw new AgentTransportError(
               "inventory_identity_allocation_unavailable",
               false
             );
-          }
-          return [];
+          const request = {
+            protocolVersion: 1 as const,
+            environmentId,
+            sessionId: session.sessionId,
+            requestId: randomUUID(),
+            localProjectIds: ids,
+          };
+          const response = await client.identifyProjects(request);
+          if (
+            response.environmentId !== environmentId ||
+            response.sessionId !== request.sessionId ||
+            response.requestId !== request.requestId
+          )
+            throw new AgentTransportError("response_identity_mismatch", false);
+          return response.projects;
         });
       return createInventorySnapshot({
         cliVersion: __CLI_VERSION__,

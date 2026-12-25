@@ -34,6 +34,14 @@ export interface AgentEnvelope {
   sessionId: UUID;
   requestId: UUID;
 }
+/** Allocation never accepts caller-selected server UUIDs or filesystem paths. */
+export interface ProjectIdentityRequest extends AgentEnvelope {
+  localProjectIds: string[];
+}
+export interface ProjectIdentityResponse extends AgentEnvelope {
+  projects: ProjectIdentity[];
+}
+
 export interface Diagnostic {
   code: ErrorCode;
   message: string;
@@ -199,6 +207,9 @@ export interface ResultRequest extends AgentEnvelope {
 export interface AgentControlPlaneClient {
   enroll(request: EnrollmentRequest): Promise<EnrollmentResponse>;
   openSession(request: SessionRequest): Promise<SessionResponse>;
+  identifyProjects(
+    request: ProjectIdentityRequest
+  ): Promise<ProjectIdentityResponse>;
   observe(request: ObservationRequest): Promise<Acknowledgment>;
   poll(request: PollRequest): Promise<PollResponse>;
   claim(request: ClaimRequest): Promise<ClaimResponse>;

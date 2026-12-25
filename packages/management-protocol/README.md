@@ -110,3 +110,18 @@ Warnings use `identical` or `unverified`, at most two warning kinds and 100 rela
 UUIDs per warning. Reported metadata can identify an identical scope but cannot
 prove disjoint provider pickup; an identical pair and an unverified comparison
 may coexist. The protocol contains no provider eligibility or scheduler policy.
+
+## Project identity allocation (#1061)
+
+`POST /api/v1/agents/projects/identify` accepts an authenticated agent envelope
+and `localProjectIds` (0–100 unique nonblank IDs, each at most 4096 UTF-8 bytes).
+The response echoes the envelope and returns `projects` as `ProjectIdentity`
+records. Server UUIDs are scoped to environment and enrollment generation;
+repeated requests and session reconnect preserve the mapping. The bearer
+credential and current session are verified in the allocation transaction.
+Allocation neither refreshes heartbeat expiry nor marks the environment online.
+Foreign, revoked, expired and superseded identities fail closed. Existing
+unpublished-mapping capacity and observation validation remain authoritative.
+The default CLI resolver calls this route with the active foreground session.
+`node e2e/agent-allocation-installed.mjs` exercises a clean production install
+against the actual HTTPS fleet listener, with no fixture UUID map.

@@ -12,6 +12,6 @@ cleanup() {
 }
 trap cleanup EXIT
 cd "$ROOT_DIR"
-"${COMPOSE[@]}" run --build --rm --no-deps --entrypoint node symphony-e2e /app/e2e/fleet-listener-e2e.mjs
+"${COMPOSE[@]}" run --build --rm --no-deps -e C1061_ALLOCATION="${C1061_ALLOCATION:-0}" --entrypoint node symphony-e2e /app/e2e/fleet-listener-e2e.mjs
 "${COMPOSE[@]}" run --rm --no-deps --entrypoint node symphony-e2e /app/e2e/fleet-listener-mutations.mjs
 printf '%s\n' 'C23 production fleet listener Docker E2E passed'

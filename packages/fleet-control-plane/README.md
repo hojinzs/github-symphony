@@ -625,3 +625,18 @@ OS peer, not a native-supervision acceptance claim. Run
 building, or `bash e2e/run-fleet-listener-e2e.sh` for Linux Docker. Report host OS
 and container evidence separately. Completed empty current-session inventories
 show zero projects; incomplete inventories remain unknown.
+
+## Project identity allocation (#1061)
+
+`POST /api/v1/agents/projects/identify` accepts an authenticated agent envelope
+and `localProjectIds` (0–100 unique nonblank IDs, each at most 4096 UTF-8 bytes).
+The response echoes the envelope and returns `projects` as `ProjectIdentity`
+records. Server UUIDs are scoped to environment and enrollment generation;
+repeated requests and session reconnect preserve the mapping. The bearer
+credential and current session are verified in the allocation transaction.
+Allocation neither refreshes heartbeat expiry nor marks the environment online.
+Foreign, revoked, expired and superseded identities fail closed. Existing
+unpublished-mapping capacity and observation validation remain authoritative.
+The default CLI resolver calls this route with the active foreground session.
+`node e2e/agent-allocation-installed.mjs` exercises a clean production install
+against the actual HTTPS fleet listener, with no fixture UUID map.

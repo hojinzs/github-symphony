@@ -1,3 +1,4 @@
+import { createProjectIdentityService } from "./project-identities.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Socket } from "node:net";
@@ -18,6 +19,7 @@ import {
   claimRequestSchema,
   enrollmentRequestSchema,
   observationRequestSchema,
+  projectIdentityRequestSchema,
   pollRequestSchema,
   pollResponseSchema,
   resultRequestSchema,
@@ -262,6 +264,16 @@ export async function startFleetServer(file: string): Promise<FleetServer> {
       ) {
         const request = observationRequestSchema.parse(body);
         return sessions.observe(
+          credential(req, request.environmentId),
+          request
+        );
+      }
+      if (
+        url.pathname === "/api/v1/agents/projects/identify" &&
+        req.method === "POST"
+      ) {
+        const request = projectIdentityRequestSchema.parse(body);
+        return createProjectIdentityService(observations, sessions).identify(
           credential(req, request.environmentId),
           request
         );

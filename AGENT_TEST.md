@@ -925,3 +925,21 @@ credentials. See TC-36 for every named assertion, mutation and OS boundary.
 | Case                                                                                                      | Coverage                                                                              | Docker confirmation                                                                                                                                                    |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Enabled exporter auth removed after startup: invalid reload, LKG dispatch and stripped worker credentials | `service.test.ts`: `OT-09 dispatches with LKG after enabled exporter auth disappears` | [Auth removal TC](e2e/scenarios/34-otlp-collector.md#ot-09-auth-removal-regression-1095); `bash e2e/run-otlp-collector-e2e.sh` checks Collector transport and dispatch |
+
+### Authenticated project identity allocation (#1061)
+
+`pnpm --filter @gh-symphony/fleet-control-plane test -- src/project-identities.test.ts`
+checks two enrolled environments with identical local IDs, repeated allocation,
+credential/environment mismatch, expired/superseded sessions, reconnect stability,
+revocation, unchanged awaiting-signal state, strict duplicate/foreign-field
+validation and request bounds. These service tests do not establish installed
+CLI acceptance. TC-37 supplies clean installed-package/fleet allocation evidence;
+keep it separate from native service acceptance. Existing listener regression:
+`node e2e/fleet-listener-e2e.mjs`; Docker: `bash e2e/run-fleet-listener-e2e.sh`.
+
+| Scenario                                                                                            | Executable evidence                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [TC-37 — authenticated registered-project allocation](e2e/scenarios/37-agent-project-allocation.md) | `node e2e/agent-allocation-installed.mjs` (clean production install, actual fleet HTTPS peer, four allocation assertions); `C1061_ALLOCATION=1 bash e2e/run-fleet-listener-e2e.sh` for bundled Linux Docker variant |
+
+TC-37 evidence is registered-project fleet integration; native service acceptance
+remains separate. The C13 setup/service tests alone do not establish this gate.

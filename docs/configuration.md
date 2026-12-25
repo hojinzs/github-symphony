@@ -1335,12 +1335,11 @@ starting a second agent. Service uninstall preserves identity, registrations
 and journal; revocation is a separate server operation.
 
 `AgentRuntimePorts` is a trusted local typed composition port, not a field in this
-file. Until a fleet identity-allocation route is defined, default foreground and
-native entries publish zero-project first signal only; registered inventories
-report `inventory_identity_allocation_unavailable` and retry. Local fixture
-composition supplies server UUIDs to exercise actual inventory/read adapters.
-This explicit incomplete fleet assembly is outside C13 setup/service routing;
-no project UUIDs are minted locally and no new protocol route is invented here.
+file. The default resolver allocates UUIDs through authenticated
+`POST /api/v1/agents/projects/identify` using the active session. Zero-project
+first signal and registered inventory use the same configured HTTPS origin/CA.
+No additional configuration or identity map is required. The canonical local
+registry remains authoritative; UUID allocation grants no filesystem access.
 
 After a Node.js or CLI upgrade, saved agent `nodePath` and `cliPath` may point
 to removed version-specific files. Re-running setup preserves these paths.

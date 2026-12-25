@@ -688,11 +688,11 @@ boot/logout persistence. macOS LaunchAgents start at login and stop at logout.
 Use `agent enroll` plus foreground `agent run` where native service prerequisites
 are unavailable.
 
-Current default agent composition supports the enrolled zero-project first
-signal. Publishing registered projects reports
-`inventory_identity_allocation_unavailable` until a fleet identity allocator is
-supplied. Do not interpret registration or static fleet UI samples as successful
-end-to-end management. Full native Linux/macOS acceptance is a separate release
+Default agent composition allocates server project UUIDs through authenticated
+`POST /api/v1/agents/projects/identify` before publishing registered folders.
+The current session fences allocation; reconnect preserves environment-scoped
+mappings. Canonical local registrations remain the allowlist. The installed
+package/fleet scenario verifies publication; static UI samples alone do not. Full native Linux/macOS acceptance is a separate release
 gate. Fleet management is a repository-local extension to Symphony, with no
 global scheduler, Docker management deployment, public/OIDC deployment or UI
 project provisioning in this release.
@@ -960,15 +960,13 @@ project-config and agent-data paths in that local file; see
 [agent configuration](../../docs/configuration.md#guided-agent-cli-configuration-c13).
 No token/credential is written into service arguments or this host-path config.
 
-This slice exposes the typed `AgentRuntimePorts.resolveIdentities` composition
-boundary in `@gh-symphony/cli/management-agent`. The v1 protocol has no fleet UUID
-allocation HTTP endpoint yet. Default `agent run` supports the enrolled zero-project
-first signal; registered-project publication reports
-`inventory_identity_allocation_unavailable` until that fleet composition is
-supplied. The typed fixture verifies actual inventory and bounded-read adapters;
-this is not a claim of complete fleet UI/runtime acceptance. Existing local
-`project` and per-project `--web` remain available. Fleet server deployment and
-its `control-plane` command assembly are separate from this agent slice.
+`AgentRuntimePorts.resolveIdentities` remains an optional trusted local override.
+The default resolver uses the current session and outbound HTTPS transport for
+server allocation; it never creates server UUIDs locally. Empty first signal and
+registered-project inventory are supported. Allocation does not add local paths
+or bypass canonical registrations. Run `node e2e/agent-allocation-installed.mjs`
+from the built repository for clean installed CLI/actual fleet listener evidence.
+Native service lifecycle acceptance remains separate.
 
 The built package version is reported by `--version`; C13 is available in the
 source-built tarball until its patch release is published. Consolidated clean-host

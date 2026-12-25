@@ -32,7 +32,11 @@ export interface ObservationOptions {
 export interface ObservationService {
   /** Trusted enrollment/session composition allocates UUIDs before publication.
    * Browser/agent routes must authenticate the environment before calling. */
-  identifyProjects(environmentId: string, localProjectIds: string[]): string[];
+  identifyProjects(
+    environmentId: string,
+    localProjectIds: string[],
+    authenticate?: () => void
+  ): string[];
   receiveObservation(
     database: DatabaseSync,
     request: ObservationRequest
@@ -288,7 +292,7 @@ export function createObservationService(
     return items;
   }
   return {
-    identifyProjects(environmentId, ids) {
+    identifyProjects(environmentId, ids, authenticate) {
       uuidSchema.parse(environmentId);
       if (
         ids.length > LIMITS.managedProjectsPerAgent ||
@@ -300,6 +304,8 @@ export function createObservationService(
       )
         invalid();
       return store.transaction(() => {
+        // Route authentication and allocation share this synchronous transaction.
+        authenticate?.();
         const env = environment(environmentId);
         if (env?.enrollment !== "enrolled" || !env.enrollment_agent_id)
           throw new FleetError(

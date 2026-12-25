@@ -287,6 +287,9 @@ describe("v1 peer wire boundary", () => {
   });
   it("exercises typed future client operations over independently authored serialized peer fixtures", async () => {
     const client: AgentControlPlaneClient = {
+      identifyProjects: async () => {
+        throw new Error("unused allocation");
+      },
       async enroll(request) {
         S.enrollmentRequestSchema.parse(wire(request));
         return S.enrollmentResponseSchema.parse(wire(F.enrolled));

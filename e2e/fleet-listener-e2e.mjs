@@ -483,6 +483,82 @@ transport:
       ).stage === "online" && sessionId() !== firstSession
   );
   check("saved agent reconnects after restart", reconnected);
+  if (process.env.C1061_ALLOCATION === "1") {
+    await stop(agent, "SIGTERM");
+    // CLI registration is the only source of folder authority; no UUID fixture.
+    const folder = join(root, "registered-prepared");
+    mkdirSync(folder);
+    writeFileSync(
+      join(folder, "WORKFLOW.md"),
+      "---\ntracker:\n  kind: file\n---\nPrepared project\n"
+    );
+    const added = await run([
+      "agent",
+      "project",
+      "add",
+      folder,
+      "--agent-config",
+      agentConfig,
+    ]);
+    check("allocation CLI registration", added.code === 0);
+    // Release the prior live session using the real server restart boundary.
+    await stop(server, "SIGTERM");
+    const allocationBoot = await boot(configPath);
+    server = allocationBoot.processChild;
+    agent = child(agentArgs, { entry: join(dirname(cli), "agent-entry.js") });
+    const readProjects = () => {
+      const db = new DatabaseSync(join(config.dataDir, "fleet.sqlite"), {
+        readOnly: true,
+      });
+      try {
+        return db
+          .prepare(
+            "SELECT project_id,local_project_id,observation FROM observed_projects WHERE environment_id=? AND published=1"
+          )
+          .all(connection.environmentId);
+      } finally {
+        db.close();
+      }
+    };
+    const published = await until(() => readProjects().length === 1);
+    const rows = readProjects();
+    check(
+      "allocation installed CLI publishes registered folder",
+      published && JSON.parse(rows[0].observation).canonicalPath === folder
+    );
+    const registered = JSON.parse(
+      readFileSync(join(agentDir, "registry.json"), "utf8")
+    ).projects;
+    const currentSession = sessionId();
+    const allocationRequest = {
+      protocolVersion: 1,
+      environmentId: connection.environmentId,
+      sessionId: currentSession,
+      requestId: "11111111-1111-4111-8111-111111111111",
+      localProjectIds: [rows[0].local_project_id],
+    };
+    const repeated = await request(origin, "/api/v1/agents/projects/identify", {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}` },
+      body: allocationRequest,
+    });
+    check(
+      "allocation repeat preserves server UUID",
+      repeated.status === 200 &&
+        JSON.parse(repeated.body).projects[0].projectId ===
+          rows[0].project_id &&
+        Boolean(registered)
+    );
+    const foreign = await request(origin, "/api/v1/agents/projects/identify", {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}` },
+      body: {
+        ...allocationRequest,
+        sessionId: "22222222-2222-4222-8222-222222222222",
+      },
+    });
+    check("allocation foreign session rejected", foreign.status === 401);
+  }
   await stop(agent, "SIGTERM");
   stalledPeer = connect(config.port, "127.0.0.1");
   await once(stalledPeer, "connect");
