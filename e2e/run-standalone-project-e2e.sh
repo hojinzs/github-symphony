@@ -22,6 +22,7 @@ trap cleanup EXIT
 set -euo pipefail
 
 export HOME=/tmp/standalone-home
+export CODEX_HOME=/tmp/daemon-codex
 export E2E_PROCESS_EXPORT_AUTH=process-export-canary
 CONFIG_DIR=/tmp/standalone-config
 PROJECT_ROOT=/tmp/standalone-projects
@@ -72,6 +73,11 @@ Standalone E2E project.
 EOF
   printf "{\"mcpServers\":{\"%s\":{\"command\":\"node\",\"args\":[\"-e\",\"process.exit(0)\"]}}}\n" "$label" > "$project_dir/.mcp.json"
   printf "STUB_SCENARIO=happy\nSYMPHONY_ALLOW_WORKFLOW_HOOKS=1\nSTUB_EXPECT_OTLP_ISOLATION=1\nE2E_PROJECT_EXPORT_AUTH=project-export-canary\nOTEL_EXPORTER_OTLP_HEADERS=x=reserved-canary\n" > "$project_dir/.env"
+  if [ "$label" = beta ]; then
+    echo "CODEX_HOME=/tmp/project-codex" >> "$project_dir/.env"
+  else
+    echo "CODEX_HOME=" >> "$project_dir/.env"
+  fi
   chmod 600 "$project_dir/.env"
   printf "%s\n" "---" "name: $label" "---" "$label skill" > "$project_dir/.agent/skills/$label/SKILL.md"
 }
@@ -164,6 +170,25 @@ fi
 grep -q "Project configuration fault" /tmp/project-broken.log
 grep -q "$PROJECT_ROOT/project-broken/hooks/after_create.sh" /tmp/project-broken.log
 broken_id=$(node -e "const {createHash}=require(\"crypto\");const d=\"$PROJECT_ROOT/project-broken\";console.log(\"project-broken-\"+createHash(\"sha256\").update(d).digest(\"hex\").slice(0,8))")
+# SL01: startup records must identify the process that actually owns the locks.
+start_file=$(echo "$CONFIG_DIR-otlp-gate"/projects/*/lifecycle/start.json)
+cp "$start_file" /tmp/foreground-start.json
+(cd "$PROJECT_ROOT/project-beta" &&
+  GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" project start --daemon --start-cause boot_recovery)
+daemon_pid=$(jq .pid "$CONFIG_DIR-otlp-gate"/projects/*/daemon.pid)
+echo "reached: SL01 lifecycle assertions"
+jq -en --argjson pid "$daemon_pid" --slurpfile foreground /tmp/foreground-start.json \
+  --slurpfile daemon "$start_file" --slurpfile failure "$CONFIG_DIR/projects/$broken_id/lifecycle/last-exit.json" "
+  \$foreground[0].startCause == \"operator\" and
+  \$daemon[0].startCause == \"boot_recovery\" and
+  \$daemon[0].pid == \$pid and
+  (\$daemon[0].instanceId | length) == 36 and
+  \$daemon[0].instanceId != \$foreground[0].instanceId and
+  \$failure[0].reason == \"fatal_startup\" and
+  (\$failure[0] | has(\"instanceId\") | not) and
+  \$failure[0].diagnostic.code == \"workflow_validation_error\""
+node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" project stop --project-dir "$PROJECT_ROOT/project-beta"
 rm -rf "$CONFIG_DIR/projects/$broken_id"
 
 cat > "$FIXTURE" <<EOF
@@ -289,6 +314,10 @@ for project in project-alpha project-beta; do
   test "$branch" = "$expected"
   logs=$(find "$CONFIG_DIR/projects/$project_id" -path "*/runs/*/worker.log" -type f -print)
   test -n "$logs"
+  expected_home=daemon
+  if [ "$label" = beta ]; then expected_home=project; fi
+  echo "Checking CODEX_HOME for $label"
+  grep -q "codex_home=$expected_home" $logs
   grep -q "\\[stub-worker\\] otlp_credentials=isolated" $logs
   grep -q "\\[stub-worker\\] mcp_servers=$label" $logs
   grep -q "\\[stub-worker\\] status=completed" $logs

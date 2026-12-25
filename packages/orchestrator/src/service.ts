@@ -151,6 +151,7 @@ const MAX_TRACKER_SKIP_SUMMARY_VALUES = 5;
 const MAX_TRACKER_SKIP_SUMMARY_VALUE_LENGTH = 120;
 const INHERITED_ENV_ALLOWLIST = new Set([
   "CI",
+  "CODEX_HOME",
   "HOME",
   "LANG",
   "LOGNAME",
@@ -474,7 +475,7 @@ export class OrchestratorService {
     string,
     Promise<WorkflowResolution>
   > | null = null;
-  private readonly publicationInstanceId = randomUUID();
+  readonly instanceId = randomUUID();
   private committedTickSequence = 0;
   private readonly telemetryCredentialNames = new Set<string>();
   private telemetry:
@@ -752,6 +753,52 @@ export class OrchestratorService {
     };
   }
 
+  // A daemon restart after repairing repository instructions clears the pause.
+  private readonly retiredPayloads = new Map<
+    string,
+    { issueId: string; paused: boolean; repository: string }
+  >();
+
+  private repositoryDispatchPaused(repository: RepositoryRef): boolean {
+    return (
+      this.retiredPayloads.get(this.workflowCacheKey(repository))?.paused ===
+      true
+    );
+  }
+
+  private async isCurrentTrackerRun(
+    run: OrchestratorRunRecord
+  ): Promise<boolean> {
+    const records = await this.store.loadProjectIssueOrchestrations(
+      this.projectConfig.projectId
+    );
+    return (
+      isActiveRunRecordStatus(run.status) &&
+      records.some(
+        (record) =>
+          record.issueId === run.issueId &&
+          record.state === "running" &&
+          record.currentRunId === run.runId
+      )
+    );
+  }
+
+  async recordRetiredTrackerPayload(runId: string): Promise<void> {
+    await this.runSerialized(async () => {
+      const run = await this.store.loadRun(runId, this.projectConfig.projectId);
+      if (!run || !(await this.isCurrentTrackerRun(run))) return;
+      const key = this.workflowCacheKey(run.repository);
+      const previous = this.retiredPayloads.get(key);
+      if (previous?.paused || previous?.issueId === run.issueId) return;
+      this.retiredPayloads.set(key, {
+        issueId: run.issueId,
+        paused: !!previous,
+        repository: `${run.repository.owner}/${run.repository.name}`,
+      });
+      if (previous) this.requestReconcile();
+    });
+  }
+
   async requestTrackerState(input: {
     runId: string;
     request: TrackerStateRequest;
@@ -789,23 +836,19 @@ export class OrchestratorService {
         );
         if (!run) return { result: rejected("run_not_found") };
 
-        const issueRecords = await this.store.loadProjectIssueOrchestrations(
-          this.projectConfig.projectId
-        );
-        const issueRecord = issueRecords.find(
-          (candidate) => candidate.issueId === run.issueId
-        );
-        if (
-          !issueRecord ||
-          issueRecord.state !== "running" ||
-          issueRecord.currentRunId !== run.runId ||
-          !isActiveRunRecordStatus(run.status)
-        ) {
+        if (!(await this.isCurrentTrackerRun(run))) {
           return { run, result: rejected("run_not_current") };
         }
         const invalidRequest = validateTrackerStateRequest(input.request);
         if (invalidRequest) return { run, result: rejected(invalidRequest) };
 
+        // State reads occur between turns even when every transition fails.
+        if (input.request.type === "transition-request") {
+          const key = this.workflowCacheKey(run.repository);
+          if (!this.retiredPayloads.get(key)?.paused) {
+            this.retiredPayloads.delete(key);
+          }
+        }
         const trackerAdapter = resolveTrackerAdapter(
           this.projectConfig.tracker
         );
@@ -1745,6 +1788,7 @@ export class OrchestratorService {
       const expiredConvergenceLocks = new Map<string, OrchestratorRunRecord>();
 
       const unscheduledCandidates = actionableCandidates.filter((issue) => {
+        if (this.repositoryDispatchPaused(issue.repository)) return false;
         const convergenceLock = getConvergenceLockStatus(
           projectRunsAfterReconcile,
           issue.id,
@@ -2452,6 +2496,12 @@ export class OrchestratorService {
             issueWorkspaces
           )),
           ...dispatchWarnings,
+          ...Array.from(this.retiredPayloads.values())
+            .filter((entry) => entry.paused)
+            .map(
+              ({ repository }) =>
+                `Dispatch paused for ${repository} (tracker_state_comment_body_retired). Remove comment_body from WORKFLOW.md and repository skills, then restart the project.`
+            ),
         ],
         workflowResolution,
         workflowSourceIdentity: workflowSourceIdentity ?? undefined,
@@ -2467,7 +2517,7 @@ export class OrchestratorService {
         this.dependencies.publication!.offerSnapshot!(
           Object.freeze({
             projectId: tenant.projectId,
-            instanceId: this.publicationInstanceId,
+            instanceId: this.instanceId,
             sequence,
             projection: buildProjectMetricProjection(status, allTenantRuns),
           })
@@ -2478,7 +2528,7 @@ export class OrchestratorService {
       this.telemetry?.publication.offerSnapshot?.(
         Object.freeze({
           projectId: tenant.projectId,
-          instanceId: this.publicationInstanceId,
+          instanceId: this.instanceId,
           sequence,
           projection: buildProjectMetricProjection(status, allTenantRuns),
         })
@@ -3054,7 +3104,7 @@ export class OrchestratorService {
   ): ProjectResourceIdentity {
     return {
       version: this.dependencies.telemetry?.version ?? "unknown",
-      instanceId: this.publicationInstanceId,
+      instanceId: this.instanceId,
       projectId: project.projectId,
       projectSlug: project.slug,
       trackerKind: project.tracker.adapter,
@@ -4069,7 +4119,10 @@ export class OrchestratorService {
     }
 
     if (run.status === "retrying" && run.nextRetryAt) {
-      if (new Date(run.nextRetryAt).getTime() > now.getTime()) {
+      if (
+        this.repositoryDispatchPaused(run.repository) ||
+        new Date(run.nextRetryAt).getTime() > now.getTime()
+      ) {
         return {
           issueRecords,
           recovered: false,
@@ -5631,12 +5684,18 @@ export class OrchestratorService {
       )
     );
 
+    const merged = { ...projectEnv, ...inheritedEnv, ...explicitEnv };
+    // A blank override must not mask a dedicated daemon login.
+    const home = [
+      explicitEnv.CODEX_HOME,
+      projectEnv.CODEX_HOME,
+      inheritedEnv.CODEX_HOME,
+    ].find((value) => value?.trim());
+    if (home) merged.CODEX_HOME = home;
+    else delete merged.CODEX_HOME;
+
     return stripExporterCredentials(
-      {
-        ...projectEnv,
-        ...inheritedEnv,
-        ...explicitEnv,
-      },
+      merged,
       new Set([
         ...this.telemetryCredentialNames,
         ...(workflow

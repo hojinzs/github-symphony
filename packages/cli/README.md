@@ -38,7 +38,7 @@ The following tools must be installed before using the CLI:
 - **[Node.js](https://nodejs.org/)** (v24+) with npm
 - **[Git](https://git-scm.com/)**
 - At least one AI agent runtime on `PATH` before `gh-symphony project start --project-dir <path>`:
-  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`.
+  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`. For a separate Symphony login, run `CODEX_HOME="$HOME/.codex-symphony" codex login` and set the same absolute `CODEX_HOME` for the daemon or project. Symphony refreshes the host login before dispatch when less than 48 hours remain and clears the refresh token in each worker copy.
   - **[Claude Code](https://code.claude.com/docs/en/quickstart)** (`claude`) - install from the official Claude Code quickstart, then authenticate with `ANTHROPIC_API_KEY` or a local Claude login for non-bare runs.
 - One GitHub auth source with required scopes (`repo`, `read:org`, `project`):
   - **[GitHub CLI (`gh`)](https://cli.github.com/)**:
@@ -283,6 +283,8 @@ All removed flat `tracker.*` provider settings produce a typed
 `workflow_deprecated_key` error. Use `tracker.provider`; `gh-symphony doctor`
 prints the normalized provider block for migration.
 
+Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
+
 Run `gh-symphony workflow validate` for local schema errors, hook path syntax errors, immediately resolvable missing or non-executable hook scripts, and warnings. Repository-relative run hooks are reported as deferred until an issue workspace is available. Ignored `agent.max_concurrent_agents_by_state` entries warn with their paths and reasons, while valid entries in the same map remain active; `gh-symphony doctor` reports the same warning alongside live drift checks such as missing Project fields, missing labels, unmapped live options, stale mappings, and active issues whose priority-like value resolves to `priority = null`. Strict front-matter failures use stable workflow error codes; `workflow validate --json` also emits the failing `error.path`.
 
 ### Linear Tracker Projects
@@ -414,6 +416,15 @@ gh-symphony project start --project-dir <path> --once            # Run startup c
 gh-symphony project start --project-dir <path> --daemon          # Start in background
 gh-symphony project stop --project-dir <path>                    # Stop the daemon
 ```
+
+Foreground and daemon starts atomically replace `lifecycle/start.json` in the
+project runtime after acquiring the locks. The record includes the start cause
+(default `operator`), PID, start time, CLI version and the UUID used for OTLP
+`service.instance.id`. A workflow preflight failure writes `fatal_startup` and a
+diagnostic code to `lifecycle/last-exit.json` without an instance ID.
+A missing file produces `workflow_not_found`. Other filesystem errors produce
+`workflow_read_error`. Invalid content produces a validation code. A later
+successful start leaves that historical failure in place.
 
 Automation can stop a persisted, verified target with:
 
@@ -899,7 +910,7 @@ The internal [C16 fleet project UI](../fleet-control-plane/README.md#project-pre
 exports read-only fleet/detail route composition with Graphite responsive rows,
 fresh-only workspace totals and historical offline labels. A consuming private
 fleet HTTPS listener supplies environment records and optional lifecycle/history
-links. This adds no fleet CLI command; `gh-symphony project` and per-project
+links. Both `gh-symphony project` and per-project
 `--web` keep their existing behavior.
 
 The C17 fleet lifecycle UI composition adds Stop confirmation, durable command
@@ -973,9 +984,9 @@ or bypass canonical registrations. Run `node e2e/agent-allocation-installed.mjs`
 from the built repository for clean installed CLI/actual fleet listener evidence.
 Native service lifecycle acceptance remains separate.
 
-The built package version is reported by `--version`; C13 is available in the
-source-built tarball until its patch release is published. Consolidated clean-host
-release installation and full native service acceptance remain the C19–C21 gates.
+Check `gh-symphony --version` on the server and agent hosts. Use 3.0.2 or
+later for project identity allocation. Follow the
+[installation guide](../../docs/control-plane.md) to upgrade the server first.
 
 The internal [C18 run/log view](../fleet-control-plane/README.md#runlog-presentation-state-c18)
 adds paged retained history, allowed-stream selection and bounded follow.
@@ -1001,8 +1012,8 @@ The dialog copies `gh-symphony agent setup --server '<configured-origin>'` and
 the ten-minute single-use token separately; paste the token into the hidden
 terminal prompt. Close/reopen preserves the environment without recovering the
 old secret. Enrolled hosts resume setup with their saved identity; an online
-host with zero projects is successful. This slice adds no fleet listener command
-and does not change per-project `--web` behavior.
+host with zero projects is successful. The fleet listener runs independently
+of per-project `--web`.
 
 #### Startup repeatability on shared hosts
 
@@ -1061,6 +1072,9 @@ candidate-only slowdown warrants profiling the package.
 
 ## Fleet control plane (C23)
 
+See the [Linux and macOS installation and startup guide](../../docs/control-plane.md)
+for a complete server and agent walkthrough.
+
 ```bash
 gh-symphony help control-plane
 gh-symphony control-plane run --config ./control-plane.yaml
@@ -1087,6 +1101,6 @@ the agent's `caFile` when needed; never disable certificate verification.
 SIGINT/SIGTERM cancels long polls, drains the listener and closes storage. Wait
 for exit before backing up `fleet.sqlite`; restart preserves saved environments,
 while agents reopen sessions using their persisted credentials. Zero-project
-agents can enroll and report their first signal. Authenticated project identity
-allocation remains the separate #1061 slice. The packaged CLI includes fleet
+agents can enroll and report their first signal. Upgrade the server before agents with
+registered folders so authenticated project identity allocation is available. The packaged CLI includes fleet
 SVG assets and the bounded-log browser script; no CDN is required.

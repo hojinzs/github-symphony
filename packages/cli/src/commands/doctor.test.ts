@@ -1,3 +1,6 @@
+import { generateGhProjectSkill } from "../skills/templates/gh-project.js";
+import { generateLandSkill } from "../skills/templates/land.js";
+import type { SkillTemplateContext } from "../skills/types.js";
 import {
   access,
   chmod,
@@ -634,6 +637,73 @@ describe("runDoctorDiagnostics", () => {
       }
     }
   );
+
+  it("warns on outgoing comment_body in a skill and accepts current templates", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
+    const workspaceDir = join(configDir, "workspaces");
+    await prepareDoctorPaths(configDir, workspaceDir);
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const diagnose = () =>
+      withCwd(repoDir, () =>
+        runDoctorDiagnostics(baseOptions(configDir), [], {
+          ...authDependencies(),
+          pathEnv,
+          inspectManagedProjectSelection: async () => ({
+            kind: "resolved",
+            projectId: "tenant-a",
+            projectConfig: createProjectConfig(workspaceDir, "PVT_test", [
+              {
+                owner: "acme",
+                name: "widgets",
+                url: "https://github.com/acme/widgets",
+                cloneUrl: "https://github.com/acme/widgets.git",
+              },
+            ]),
+          }),
+          getProjectDetail: (async () =>
+            createProjectDetail() as never) as never,
+          fetchProjectIssue: (async () => createTrackedIssue()) as never,
+        })
+      );
+    const skill = (name: string) =>
+      join(repoDir, ".agent", "skills", name, "SKILL.md");
+    for (const name of ["gh-project", "land"])
+      await mkdir(dirname(skill(name)), { recursive: true });
+    await writeFile(
+      skill("gh-project"),
+      "jq -n '{type:\"transition-request\",comment_body:$comment_body}'"
+    );
+    const warnings = async () =>
+      (await diagnose()).checks.filter(
+        (check) => check.id === "tracker_state_comment_body_retired"
+      );
+    expect(await warnings()).toMatchObject([
+      {
+        status: "warn",
+        summary: expect.stringContaining(skill("gh-project")),
+        remediation: expect.stringContaining("remove comment_body"),
+      },
+    ]);
+    const context: SkillTemplateContext = {
+      runtime: "claude-code",
+      projectId: "PVT_test",
+      githubProjectTitle: "Test",
+      repositories: [{ owner: "acme", name: "platform" }],
+      statusColumns: [{ id: "opt_todo", name: "Todo", role: "active" }],
+      statusFieldId: "PVTF_field",
+      detectedEnvironment: {
+        packageManager: "pnpm",
+        testCommand: "pnpm test",
+        lintCommand: "pnpm lint",
+        buildCommand: "pnpm build",
+        monorepo: false,
+      },
+    };
+
+    await writeFile(skill("gh-project"), generateGhProjectSkill(context));
+    await writeFile(skill("land"), generateLandSkill(context));
+    expect(await warnings()).toEqual([]);
+  });
 
   it("warns when a project workflow is a stale copy of committed repository policy", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));

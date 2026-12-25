@@ -22,7 +22,7 @@ GitHub Symphony is an MIT-licensed open source project. Contributions are welcom
 - **[Git](https://git-scm.com/)**
 - One existing GitHub Project for the repositories you want Symphony to manage
 - One AI agent runtime on `PATH` before `gh-symphony project start --project-dir <path>`:
-  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`.
+  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`. For a separate Symphony login, run `CODEX_HOME="$HOME/.codex-symphony" codex login` and set the same absolute `CODEX_HOME` for the daemon or project. Symphony refreshes the host login before dispatch when less than 48 hours remain and clears the refresh token in each worker copy.
   - **[Claude Code](https://code.claude.com/docs/en/quickstart)** (`claude`) - install from the official Claude Code quickstart, then authenticate with `ANTHROPIC_API_KEY` or a local Claude login for non-bare runs.
 - One GitHub auth source with required scopes (`repo`, `read:org`, `project`):
   - **[GitHub CLI (`gh`)](https://cli.github.com/)**:
@@ -52,6 +52,10 @@ If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for sa
 ```bash
 gh-symphony project start --project-dir <path>
 ```
+
+Each start that acquires the project locks records its cause and process ID in
+`lifecycle/start.json` under the project runtime. If workflow validation fails,
+check `lifecycle/last-exit.json` for the diagnostic code.
 
 ## Shared CLI command tree
 
@@ -491,6 +495,8 @@ tracker:
 Lower numbers dispatch first. If an issue has multiple configured priority labels, Symphony uses the lowest numeric value and emits `priority.label_conflict_resolved`. If an active issue carries an unmapped configured-source value, it resolves to `priority = null` and emits `priority.unmapped`.
 
 Flat tracker keys such as `tracker.priority_field` are rejected in this major release. Use `tracker.provider.priority.source: project-field`, copy the exact field name, and write explicit option-name-to-number mappings. `gh-symphony doctor` prints a copyable provider block for migration.
+
+Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
 
 `gh-symphony workflow validate` reports local configuration errors, including `workflow_deprecated_key` for removed flat tracker keys, plus warnings for ignored per-state concurrency entries. Each concurrency warning names the ignored `agent.max_concurrent_agents_by_state` path and reason, while valid entries in the same map remain active. With `--json`, `workflow validate` includes both `error.code` and `error.path`. `gh-symphony doctor` additionally checks live Project/repository drift and prints a provider migration block for removed flat keys.
 
@@ -1162,7 +1168,7 @@ effective environment has no provider credential. Candidate dispatch is also
 skipped when the orchestrator can determine the credential is missing, and
 `project status` expose the remediation in `warnings`.
 When no direct provider API key is configured, a non-bare runtime stages only
-the provider login into this private home: Codex `auth.json`, or Claude's
+the provider login into this private home. It stages sanitized Codex `auth.json` or Claude's
 `claudeAiOauth` entry without `mcpOAuth`. Host agent configuration and GitHub
 CLI credentials remain outside the child boundary. A custom command can receive
 only the provider key named by `runtime.auth.env`. The documented
@@ -1363,8 +1369,8 @@ Use `agent enroll` and `agent run` for foreground recovery. See the
 [CLI agent commands and current composition limits](packages/cli/README.md#host-management-agent-c13)
 and [private host configuration](docs/configuration.md#guided-agent-cli-configuration-c13).
 The existing `project` commands and per-project `--web` server retain their role;
-the fleet service is a separate management package. This feature ships through
-the C13 patch release; source-built package verification precedes npm publication.
+the fleet service is a separate management package. Use CLI 3.0.2 or later on
+both the fleet server and agent hosts for project identity allocation.
 
 The [C18 run/log view](packages/fleet-control-plane/README.md#runlog-presentation-state-c18)
 adds known-run history and allowed-stream selection through the bounded read
@@ -1379,11 +1385,12 @@ provides a Graphite host list and connection dialog for a consuming private flee
 listener. Name-only creation persists the host record; setup commands and
 single-use tokens are copied separately. Enrolled hosts wait for their first
 authenticated signal, and an online host with zero projects is a successful
-connection. This library slice adds no fleet server command; existing per-project
-commands and `--web` behavior remain available.
+connection. Existing per-project commands and `--web` behavior remain available.
 
 ### Fleet control plane
 
+Follow the [Control Plane installation and startup guide](docs/control-plane.md)
+for Linux and macOS, from private HTTPS through enrollment, inventory and backup.
 Run the private management plane independently of per-project web servers:
 
 ```bash
