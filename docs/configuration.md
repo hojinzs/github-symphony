@@ -164,6 +164,40 @@ together. Validation occurs only when a configured, trusted hook will execute,
 so an unused or trust-disabled hook remains skipped. This allowlist affects hooks
 only and does not expose its entries to the coding-agent child.
 
+### Runtime profile validation
+
+The workflow loader validates named profiles as a repository extension. Dispatch
+still uses the top-level `runtime` or the legacy `codex` settings. State routing,
+model selection and per-profile limits have no execution effect yet.
+
+```yaml
+runtime:
+  kind: codex-app-server
+  model: main-model
+runtimes:
+  plan:
+    kind: claude-print
+agent:
+  runtime_by_state:
+    Ready: plan
+  max_concurrent_agents_by_runtime:
+    default: 3
+    plan: 1
+```
+
+Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
+Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
+Profiles use the same schema as `runtime`. Only an omitted `timeouts` block
+inherits from the default profile. An explicit block uses the usual Codex
+fallbacks for missing fields. An optional string `model` conflicts with an
+explicit model argument for Codex or Claude.
+
+Unknown routing targets fail validation. State names are trimmed and lowercased.
+Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
+Unmapped states resolve to `default`. Limits for unknown profiles or values
+other than positive YAML integers produce `runtime_concurrency_entry_ignored`
+and are discarded.
+
 ## WORKFLOW.md Front-matter Validation
 
 `gh-symphony workflow validate` and `gh-symphony doctor` use the same
@@ -1372,17 +1406,28 @@ The dispatcher is a library boundary and is not mounted on per-project `--web`.
 
 ### Fleet runnable configuration (C23)
 
+Follow the [installation and startup guide](control-plane.md) for a working
+Linux/macOS configuration and private CA setup. The YAML accepts only the
+following keys. Unknown or duplicate fields fail validation.
+
+| Key                                       | Required value or default                                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `publicOrigin`                            | Required HTTPS origin including any non-default external port, without credentials, path, query or fragment |
+| `dataDir`                                 | Absolute canonical directory owned by this user, default `~/.gh-symphony-control-plane`                     |
+| `bindAddress`                             | Literal loopback, RFC1918 IPv4 or IPv6 ULA, default `127.0.0.1`                                             |
+| `port`                                    | Integer 1–65535, default `4690`                                                                             |
+| `transport.mode`                          | Required, either `tls` or `trusted-proxy`                                                                   |
+| `transport.certFile`, `transport.keyFile` | Required PEM paths for `tls`                                                                                |
+| `transport.caFile`                        | Optional CA path for `tls`. Configure trust separately on clients.                                          |
+
+`trusted-proxy` requires `127.0.0.1` or `::1` and rejects all TLS file fields.
+The proxy must preserve the public Host and browser Origin.
+
 The fleet management plane has a separate YAML configuration contract owned by
 `@gh-symphony/fleet-control-plane` (`loadRunnableFleetConfig` from its `/runtime` entry); it is independent
 of workflow configuration and the per-project `:4680` server. See the
 [fleet package configuration example](../packages/fleet-control-plane/README.md#runnable-configuration-contract-c23).
-It requires an HTTPS `publicOrigin` and explicit `transport.mode` (`tls` with
-`certFile`/`keyFile`, optional `caFile`, or loopback-only `trusted-proxy`).
-`dataDir` defaults to the service user's `~/.gh-symphony-control-plane`,
-`bindAddress` to `127.0.0.1`, and `port` to `4690`. Explicit data paths must be
-absolute; TLS paths resolve relative to the file. Unknown/duplicate fields,
-public/wildcard/DNS bind addresses, insecure origins and invalid ports fail
-validation. No environment variable overrides are introduced. Start the listener with
+TLS paths resolve relative to the YAML file. No environment variable overrides are introduced. Start the listener with
 `gh-symphony control-plane run --config <file>`. The fleet command scopes
 `--config` to this file; it does not change the per-project configuration directory.
 The ready event and `/healthz` response are emitted only after successful bind
