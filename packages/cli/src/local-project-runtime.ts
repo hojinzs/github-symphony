@@ -134,6 +134,19 @@ export async function resolveLifecycleDirectory(
   );
 }
 
+function workflowFailureCode(error: unknown): string {
+  if (error instanceof WorkflowValidationError) return error.code;
+
+  // Standalone discovery wraps the read error with CLI guidance. Preflight
+  // can also receive the filesystem error directly.
+  const failure = (error instanceof Error ? (error.cause ?? error) : error) as
+    | NodeJS.ErrnoException
+    | undefined;
+  if (failure?.code === "ENOENT") return "workflow_not_found";
+  if (failure?.syscall) return "workflow_read_error";
+  return "workflow_validation_error";
+}
+
 // Keep raw parser errors (which can contain workflow values) off disk.
 export async function recordWorkflowFailure(
   configDir: string,
@@ -141,12 +154,7 @@ export async function recordWorkflowFailure(
   projectDir: string | undefined,
   error: unknown
 ): Promise<void> {
-  const code =
-    error instanceof WorkflowValidationError
-      ? error.code
-      : (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
-        ? "workflow_not_found"
-        : "workflow_validation_error";
+  const code = workflowFailureCode(error);
   try {
     const directory = await resolveLifecycleDirectory(
       configDir,

@@ -117,9 +117,10 @@ async function readStandaloneWorkflow(
   let markdown: string;
   try {
     markdown = await readFile(workflowPath, "utf8");
-  } catch {
+  } catch (cause) {
     throw new Error(
-      `No WORKFLOW.md in ${projectDir}. Run this command from a standalone project folder or pass --project-dir <path>.`
+      `No WORKFLOW.md in ${projectDir}. Run this command from a standalone project folder or pass --project-dir <path>.`,
+      { cause }
     );
   }
   const workflow = parseWorkflowMarkdown(markdown, process.env, {
