@@ -219,6 +219,25 @@ cat > "$CONFIG_DIR/projects/$alpha_id/$alpha_workspace_key/workspace.json" <<EOF
 {"workspaceKey":"$alpha_workspace_key","projectId":"$alpha_id","adapter":"file","issueSubjectId":"standalone-alpha","issueIdentifier":"test-owner/test-repo#101","workspacePath":"$alpha_workspace","repositoryPath":"$alpha_original_repo","status":"active","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z","lastError":null}
 EOF
 
+# A persisted convergence with no tracker change must explain the idle tick.
+lock_dir="$CONFIG_DIR-lock/projects/$beta_id/runs/locked"
+mkdir -p "$lock_dir"
+stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+jq --arg project "$beta_id" --arg stamp "$stamp" "
+  .[1] | {runId:\"locked\", projectId:\$project, issueId:.id,
+    issueSubjectId:.id, issueIdentifier:.identifier, issueState:.state,
+    repository, status:\"failed\", createdAt:\$stamp, updatedAt:\$stamp,
+    completedAt:\$stamp, runtimeSession:{exitClassification:\"convergence-detected\"}}
+" "$FIXTURE" > "$lock_dir/run.json"
+(cd "$PROJECT_ROOT/project-beta" &&
+  GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-lock" project start --once)
+node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-lock" project status \
+  --project-dir "$PROJECT_ROOT/project-beta" > /tmp/locked-status.txt
+echo "reached: convergence lock status assertion"
+cat /tmp/locked-status.txt
+grep -qi "test-owner/test-repo#102.*convergence lock.*change the tracker state" /tmp/locked-status.txt
+
 # Both projects run at once against one repository, addressed only by their
 # folder: no registration step, no shared active-project state.
 run_pids=""

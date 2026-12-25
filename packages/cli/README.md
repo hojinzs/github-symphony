@@ -399,6 +399,8 @@ gh-symphony project stop --project-dir <path>                # Stop this project
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
+If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately.
+
 ## 4. Run the Orchestrator
 
 ### Foreground

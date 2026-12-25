@@ -1668,7 +1668,12 @@ export class OrchestratorService {
             rateLimits: eventRateLimits,
           });
         }
-        if (!currentIssue || currentIssue.state === run.issueState) {
+        if (
+          !currentIssue ||
+          (currentIssue.state === run.issueState &&
+            (!currentIssue.updatedAt ||
+              currentIssue.updatedAt === run.issueUpdatedAt))
+        ) {
           syncedActiveRuns.push(run);
           continue;
         }
@@ -1676,6 +1681,7 @@ export class OrchestratorService {
         const updatedRun: OrchestratorRunRecord = {
           ...run,
           issueState: currentIssue.state,
+          issueUpdatedAt: currentIssue.updatedAt ?? run.issueUpdatedAt,
           updatedAt: now.toISOString(),
         };
         await this.store.saveRun(updatedRun);
@@ -1756,6 +1762,9 @@ export class OrchestratorService {
             expiredConvergenceLocks.set(issue.id, expiredRun);
           }
         } else if (convergenceLock.run) {
+          dispatchWarnings.push(
+            `${issue.identifier} is held by a convergence lock. Change the tracker state and return the issue to an active state, or wait for the lock to expire.`
+          );
           return false;
         }
 
@@ -3654,6 +3663,7 @@ export class OrchestratorService {
       issueTitle: issue.title,
       issueUrl: issue.url,
       issueState: issue.state,
+      issueUpdatedAt: issue.updatedAt,
       repository: issue.repository,
       status: "running",
       attempt: options.attempt ?? 1,
@@ -4276,6 +4286,7 @@ export class OrchestratorService {
         const completedRun: OrchestratorRunRecord = {
           ...runWithTokens,
           issueState: trackerRecovery.state ?? runWithTokens.issueState,
+          convergenceRetryConfirmed: true,
           status: "failed",
           processId: null,
           updatedAt: now.toISOString(),

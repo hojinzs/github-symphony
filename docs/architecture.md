@@ -191,6 +191,12 @@ the tracker adapter:
   concurrent reads for both APIs. This compatibility lookup does not migrate,
   rewrite, or delete legacy records; JSON remains the authoritative storage
   format.
+- The repository's convergence lock is a coordination safeguard. A confirmed
+  clean-workspace retry records its release on the completed run. For tracker
+  updates in the same whole second as completion, dispatch requires the
+  timestamp to advance from the last observation on the active run. Older
+  records without that observation retain the strict timestamp check. Held
+  candidates appear in project snapshot warnings with recovery instructions.
 - `OrchestratorService` owns run-query freshness during reconciliation. Each
   project tick takes one project-scoped historical inventory for cumulative
   token metrics, retry/convergence recovery, and unpublished-work evidence.

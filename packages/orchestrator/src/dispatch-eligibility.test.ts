@@ -122,6 +122,22 @@ describe("dispatch candidate eligibility", () => {
 });
 
 describe("convergence lock policy", () => {
+  it("requires tracker progress to release a lock within the completion second", () => {
+    const run = {
+      ...convergenceRun("2026-03-08T00:01:00.008Z"),
+      issueUpdatedAt: "2026-03-08T00:00:59Z",
+    };
+    const updatedAt = "2026-03-08T00:01:00Z";
+    const options = { now: new Date("2026-03-08T00:02:00Z") };
+    expect(
+      getConvergenceLockStatus([run], "issue-1", "Todo", updatedAt, options).run
+    ).toBeNull();
+    run.issueUpdatedAt = updatedAt;
+    expect(
+      getConvergenceLockStatus([run], "issue-1", "Todo", updatedAt, options).run
+    ).toBe(run);
+  });
+
   it("releases an expired lock and reports expiry", () => {
     const run = convergenceRun("2026-08-05T00:00:00.000Z");
 
