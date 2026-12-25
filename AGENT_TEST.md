@@ -945,3 +945,15 @@ keep it separate from native service acceptance. Existing listener regression:
 
 TC-37 evidence is registered-project fleet integration; native service acceptance
 remains separate. The C13 setup/service tests alone do not establish this gate.
+
+### C21 multi-environment release gate
+
+| Scenario                                                                                                                                   | Commands                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [TC-38 — two enrolled agents, prepared projects, listener crash and recovery, native service isolation](e2e/scenarios/38-fleet-dogfood.md) | After `pnpm build`, run `C21_DOGFOOD=1 node e2e/agent-allocation-installed.mjs` on both hosts and `bash e2e/run-fleet-dogfood-e2e.sh` for Linux Docker. |
+
+TC-38 maps CP-01–23 and walkthroughs 1–10 to their evidence. Require a
+successful installed run and the separate native service suite on each OS.
+A simulator, Docker, a skipped prerequisite or a UI screenshot cannot satisfy
+the native requirement. Keep release on hold until the session and operator
+checks in TC-38 are recorded.

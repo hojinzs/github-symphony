@@ -72,11 +72,11 @@ function child(args, { input = "", imports = [], env = {}, entry = cli } = {}) {
   processChild.stdin.end(input);
   return result;
 }
-async function until(predicate, ms = 10_000) {
+async function until(predicate, ms = 10_000, interval = 30) {
   const deadline = Date.now() + ms;
   do {
     if (await predicate()) return true;
-    await delay(30);
+    await delay(interval);
   } while (Date.now() < deadline);
   return false;
 }
@@ -560,6 +560,28 @@ transport:
     check("allocation foreign session rejected", foreign.status === 401);
   }
   await stop(agent, "SIGTERM");
+  if (process.env.C21_DOGFOOD === "1") {
+    const { dogfood } = await import("./fleet-dogfood-e2e.mjs");
+    await dogfood({
+      root,
+      agentConfig,
+      first: connection.environmentId,
+      origin,
+      request,
+      child,
+      run,
+      stop,
+      until,
+      check,
+      dataDir: config.dataDir,
+      restart: async () => {
+        await stop(server, "SIGKILL");
+        const next = await boot(configPath);
+        server = next.processChild;
+        assert.ok(next.ready);
+      },
+    });
+  }
   stalledPeer = connect(config.port, "127.0.0.1");
   await once(stalledPeer, "connect");
   await delay(20); // Accepted TCP peer deliberately sends no TLS handshake.
@@ -633,7 +655,10 @@ transport:
   console.log(
     JSON.stringify(
       {
-        scenario: "C23 production fleet listener",
+        scenario:
+          process.env.C21_DOGFOOD === "1"
+            ? "C21 two-agent dogfood"
+            : "C23 production fleet listener",
         platform: platform(),
         node: process.version,
         cliSha256: createHash("sha256").update(readFileSync(cli)).digest("hex"),

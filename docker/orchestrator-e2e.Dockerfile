@@ -32,6 +32,9 @@ COPY --from=build --chown=node:node /app/package.json /app/package.json
 
 # C23 production fleet CLI/HTTPS assembly and isolated OS-command peer.
 COPY --from=build --chown=node:node /app/e2e/fleet-listener-e2e.mjs /app/e2e/fleet-listener-e2e.mjs
+COPY --from=build --chown=node:node /app/e2e/fleet-dogfood-e2e.mjs /app/e2e/fleet-dogfood-e2e.mjs
+COPY --from=build --chown=node:node /app/e2e/fixtures/happy-path.json /app/e2e/fixtures/happy-path.json
+COPY --from=build --chown=node:node /app/e2e/seed/hooks/after_create.sh /app/e2e/seed/hooks/after_create.sh
 COPY --from=build --chown=node:node /app/e2e/fleet-listener-mutations.mjs /app/e2e/fleet-listener-mutations.mjs
 COPY --from=build --chown=node:node /app/e2e/fleet-listener-os-peer.mjs /app/e2e/fleet-listener-os-peer.mjs
 
