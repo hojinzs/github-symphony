@@ -968,9 +968,9 @@ or bypass canonical registrations. Run `node e2e/agent-allocation-installed.mjs`
 from the built repository for clean installed CLI/actual fleet listener evidence.
 Native service lifecycle acceptance remains separate.
 
-The built package version is reported by `--version`; C13 is available in the
-source-built tarball until its patch release is published. Consolidated clean-host
-release installation and full native service acceptance remain the C19–C21 gates.
+Check `gh-symphony --version` on the server and agent hosts. Use 3.0.2 or
+later for project identity allocation. Follow the
+[installation guide](../../docs/control-plane.md) to upgrade the server first.
 
 The internal [C18 run/log view](../fleet-control-plane/README.md#runlog-presentation-state-c18)
 adds paged retained history, allowed-stream selection and bounded follow.

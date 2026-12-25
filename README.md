@@ -1361,8 +1361,8 @@ Use `agent enroll` and `agent run` for foreground recovery. See the
 [CLI agent commands and current composition limits](packages/cli/README.md#host-management-agent-c13)
 and [private host configuration](docs/configuration.md#guided-agent-cli-configuration-c13).
 The existing `project` commands and per-project `--web` server retain their role;
-the fleet service is a separate management package. This feature ships through
-the C13 patch release; source-built package verification precedes npm publication.
+the fleet service is a separate management package. Use CLI 3.0.2 or later on
+both the fleet server and agent hosts for project identity allocation.
 
 The [C18 run/log view](packages/fleet-control-plane/README.md#runlog-presentation-state-c18)
 adds known-run history and allowed-stream selection through the bounded read

@@ -13,24 +13,14 @@ off the public internet.
 ## 1. Install the same CLI on each host
 
 Use Node.js 24+ with npm, a shell and curl. Leave existing project runtimes,
-Git, credentials and `WORKFLOW.md` files on their hosts. For a reproducible
-pre-release install, use pnpm 9.15.9 to build once from the reviewed checkout containing both
-the fleet listener and project identity allocation (revision
-`976ceb9c8faff7c7dc7147fde5121d0099ead337` for this walkthrough).
-
-```bash
-pnpm install --frozen-lockfile
-pnpm build:cli
-(cd packages/cli && npm pack --pack-destination "$HOME")
-```
-
-Transfer the resulting tarball through a trusted channel to each user's
-home. Use the actual filename printed by npm. The example uses the version
-in that checkout. A registry build with the same version may lack these features.
+Git, credentials and `WORKFLOW.md` files on their hosts. Install
+**@gh-symphony/cli 3.0.2 or later** on the server and each agent host.
+Versions 3.0.1 and earlier lack project identity allocation. These commands
+pin the first compatible release on both Linux and macOS.
 
 ```bash
 node --version
-npm install --prefix "$HOME/.local/symphony" --omit=dev --ignore-scripts "$HOME/gh-symphony-cli-3.0.1.tgz"
+npm install --prefix "$HOME/.local/symphony" --omit=dev --ignore-scripts @gh-symphony/cli@3.0.2
 export PATH="$HOME/.local/symphony/node_modules/.bin:$PATH"
 gh-symphony --version
 gh-symphony control-plane run --help
@@ -172,7 +162,13 @@ to supported native supervision, run `gh-symphony agent service install` then
 
 Only one process can own the registry. Stop the service first, even to list
 folders. For foreground operation use Ctrl-C and substitute `agent run` for
-service start. Allow the old session to expire if reconnection waits.
+service start.
+
+After a quick restart, `agent run` may print
+`{"state":"retrying","code":"session_conflict"}` even after a clean Ctrl-C.
+Leave it running. It retries automatically and reports `online` once the old
+session expires. If the conflict persists, check for another running agent
+using the same identity.
 
 ```bash
 gh-symphony agent service stop
@@ -258,8 +254,20 @@ only, verify a second foreground writer fails and compare a managed project's
 PID and start time before and after service restart, stop and uninstall.
 Check Linux cgroup separation and linger, and macOS logout and login separately.
 
-For repeatable package verification after step 1's build, run
-`node e2e/agent-allocation-installed.mjs` from the checkout. [TC-37](../e2e/scenarios/37-agent-project-allocation.md)
+### Maintainers only — verify a source checkout
+
+To test a local build separately from the registry install, use pnpm 9.15.9
+and run these commands from a directory where you can create a fresh checkout.
+
+```bash
+git clone https://github.com/hojinzs/github-symphony.git
+cd github-symphony
+pnpm install --frozen-lockfile
+pnpm build:cli
+node e2e/agent-allocation-installed.mjs
+```
+
+[TC-37](../e2e/scenarios/37-agent-project-allocation.md)
 uses a clean npm install, HTTPS, SQLite, one registered folder and restart.
 Its service manager is simulated. Record native macOS, native Linux and
 container results separately.
