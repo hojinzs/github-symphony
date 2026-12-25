@@ -1114,8 +1114,11 @@ Cached runtime state lives under the configured Symphony directory:
 Failed workers, including failures that retain dirty-workspace recovery
 context, consume `agent.max_failure_retries`. When that budget is exhausted,
 the claim is released and the issue remains suppressed across restarts,
-fresh polls, and same-state tracker writes. Change the issue's tracker state
-explicitly when an operator has resolved the failure and wants to re-arm it.
+fresh polls, and same-state tracker writes. `gh-symphony project status` lists
+each exhausted issue with its state and recovery hint. After fixing the cause,
+move the issue to Backlog and wait for a poll to observe it before returning
+it to Ready. Observing any different state resets the budget durably, even
+when that state is inactive. A round trip between polls can go unnoticed.
 Healthy continuation retries do not consume the failure budget.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.

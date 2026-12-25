@@ -44,6 +44,7 @@ import {
   issueRoutable,
   isMatchingIssueRun,
   isFailureRetryRearmedForState,
+  resolveFailureRetrySuppressedState,
   matchesWorkflowState,
   normalizeWorkflowState,
   isOrchestratorChannelEvent,
@@ -1611,22 +1612,31 @@ export class OrchestratorService {
       const trackedIssueSubjectIds = new Set(
         [...trackedIssuesByIdentifier.values()].map((issue) => issue.id)
       );
-      const workspaceIssueIdsMissingFromPoll = [
-        ...new Set(
-          (await this.store.loadIssueWorkspaces(tenant.projectId))
-            .filter((workspace) => workspace.status !== "removed")
-            .map((workspace) => workspace.issueSubjectId)
-            .filter((issueId) => !trackedIssueSubjectIds.has(issueId))
-        ),
-      ];
-      let workspaceIssuesMissingFromPoll: TrackedIssue[] = [];
-      if (workspaceIssueIdsMissingFromPoll.length > 0) {
+      const latestRunsByIssueId = buildLatestRunMapByIssueId(
+        projectRunsAfterReconcile
+      );
+      // Active-only trackers can omit parked issues even when there is no
+      // workspace. Batch those reads with cleanup, outside the dispatch list.
+      const suppressedRecords = issueRecords.filter(
+        (record) =>
+          this.retrySuppressionState(record, latestRunsByIssueId) !== null
+      );
+      const missingStateIds = new Set(
+        (await this.store.loadIssueWorkspaces(tenant.projectId))
+          .filter((workspace) => workspace.status !== "removed")
+          .map((workspace) => workspace.issueSubjectId)
+      );
+      for (const record of suppressedRecords)
+        missingStateIds.add(record.issueId);
+      for (const id of trackedIssueSubjectIds) missingStateIds.delete(id);
+      let refreshedIssues: TrackedIssue[] = [];
+      if (missingStateIds.size > 0) {
         try {
-          workspaceIssuesMissingFromPoll = resolveCanonicalIssues(
+          refreshedIssues = resolveCanonicalIssues(
             trackerAdapter,
             await trackerAdapter.fetchIssueStatesByIds(
               tenant,
-              workspaceIssueIdsMissingFromPoll,
+              [...missingStateIds],
               candidateTrackerDependencies
             )
           );
@@ -1637,11 +1647,26 @@ export class OrchestratorService {
         }
       }
       const cleanupIssuesByIdentifier = new Map<string, TrackedIssue>(
-        [
-          ...trackedIssuesByIdentifier.values(),
-          ...workspaceIssuesMissingFromPoll,
-        ].map((issue) => [issue.identifier, issue])
+        [...trackedIssuesByIdentifier.values(), ...refreshedIssues].map(
+          (issue) => [issue.identifier, issue]
+        )
       );
+      for (const record of suppressedRecords) {
+        const observed = cleanupIssuesByIdentifier.get(record.identifier);
+        if (
+          observed?.id === record.issueId &&
+          observed.state &&
+          this.isFailureRetryRearmedIssue(
+            observed,
+            record,
+            latestRunsByIssueId.get(record.issueId) ?? null
+          )
+        ) {
+          record.failureRetryCount = 0;
+          record.failureRetrySuppressedState = null;
+          record.updatedAt = now.toISOString();
+        }
+      }
       const syncedActiveRuns: OrchestratorRunRecord[] = [];
       for (const run of currentActiveRuns) {
         const currentIssue = trackedIssuesByIdentifier.get(run.issueIdentifier);
@@ -1737,9 +1762,6 @@ export class OrchestratorService {
           (record.state !== "retry_queued" || record.currentRunId !== null)
       ).length;
       const availableSlots = Math.max(0, concurrency - currentlyActive);
-      const latestRunsByIssueId = buildLatestRunMapByIssueId(
-        projectRunsAfterReconcile
-      );
       const expiredConvergenceLocks = new Map<string, OrchestratorRunRecord>();
 
       const unscheduledCandidates = actionableCandidates.filter((issue) => {
@@ -2428,6 +2450,18 @@ export class OrchestratorService {
       issueWorkspaces,
       allTenantRuns
     );
+    const latestById = buildLatestRunMapByIssueId(allTenantRuns);
+    const retryLimit =
+      workflowResolution?.workflow.agent.maxFailureRetries ??
+      DEFAULT_MAX_FAILURE_RETRIES;
+    for (const record of issueRecords) {
+      const state = this.retrySuppressionState(record, latestById);
+      if (state === null || record.failureRetryCount < retryLimit) continue;
+      suppressed += 1;
+      dispatchWarnings.push(
+        `${record.identifier} (${state}): failure retry budget exhausted after ${record.failureRetryCount} failures. ${FAILURE_RETRY_REARM_HINT}`
+      );
+    }
     const status: ProjectStatusSnapshot & { telemetry?: TelemetryStatus } =
       buildProjectSnapshot({
         project: tenant,
@@ -6708,6 +6742,20 @@ export class OrchestratorService {
     return (
       issueRecords.find((record) => record.issueId === issueId)
         ?.failureRetryCount ?? null
+    );
+  }
+
+  private retrySuppressionState(
+    record: IssueOrchestrationRecord,
+    latestRuns: ReadonlyMap<string, OrchestratorRunRecord>
+  ): string | null {
+    if (record.state !== "released" || record.failureRetryCount <= 0)
+      return null;
+    return resolveFailureRetrySuppressedState(
+      record,
+      this.legacyFailureRetrySuppressedState(
+        latestRuns.get(record.issueId) ?? null
+      )
     );
   }
 
