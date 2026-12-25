@@ -76,6 +76,7 @@ vi.mock("@gh-symphony/orchestrator", () => ({
   resolveOrchestratorLogLevel: (value?: string | null) =>
     value === "verbose" ? "verbose" : "normal",
   OrchestratorService: class {
+    readonly instanceId = "shared-telemetry-id";
     constructor(
       _store: unknown,
       projectConfig: unknown,
@@ -344,6 +345,25 @@ Handle {{issue.identifier}}.\n`,
     }
 
     expect(stderr.output()).toContain("Workflow preflight failed");
+    expect(
+      JSON.parse(
+        await readFile(
+          join(
+            configDir,
+            "projects",
+            "tenant-a",
+            "lifecycle",
+            "last-exit.json"
+          ),
+          "utf8"
+        )
+      )
+    ).toEqual({
+      version: 1,
+      reason: "fatal_startup",
+      exitedAt: expect.any(String),
+      diagnostic: { code: "workflow_validation_error" },
+    });
     expect(acquireProjectLock).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
@@ -829,6 +849,7 @@ Handle {{issue.identifier}}.\n`,
       lockPath: "/tmp/lock",
       ownerToken: "owner",
       pid: 1234,
+      processIdentity: "owner-identity",
       startedAt: new Date().toISOString(),
     });
     const stdout = captureWrites(process.stdout);
@@ -837,6 +858,22 @@ Handle {{issue.identifier}}.\n`,
     } finally {
       stdout.restore();
     }
+    expect(
+      JSON.parse(
+        await readFile(
+          join(configDir, "projects", "tenant-a", "lifecycle", "start.json"),
+          "utf8"
+        )
+      )
+    ).toEqual({
+      version: 1,
+      instanceId: "shared-telemetry-id",
+      pid: 1234,
+      processIdentity: "owner-identity",
+      startedAt: expect.any(String),
+      startCause: "operator",
+      cliVersion: "0.0.20",
+    });
     expect(serviceDependencies.at(-1)).toMatchObject({
       telemetry: { productionCapability: true, version: "0.0.20" },
     });
@@ -1085,19 +1122,45 @@ Handle {{issue.identifier}}.\n`,
     });
   });
 
+  it("rejects an invalid start cause before spawning", async () => {
+    const stderr = captureWrites(process.stderr);
+    try {
+      await startModule.default(
+        ["--daemon", "--start-cause", "invalid"],
+        baseOptions(
+          await createConfigFixture({
+            activeProject: "tenant-a",
+            projects: [createProject("tenant-a", "acme", "platform")],
+          })
+        )
+      );
+    } finally {
+      stderr.restore();
+    }
+    expect(process.exitCode).toBe(2);
+    expect(stderr.output()).toContain("Expected --start-cause");
+    expect(childProcessMocks.spawn).not.toHaveBeenCalled();
+  });
+
   it("passes global verbose through to daemon child diagnostics", async () => {
     const configDir = await createConfigFixture({
       activeProject: "tenant-a",
       projects: [createProject("tenant-a", "acme", "platform")],
     });
 
-    await startModule.default(["--daemon"], {
+    await startModule.default(["--daemon", "--start-cause", "crash_recovery"], {
       ...baseOptions(configDir),
       verbose: true,
     });
 
     expect(childProcessMocks.spawn).toHaveBeenCalledTimes(1);
     const childArgs = childProcessMocks.spawn.mock.calls[0]?.[1];
+    expect(
+      childArgs.slice(
+        childArgs.indexOf("--start-cause"),
+        childArgs.indexOf("--start-cause") + 2
+      )
+    ).toEqual(["--start-cause", "crash_recovery"]);
     expect(childArgs).toEqual(
       expect.arrayContaining([
         "project",
@@ -2364,11 +2427,16 @@ Handle {{issue.identifier}}.\n`,
       activeProject: "tenant-a",
       projects: [createProject("tenant-a", "acme", "platform")],
     });
+    const directory = join(configDir, "projects", "tenant-a", "lifecycle");
+    await mkdir(directory, { recursive: true });
+    const record = join(directory, "start.json");
+    await writeFile(record, "winner");
     acquireProjectLock.mockRejectedValue(new Error("lock busy"));
 
     await expect(
       startModule.default([], baseOptions(configDir))
     ).rejects.toThrow("lock busy");
+    expect(await readFile(record, "utf8")).toBe("winner");
   });
 
   it("keeps the HTTP API available through a graceful shutdown", async () => {

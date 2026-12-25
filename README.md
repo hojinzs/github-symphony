@@ -53,6 +53,10 @@ If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for sa
 gh-symphony project start --project-dir <path>
 ```
 
+Each start that acquires the project locks records its cause and process ID in
+`lifecycle/start.json` under the project runtime. If workflow validation fails,
+check `lifecycle/last-exit.json` for the diagnostic code.
+
 ## Shared CLI command tree
 
 The published package is `@gh-symphony/cli`; its executable is `gh-symphony`.

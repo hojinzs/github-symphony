@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, symlink, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -174,6 +174,37 @@ describe("deriveStandaloneProject", () => {
     await expect(
       deriveStandaloneProject(projectDir, { configDir })
     ).rejects.toThrow("No WORKFLOW.md in");
+  });
+
+  it("records early workflow failure against the canonical project through an alias", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "cli-standalone-config-"));
+    const projectDir = await mkdtemp(join(tmpdir(), "cli-standalone-project-"));
+    const path = join(projectDir, "WORKFLOW.md");
+    await writeFile(path, workflow);
+    const project = await deriveStandaloneProject(projectDir, { configDir });
+    const alias = join(configDir, "alias");
+    await symlink(projectDir, alias);
+    await writeFile(path, "Prompt only");
+    await expect(deriveStandaloneProject(alias, { configDir })).rejects.toThrow(
+      "tracker.kind"
+    );
+    expect(
+      JSON.parse(
+        await readFile(
+          join(
+            configDir,
+            "projects",
+            project.projectId,
+            "lifecycle",
+            "last-exit.json"
+          ),
+          "utf8"
+        )
+      )
+    ).toMatchObject({
+      reason: "fatal_startup",
+      diagnostic: { code: "workflow_validation_error" },
+    });
   });
 
   it("requires tracker.kind before deriving a standalone project", async () => {

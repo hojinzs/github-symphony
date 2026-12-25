@@ -415,6 +415,13 @@ gh-symphony project start --project-dir <path> --daemon          # Start in back
 gh-symphony project stop --project-dir <path>                    # Stop the daemon
 ```
 
+Foreground and daemon starts atomically replace `lifecycle/start.json` in the
+project runtime after acquiring the locks. The record includes the start cause
+(default `operator`), PID, start time, CLI version and the UUID used for OTLP
+`service.instance.id`. A workflow preflight failure writes `fatal_startup` and a
+diagnostic code to `lifecycle/last-exit.json` without an instance ID. A later
+successful start leaves that historical failure in place.
+
 Automation can stop a persisted, verified target with:
 
 ```bash

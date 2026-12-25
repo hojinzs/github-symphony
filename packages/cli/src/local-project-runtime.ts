@@ -1,3 +1,4 @@
+import { WorkflowValidationError } from "@gh-symphony/core";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
@@ -6,6 +7,7 @@ import {
 } from "@gh-symphony/orchestrator";
 import {
   loadProjectConfig,
+  writeJsonFile,
   REPO_RUNTIME_DIR,
   type CliProjectConfig,
 } from "./config.js";
@@ -114,4 +116,52 @@ export async function resolveCanonicalRuntime(
     candidates[0] ??
     null
   );
+}
+
+export async function resolveLifecycleDirectory(
+  configDir: string,
+  projectId: string,
+  projectDir?: string
+): Promise<string> {
+  const runtime = projectDir
+    ? await resolveCanonicalRuntime(configDir, projectDir)
+    : null;
+  return join(
+    runtime?.configDir ?? configDir,
+    "projects",
+    runtime?.runtimeProjectId ?? projectId,
+    "lifecycle"
+  );
+}
+
+// Keep raw parser errors (which can contain workflow values) off disk.
+export async function recordWorkflowFailure(
+  configDir: string,
+  projectId: string,
+  projectDir: string | undefined,
+  error: unknown
+): Promise<void> {
+  const code =
+    error instanceof WorkflowValidationError
+      ? error.code
+      : (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
+        ? "workflow_not_found"
+        : "workflow_validation_error";
+  try {
+    const directory = await resolveLifecycleDirectory(
+      configDir,
+      projectId,
+      projectDir
+    );
+    await writeJsonFile(join(directory, "last-exit.json"), {
+      version: 1,
+      exitedAt: new Date().toISOString(),
+      reason: "fatal_startup",
+      diagnostic: { code },
+    });
+  } catch {
+    process.stderr.write(
+      "Unable to persist workflow failure in lifecycle/last-exit.json.\n"
+    );
+  }
 }

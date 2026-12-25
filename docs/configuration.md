@@ -11,6 +11,11 @@ runtime state. Use `gh-symphony project start --project-dir <path>`; daemon
 children receive the same explicit directory on respawn. The former internal
 `GH_SYMPHONY_DAEMON_PROJECT_ID` environment handoff is no longer used.
 
+The internal `project start --start-cause` option accepts `operator` (default),
+`control_plane`, `agent_cli`, `boot_recovery` or `crash_recovery`. Daemon parents
+forward it to the child. It labels the start in
+`<runtimeRoot>/projects/<projectId>/lifecycle/start.json` and grants no privileges.
+
 Expected-target stop uses the paired CLI options `--expected-pid` and
 `--expected-process-identity`; no new environment variables or workflow settings
 are required. The identity is the exact recorded OS process identity, not a
