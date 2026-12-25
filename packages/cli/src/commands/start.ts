@@ -801,6 +801,17 @@ async function startHttpServer(input: {
               request.headers["x-symphony-orchestrator-token"];
             const token =
               typeof tokenHeader === "string" ? tokenHeader.trim() : "";
+            if (body && Object.hasOwn(body, "comment_body")) {
+              respondJson(response, 400, {
+                ...rejectedTrackerStateResult(
+                  null,
+                  "tracker_state_comment_body_retired"
+                ),
+                reason:
+                  "Remove comment_body and publish the comment separately after the transition is confirmed.",
+              });
+              return;
+            }
             const trackerRequest = parseTrackerStateRequest(body);
             if (!runId || !trackerRequest) {
               respondJson(
@@ -987,8 +998,7 @@ function parseTrackerStateRequest(
     body?.type !== "transition-request" ||
     typeof body.expected_state !== "string" ||
     typeof body.target_state !== "string" ||
-    typeof body.reason !== "string" ||
-    body.comment_body !== undefined
+    typeof body.reason !== "string"
   ) {
     return null;
   }

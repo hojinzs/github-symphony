@@ -1668,7 +1668,9 @@ Handle {{issue.identifier}}.\n`,
       await expect(legacyCommentResponse.json()).resolves.toMatchObject({
         ok: false,
         outcome: "rejected",
-        error: "invalid_tracker_state_request",
+        error: "tracker_state_comment_body_retired",
+        reason:
+          "Remove comment_body and publish the comment separately after the transition is confirmed.",
       });
       expect(requestTrackerState).not.toHaveBeenCalled();
 

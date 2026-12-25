@@ -797,7 +797,9 @@ current branch equals `SYMPHONY_ASSIGNED_BRANCH`.
 
 GitHub Project state writes are a repository extension to upstream Symphony SPEC §11.5. Workers send issue-scoped intent to the internal orchestrator API; the orchestrator authorizes the current `SYMPHONY_RUN_ID`, uses its persisted canonical tracker item, serializes requests against the shared GraphQL budget, and confirms an exact-item readback.
 
-For `transition-request`, the worker sends only `expected_state`, `target_state`, and `reason`. The API rejects the retired `comment_body` field so callers cannot receive a successful transition while silently losing a report. After and only after the response confirms the exact requested state, worker policy directs the agent to publish its prepared status body through its host-side GitHub tool.
+**Upgrading to CLI 3.x.** Check `WORKFLOW.md` and the repository’s `gh-project` and `land` skills before restarting dispatch. Remove `comment_body` from every `POST /api/v1/tracker-state` payload. Even a null value returns HTTP 400 with `error: tracker_state_comment_body_retired` and a remedy in `reason`. The tracker receives no request.
+
+Send `type: "transition-request"` with only `expected_state`, `target_state`, and `reason`. Keep the prepared comment separate. Publish it through the host-side GitHub tool only when `ok` is true, `outcome` is `confirmed`, and `state` matches the requested target.
 
 This follows the upstream spec's agent-tool ownership of tracker comments. The GitHub extension is limited to orchestrator-authorized Project state changes and exact-item readback; lifecycle and comment-body policy remain in `WORKFLOW.md`, and Symphony core does not contain GitHub comment mutation semantics.
 
