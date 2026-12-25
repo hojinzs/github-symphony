@@ -1,6 +1,12 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Full original release commit SHA for backfilling npm latest
+        required: true
+        type: string
   push:
     branches:
       - main
@@ -10,6 +16,7 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 jobs:
   release:
     name: Release
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -20,6 +27,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -43,64 +52,63 @@ jobs:
       - name: Run typecheck
         run: pnpm typecheck
 
-      - name: Create Release Pull Request or Publish
+      - name: Create Release Pull Request
+        if: github.event_name == 'push'
         id: changesets
         uses: changesets/action@v1
         with:
-          publish: pnpm --filter @gh-symphony/cli publish --provenance --access public
           version: pnpm changeset version
           title: "chore: release @gh-symphony/cli"
           commit: "chore: release @gh-symphony/cli"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Select unpublished version or validate backfill
+        id: plan
+        if: github.event_name == 'workflow_dispatch' || steps.changesets.outputs.hasChangesets == 'false'
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash scripts/release.sh plan
+
+      - name: Publish CLI to npm
+        id: publish
+        if: github.event_name == 'push' && steps.plan.outputs.version != ''
+        run: pnpm --filter @gh-symphony/cli publish --provenance --access public
+        env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Capture published version
-        if: steps.changesets.outputs.published == 'true'
-        id: version
-        run: echo "value=$(jq -r '.version' packages/cli/package.json)" >> "$GITHUB_OUTPUT"
+      - name: Wait for npm package availability
+        if: steps.plan.outputs.version != ''
+        run: bash scripts/release.sh wait
 
       - name: Login to GHCR
-        if: steps.changesets.outputs.published == 'true'
+        if: steps.plan.outputs.version != ''
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Wait for npm package availability
-        if: steps.changesets.outputs.published == 'true'
-        run: |
-          for attempt in $(seq 1 15); do
-            if npm view "@gh-symphony/cli@${{ steps.version.outputs.value }}" version >/dev/null 2>&1; then
-              exit 0
-            fi
-
-            echo "Package @gh-symphony/cli@${{ steps.version.outputs.value }} is not visible on npm yet (attempt ${attempt}/15)."
-            sleep 20
-          done
-
-          echo "Timed out waiting for @gh-symphony/cli@${{ steps.version.outputs.value }} to become available on npm."
-          exit 1
-
       - name: Compute image metadata
-        if: steps.changesets.outputs.published == 'true'
+        if: steps.plan.outputs.version != ''
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest
-            type=raw,value=${{ steps.version.outputs.value }}
-            type=sha,format=short,prefix=sha-
+            type=raw,value=${{ steps.plan.outputs.version }}
+            type=raw,value=sha-${{ steps.plan.outputs.short }}
           labels: |
+            org.opencontainers.image.revision=${{ steps.plan.outputs.sha }}
             org.opencontainers.image.title=GitHub Symphony
             org.opencontainers.image.description=Official GitHub Symphony headless orchestration image
-            org.opencontainers.image.version=${{ steps.version.outputs.value }}
+            org.opencontainers.image.version=${{ steps.plan.outputs.version }}
 
       - name: Build and publish OCI image
-        if: steps.changesets.outputs.published == 'true'
+        id: image
+        if: steps.plan.outputs.version != ''
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -108,14 +116,15 @@ jobs:
           push: true
           build-args: |
             INSTALLER_STAGE=installer-registry
-            GH_SYMPHONY_VERSION=${{ steps.version.outputs.value }}
+            GH_SYMPHONY_VERSION=${{ steps.plan.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Smoke test published image
-        if: steps.changesets.outputs.published == 'true'
+        id: smoke
+        if: steps.plan.outputs.version != ''
         env:
-          IMAGE_REF: ghcr.io/${{ github.repository }}:${{ steps.version.outputs.value }}
+          IMAGE_REF: ghcr.io/${{ github.repository }}:${{ steps.plan.outputs.version }}
         run: |
           docker pull "${IMAGE_REF}"
 
@@ -176,12 +185,45 @@ jobs:
           docker rm "${default_container}"
           trap - EXIT
 
-      - name: Tag and create GitHub Release
-        if: steps.changesets.outputs.published == 'true'
+      - name: Ensure release tag
+        id: tag
+        if: steps.plan.outputs.version != ''
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ steps.plan.outputs.sha }}
+          TAG: v${{ steps.plan.outputs.version }}
+        run: git push origin "$SOURCE_SHA:refs/tags/$TAG"
+
+      - name: Ensure GitHub Release
+        id: release
+        if: steps.plan.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ steps.plan.outputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.value }}"
-          git tag "v$VERSION"
-          git push origin "v$VERSION"
-          gh release create "v$VERSION" --generate-notes --title "v$VERSION"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+          fi
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+
+      - name: Verify anonymous access to latest
+        id: public
+        if: steps.plan.outputs.version != ''
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:latest
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          DOCKER_CONFIG="$(mktemp -d)"
+          export DOCKER_CONFIG
+          docker pull "$IMAGE"
+          test "$(docker run --rm "$IMAGE" gh-symphony --version)" = "gh-symphony v$VERSION"
+
+      - name: Require complete release
+        if: always() && (steps.publish.outcome == 'success' || steps.plan.outputs.version != '')
+        env:
+          IMAGE: ${{ steps.image.outcome }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          TAG: ${{ steps.tag.outcome }}
+          RELEASE: ${{ steps.release.outcome }}
+          PUBLIC: ${{ steps.public.outcome }}
+        run: bash scripts/release.sh verify
