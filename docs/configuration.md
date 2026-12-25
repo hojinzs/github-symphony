@@ -118,7 +118,10 @@ suppressed with a manual-intervention diagnostic rather than scheduling
 another retry. That suppression and its counter survive fresh tracker polls,
 daemon restarts, claim releases, and same-state tracker updates; an explicit
 tracker state change re-arms the issue. Healthy continuation retries do not
-consume this failure budget. `agent.retry_base_delay_ms` is the initial retry
+consume this failure budget. The worker retries lease transport failures after
+250 ms and 500 ms, with a fresh five-second deadline per attempt. Exhaustion
+on the first lease preserves the counter and uses normal failure backoff.
+Later lease failures still count. `agent.retry_base_delay_ms` is the initial retry
 delay; later delays use exponential backoff bounded by
 `agent.max_retry_backoff_ms`.
 

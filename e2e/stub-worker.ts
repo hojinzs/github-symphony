@@ -598,11 +598,25 @@ async function run() {
 
   await sleep(durations.startMs);
 
+  const checkLease =
+    process.env.STUB_EXPECT_FIRST_LEASE === "1" &&
+    ISSUE_IDENTIFIER === "test-owner/test-repo#101";
+  if (checkLease) {
+    for (let i = 0; i < 100 && !existsSync("/tmp/slow-hook-started"); i++) {
+      await sleep(100);
+    }
+    const { acquireTurnLease } = await import(resolveWorkerModuleUrl());
+    const lease = await acquireTurnLease(process.env, 1);
+    if (lease.status !== "acquired") throw new Error(lease.reason);
+  }
+
   // Running phase
   status = "running";
   lastEventAt = new Date().toISOString();
   console.error(`[stub-worker] status=running`);
   emitOrchestratorEvent("running");
+  if (checkLease)
+    await writeFile("/tmp/first-turn-running", RUN_ID, { flag: "wx" });
   if (SCENARIO === "transition-race") {
     await requestTransitionForRace();
   }

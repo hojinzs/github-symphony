@@ -79,13 +79,15 @@ export type CompletedRunRetryPlan =
 
 export function planCompletedRunRetry(input: {
   retryKind: RetryKind;
+  countFailure?: boolean;
   recoveryPresent: boolean;
   currentAttempt: number;
   durableFailureCount: number;
   maxFailureRetries: number;
 }): CompletedRunRetryPlan {
   const failureRetryCount =
-    input.durableFailureCount + (input.retryKind === "failure" ? 1 : 0);
+    input.durableFailureCount +
+    (input.retryKind === "failure" && input.countFailure !== false ? 1 : 0);
   if (
     input.retryKind === "failure" &&
     failureRetryCount >= input.maxFailureRetries

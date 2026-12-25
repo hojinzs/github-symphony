@@ -1112,7 +1112,9 @@ context, consume `agent.max_failure_retries`. When that budget is exhausted,
 the claim is released and the issue remains suppressed across restarts,
 fresh polls, and same-state tracker writes. Change the issue's tracker state
 explicitly when an operator has resolved the failure and wants to re-arm it.
-Healthy continuation retries do not consume the failure budget.
+Healthy continuations and runs that exhaust connection or timeout retries
+before acquiring their first turn lease leave the failure budget unchanged.
+Workers retry a lease twice on transport failure. A denial ends the run immediately.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.
 
