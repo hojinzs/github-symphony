@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     permissions:
+      actions: read
       contents: write
       packages: write
       pull-requests: write
@@ -67,6 +68,7 @@ jobs:
         id: plan
         if: github.event_name == 'workflow_dispatch' || steps.changesets.outputs.hasChangesets == 'false'
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_SHA: ${{ inputs.release_sha }}
         run: bash scripts/release.sh plan
 

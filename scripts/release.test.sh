@@ -30,11 +30,20 @@ case "$1" in
 esac
 exec "$REAL_GIT" "$@"
 MOCK
-chmod +x "$scratch/git" "$scratch/npm" "$scratch/sleep"
+cat > "$scratch/gh" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$*" == "api --paginate repos/test/repo/actions/runs/123/jobs?filter=all" ]] || exit 1
+echo '{"jobs":[{"run_attempt":3,"steps":[]},{"run_attempt":2,"steps":[{"name":"Publish CLI to npm","conclusion":"skipped"}]}]}'
+[[ "$FIRST_PUBLISH" != unavailable ]] || exit 1
+printf '{"jobs":[{"run_attempt":1,"steps":[{"name":"Publish CLI to npm","conclusion":"%s"}]}]}' "$FIRST_PUBLISH"
+MOCK
+chmod +x "$scratch/gh" "$scratch/git" "$scratch/npm" "$scratch/sleep"
 
 GITHUB_SHA=$(git rev-parse HEAD)
 LATEST=$(jq -r .version packages/cli/package.json)
 export GITHUB_SHA LATEST DELAY=0 GITHUB_EVENT_NAME=push
+export GITHUB_RUN_ATTEMPT=1 GITHUB_RUN_ID=123 GITHUB_REPOSITORY=test/repo
 export RELEASE_SHA="$GITHUB_SHA"
 script=scripts/release.sh
 
@@ -46,6 +55,23 @@ echo "Published version skips artifacts"
 : > "$GITHUB_OUTPUT"
 VERSIONS="[\"$LATEST\"]" bash "$script" plan
 test ! -s "$GITHUB_OUTPUT"
+
+echo "Retry of a no-op push still skips artifacts"
+GITHUB_RUN_ATTEMPT=3 FIRST_PUBLISH=skipped VERSIONS="[\"$LATEST\"]" bash "$script" plan
+test ! -s "$GITHUB_OUTPUT"
+
+echo "Retry after npm publication requires backfill even with a matching tag"
+for tag_sha in "" "$GITHUB_SHA"; do
+  if GITHUB_RUN_ATTEMPT=3 FIRST_PUBLISH=success TAG_SHA="$tag_sha" VERSIONS="[\"$LATEST\"]" \
+    bash "$script" plan 2>"$scratch/error"; then exit 1; fi
+  grep -F "backfill" "$scratch/error"
+  test ! -s "$GITHUB_OUTPUT"
+done
+
+echo "Incomplete history cannot establish a no-op"
+if GITHUB_RUN_ATTEMPT=3 FIRST_PUBLISH=unavailable VERSIONS="[\"$LATEST\"]" \
+  bash "$script" plan 2>"$scratch/error"; then exit 1; fi
+grep -F "backfill" "$scratch/error"
 
 echo "Registry failure stops publication"
 if VERSIONS='' bash "$script" plan; then exit 1; fi

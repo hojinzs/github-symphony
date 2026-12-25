@@ -12,6 +12,17 @@ to GHCR, runs the container smoke tests, pushes `v<version>`, and creates a
 GitHub Release with generated notes. The final checks require successful steps,
 an image digest and anonymous access to the expected CLI version.
 
+## Re-running a push
+
+If the version is already on npm, **Re-run failed jobs** checks the publish
+step across earlier attempts of the same run. If every recorded publish was
+skipped, the push still succeeds without publishing. If publication ran or
+the workflow cannot confirm it was skipped, the retry fails. This applies even
+when the tag and GitHub Release exist because anonymous access may have failed.
+
+Use the backfill below to recover a partial release. A push retry never rebuilds
+an already published version, so an old run cannot roll back the latest image.
+
 ## Backfill the current release
 
 Use this after a partial release, including a timeout after npm accepted a publish.

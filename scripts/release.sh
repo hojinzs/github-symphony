@@ -15,6 +15,18 @@ case "$1" in
         jq -e 'type == "array" and length > 0' <<<"$versions" >/dev/null
         if jq -e --arg v "$version" 'index($v) != null' <<<"$versions" >/dev/null; then
           echo "$package@$version already published"
+          if (( GITHUB_RUN_ATTEMPT > 1 )); then
+            # Inspect every attempt. A second retry may follow a skipped publish.
+            if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all" |
+              jq -se --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              [.[] | .jobs[] | select(.run_attempt < $attempt) | .steps[]
+               | select(.name == "Publish CLI to npm")] |
+              length > 0 and all(.conclusion == "skipped")
+            ' >/dev/null; then
+              echo "Cannot rule out a previous publish. Use the backfill in docs/release.md with $source_sha." >&2
+              exit 1
+            fi
+          fi
           exit 0
         fi
         ;;
