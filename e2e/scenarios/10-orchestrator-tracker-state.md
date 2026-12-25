@@ -31,3 +31,10 @@
 1. `echo "[]" > e2e/fixtures/issues.json`
 2. `docker compose -f docker-compose.e2e.yml down`
 3. `rm -rf evidence`
+
+## CLI 3.x retired payload regression
+
+1. Start an isolated Compose project with `STUB_SCENARIO=slow` and the default two worker slots. Supply five Ready copies of the happy-path fixture with distinct IDs, item IDs, numbers, identifiers and URLs.
+2. For each of the first two current workers, use its run-scoped headers as above to POST `{"type":"transition-request","expected_state":"Ready","target_state":"In progress","reason":"test","comment_body":null}`. Assert HTTP 400, `error: tracker_state_comment_body_retired`, and a reason explaining how to remove the field and publish separately.
+3. Refresh. Assert exactly one warning naming the repository and error in both `project status` and `GET /api/v1/state`.
+4. After both slow workers exit and another poll completes, assert that only two issues have run and no retry or third dispatch started. As a negative control, insert a third issue into the observed issue list and verify the count assertion fails.

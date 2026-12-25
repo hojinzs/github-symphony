@@ -38,7 +38,7 @@ The following tools must be installed before using the CLI:
 - **[Node.js](https://nodejs.org/)** (v24+) with npm
 - **[Git](https://git-scm.com/)**
 - At least one AI agent runtime on `PATH` before `gh-symphony project start --project-dir <path>`:
-  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`.
+  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`. For a separate Symphony login, run `CODEX_HOME="$HOME/.codex-symphony" codex login` and set the same absolute `CODEX_HOME` for the daemon or project. Symphony refreshes the host login before dispatch when less than 48 hours remain and clears the refresh token in each worker copy.
   - **[Claude Code](https://code.claude.com/docs/en/quickstart)** (`claude`) - install from the official Claude Code quickstart, then authenticate with `ANTHROPIC_API_KEY` or a local Claude login for non-bare runs.
 - One GitHub auth source with required scopes (`repo`, `read:org`, `project`):
   - **[GitHub CLI (`gh`)](https://cli.github.com/)**:
@@ -283,6 +283,8 @@ All removed flat `tracker.*` provider settings produce a typed
 `workflow_deprecated_key` error. Use `tracker.provider`; `gh-symphony doctor`
 prints the normalized provider block for migration.
 
+Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
+
 Run `gh-symphony workflow validate` for local schema errors, hook path syntax errors, immediately resolvable missing or non-executable hook scripts, and warnings. Repository-relative run hooks are reported as deferred until an issue workspace is available. Ignored `agent.max_concurrent_agents_by_state` entries warn with their paths and reasons, while valid entries in the same map remain active; `gh-symphony doctor` reports the same warning alongside live drift checks such as missing Project fields, missing labels, unmapped live options, stale mappings, and active issues whose priority-like value resolves to `priority = null`. Strict front-matter failures use stable workflow error codes; `workflow validate --json` also emits the failing `error.path`.
 
 ### Linear Tracker Projects
@@ -397,6 +399,10 @@ gh-symphony project stop --project-dir <path>                # Stop this project
 
 ### Why Is My Issue Not Running?
 
+Run `gh-symphony project status --project-dir <path>` to list issues that
+exhausted their failure retries. After fixing the cause, move the issue to
+Backlog and wait for its warning to clear before returning it to Ready.
+
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
 ## 4. Run the Orchestrator
@@ -414,6 +420,15 @@ gh-symphony project start --project-dir <path> --once            # Run startup c
 gh-symphony project start --project-dir <path> --daemon          # Start in background
 gh-symphony project stop --project-dir <path>                    # Stop the daemon
 ```
+
+Foreground and daemon starts atomically replace `lifecycle/start.json` in the
+project runtime after acquiring the locks. The record includes the start cause
+(default `operator`), PID, start time, CLI version and the UUID used for OTLP
+`service.instance.id`. A workflow preflight failure writes `fatal_startup` and a
+diagnostic code to `lifecycle/last-exit.json` without an instance ID.
+A missing file produces `workflow_not_found`. Other filesystem errors produce
+`workflow_read_error`. Invalid content produces a validation code. A later
+successful start leaves that historical failure in place.
 
 Automation can stop a persisted, verified target with:
 

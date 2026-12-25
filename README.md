@@ -22,7 +22,7 @@ GitHub Symphony is an MIT-licensed open source project. Contributions are welcom
 - **[Git](https://git-scm.com/)**
 - One existing GitHub Project for the repositories you want Symphony to manage
 - One AI agent runtime on `PATH` before `gh-symphony project start --project-dir <path>`:
-  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`.
+  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`. For a separate Symphony login, run `CODEX_HOME="$HOME/.codex-symphony" codex login` and set the same absolute `CODEX_HOME` for the daemon or project. Symphony refreshes the host login before dispatch when less than 48 hours remain and clears the refresh token in each worker copy.
   - **[Claude Code](https://code.claude.com/docs/en/quickstart)** (`claude`) - install from the official Claude Code quickstart, then authenticate with `ANTHROPIC_API_KEY` or a local Claude login for non-bare runs.
 - One GitHub auth source with required scopes (`repo`, `read:org`, `project`):
   - **[GitHub CLI (`gh`)](https://cli.github.com/)**:
@@ -52,6 +52,10 @@ If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for sa
 ```bash
 gh-symphony project start --project-dir <path>
 ```
+
+Each start that acquires the project locks records its cause and process ID in
+`lifecycle/start.json` under the project runtime. If workflow validation fails,
+check `lifecycle/last-exit.json` for the diagnostic code.
 
 ## Shared CLI command tree
 
@@ -491,6 +495,8 @@ tracker:
 Lower numbers dispatch first. If an issue has multiple configured priority labels, Symphony uses the lowest numeric value and emits `priority.label_conflict_resolved`. If an active issue carries an unmapped configured-source value, it resolves to `priority = null` and emits `priority.unmapped`.
 
 Flat tracker keys such as `tracker.priority_field` are rejected in this major release. Use `tracker.provider.priority.source: project-field`, copy the exact field name, and write explicit option-name-to-number mappings. `gh-symphony doctor` prints a copyable provider block for migration.
+
+Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
 
 `gh-symphony workflow validate` reports local configuration errors, including `workflow_deprecated_key` for removed flat tracker keys, plus warnings for ignored per-state concurrency entries. Each concurrency warning names the ignored `agent.max_concurrent_agents_by_state` path and reason, while valid entries in the same map remain active. With `--json`, `workflow validate` includes both `error.code` and `error.path`. `gh-symphony doctor` additionally checks live Project/repository drift and prints a provider migration block for removed flat keys.
 
@@ -1110,8 +1116,11 @@ Cached runtime state lives under the configured Symphony directory:
 Failed workers, including failures that retain dirty-workspace recovery
 context, consume `agent.max_failure_retries`. When that budget is exhausted,
 the claim is released and the issue remains suppressed across restarts,
-fresh polls, and same-state tracker writes. Change the issue's tracker state
-explicitly when an operator has resolved the failure and wants to re-arm it.
+fresh polls, and same-state tracker writes. `gh-symphony project status` lists
+each exhausted issue with its state and recovery hint. After fixing the cause,
+move the issue to Backlog and wait for a poll to observe it before returning
+it to Ready. Observing any different state resets the budget durably, even
+when that state is inactive. A round trip between polls can go unnoticed.
 Healthy continuation retries do not consume the failure budget.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.
@@ -1160,7 +1169,7 @@ effective environment has no provider credential. Candidate dispatch is also
 skipped when the orchestrator can determine the credential is missing, and
 `project status` expose the remediation in `warnings`.
 When no direct provider API key is configured, a non-bare runtime stages only
-the provider login into this private home: Codex `auth.json`, or Claude's
+the provider login into this private home. It stages sanitized Codex `auth.json` or Claude's
 `claudeAiOauth` entry without `mcpOAuth`. Host agent configuration and GitHub
 CLI credentials remain outside the child boundary. A custom command can receive
 only the provider key named by `runtime.auth.env`. The documented

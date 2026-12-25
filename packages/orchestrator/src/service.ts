@@ -44,6 +44,7 @@ import {
   issueRoutable,
   isMatchingIssueRun,
   isFailureRetryRearmedForState,
+  resolveFailureRetrySuppressedState,
   matchesWorkflowState,
   normalizeWorkflowState,
   isOrchestratorChannelEvent,
@@ -151,6 +152,7 @@ const MAX_TRACKER_SKIP_SUMMARY_VALUES = 5;
 const MAX_TRACKER_SKIP_SUMMARY_VALUE_LENGTH = 120;
 const INHERITED_ENV_ALLOWLIST = new Set([
   "CI",
+  "CODEX_HOME",
   "HOME",
   "LANG",
   "LOGNAME",
@@ -474,7 +476,7 @@ export class OrchestratorService {
     string,
     Promise<WorkflowResolution>
   > | null = null;
-  private readonly publicationInstanceId = randomUUID();
+  readonly instanceId = randomUUID();
   private committedTickSequence = 0;
   private readonly telemetryCredentialNames = new Set<string>();
   private telemetry:
@@ -752,6 +754,52 @@ export class OrchestratorService {
     });
   }
 
+  // A daemon restart after repairing repository instructions clears the pause.
+  private readonly retiredPayloads = new Map<
+    string,
+    { issueId: string; paused: boolean; repository: string }
+  >();
+
+  private repositoryDispatchPaused(repository: RepositoryRef): boolean {
+    return (
+      this.retiredPayloads.get(this.workflowCacheKey(repository))?.paused ===
+      true
+    );
+  }
+
+  private async isCurrentTrackerRun(
+    run: OrchestratorRunRecord
+  ): Promise<boolean> {
+    const records = await this.store.loadProjectIssueOrchestrations(
+      this.projectConfig.projectId
+    );
+    return (
+      isActiveRunRecordStatus(run.status) &&
+      records.some(
+        (record) =>
+          record.issueId === run.issueId &&
+          record.state === "running" &&
+          record.currentRunId === run.runId
+      )
+    );
+  }
+
+  async recordRetiredTrackerPayload(runId: string): Promise<void> {
+    await this.runSerialized(async () => {
+      const run = await this.store.loadRun(runId, this.projectConfig.projectId);
+      if (!run || !(await this.isCurrentTrackerRun(run))) return;
+      const key = this.workflowCacheKey(run.repository);
+      const previous = this.retiredPayloads.get(key);
+      if (previous?.paused || previous?.issueId === run.issueId) return;
+      this.retiredPayloads.set(key, {
+        issueId: run.issueId,
+        paused: !!previous,
+        repository: `${run.repository.owner}/${run.repository.name}`,
+      });
+      if (previous) this.requestReconcile();
+    });
+  }
+
   async requestTrackerState(input: {
     runId: string;
     request: TrackerStateRequest;
@@ -787,23 +835,19 @@ export class OrchestratorService {
         );
         if (!run) return { result: rejected("run_not_found") };
 
-        const issueRecords = await this.store.loadProjectIssueOrchestrations(
-          this.projectConfig.projectId
-        );
-        const issueRecord = issueRecords.find(
-          (candidate) => candidate.issueId === run.issueId
-        );
-        if (
-          !issueRecord ||
-          issueRecord.state !== "running" ||
-          issueRecord.currentRunId !== run.runId ||
-          !isActiveRunRecordStatus(run.status)
-        ) {
+        if (!(await this.isCurrentTrackerRun(run))) {
           return { run, result: rejected("run_not_current") };
         }
         const invalidRequest = validateTrackerStateRequest(input.request);
         if (invalidRequest) return { run, result: rejected(invalidRequest) };
 
+        // State reads occur between turns even when every transition fails.
+        if (input.request.type === "transition-request") {
+          const key = this.workflowCacheKey(run.repository);
+          if (!this.retiredPayloads.get(key)?.paused) {
+            this.retiredPayloads.delete(key);
+          }
+        }
         const trackerAdapter = resolveTrackerAdapter(
           this.projectConfig.tracker
         );
@@ -1610,22 +1654,31 @@ export class OrchestratorService {
       const trackedIssueSubjectIds = new Set(
         [...trackedIssuesByIdentifier.values()].map((issue) => issue.id)
       );
-      const workspaceIssueIdsMissingFromPoll = [
-        ...new Set(
-          (await this.store.loadIssueWorkspaces(tenant.projectId))
-            .filter((workspace) => workspace.status !== "removed")
-            .map((workspace) => workspace.issueSubjectId)
-            .filter((issueId) => !trackedIssueSubjectIds.has(issueId))
-        ),
-      ];
-      let workspaceIssuesMissingFromPoll: TrackedIssue[] = [];
-      if (workspaceIssueIdsMissingFromPoll.length > 0) {
+      const latestRunsByIssueId = buildLatestRunMapByIssueId(
+        projectRunsAfterReconcile
+      );
+      // Active-only trackers can omit parked issues even when there is no
+      // workspace. Batch those reads with cleanup, outside the dispatch list.
+      const suppressedRecords = issueRecords.filter(
+        (record) =>
+          this.retrySuppressionState(record, latestRunsByIssueId) !== null
+      );
+      const missingStateIds = new Set(
+        (await this.store.loadIssueWorkspaces(tenant.projectId))
+          .filter((workspace) => workspace.status !== "removed")
+          .map((workspace) => workspace.issueSubjectId)
+      );
+      for (const record of suppressedRecords)
+        missingStateIds.add(record.issueId);
+      for (const id of trackedIssueSubjectIds) missingStateIds.delete(id);
+      let refreshedIssues: TrackedIssue[] = [];
+      if (missingStateIds.size > 0) {
         try {
-          workspaceIssuesMissingFromPoll = resolveCanonicalIssues(
+          refreshedIssues = resolveCanonicalIssues(
             trackerAdapter,
             await trackerAdapter.fetchIssueStatesByIds(
               tenant,
-              workspaceIssueIdsMissingFromPoll,
+              [...missingStateIds],
               candidateTrackerDependencies
             )
           );
@@ -1636,11 +1689,26 @@ export class OrchestratorService {
         }
       }
       const cleanupIssuesByIdentifier = new Map<string, TrackedIssue>(
-        [
-          ...trackedIssuesByIdentifier.values(),
-          ...workspaceIssuesMissingFromPoll,
-        ].map((issue) => [issue.identifier, issue])
+        [...trackedIssuesByIdentifier.values(), ...refreshedIssues].map(
+          (issue) => [issue.identifier, issue]
+        )
       );
+      for (const record of suppressedRecords) {
+        const observed = cleanupIssuesByIdentifier.get(record.identifier);
+        if (
+          observed?.id === record.issueId &&
+          observed.state &&
+          this.isFailureRetryRearmedIssue(
+            observed,
+            record,
+            latestRunsByIssueId.get(record.issueId) ?? null
+          )
+        ) {
+          record.failureRetryCount = 0;
+          record.failureRetrySuppressedState = null;
+          record.updatedAt = now.toISOString();
+        }
+      }
       const syncedActiveRuns: OrchestratorRunRecord[] = [];
       for (const run of currentActiveRuns) {
         const currentIssue = trackedIssuesByIdentifier.get(run.issueIdentifier);
@@ -1736,12 +1804,10 @@ export class OrchestratorService {
           (record.state !== "retry_queued" || record.currentRunId !== null)
       ).length;
       const availableSlots = Math.max(0, concurrency - currentlyActive);
-      const latestRunsByIssueId = buildLatestRunMapByIssueId(
-        projectRunsAfterReconcile
-      );
       const expiredConvergenceLocks = new Map<string, OrchestratorRunRecord>();
 
       const unscheduledCandidates = actionableCandidates.filter((issue) => {
+        if (this.repositoryDispatchPaused(issue.repository)) return false;
         const convergenceLock = getConvergenceLockStatus(
           projectRunsAfterReconcile,
           issue.id,
@@ -2427,6 +2493,18 @@ export class OrchestratorService {
       issueWorkspaces,
       allTenantRuns
     );
+    const latestById = buildLatestRunMapByIssueId(allTenantRuns);
+    const retryLimit =
+      workflowResolution?.workflow.agent.maxFailureRetries ??
+      DEFAULT_MAX_FAILURE_RETRIES;
+    for (const record of issueRecords) {
+      const state = this.retrySuppressionState(record, latestById);
+      if (state === null || record.failureRetryCount < retryLimit) continue;
+      suppressed += 1;
+      dispatchWarnings.push(
+        `${record.identifier} (${state}): failure retry budget exhausted after ${record.failureRetryCount} failures. ${FAILURE_RETRY_REARM_HINT}`
+      );
+    }
     const status: ProjectStatusSnapshot & { telemetry?: TelemetryStatus } =
       buildProjectSnapshot({
         project: tenant,
@@ -2449,6 +2527,12 @@ export class OrchestratorService {
             issueWorkspaces
           )),
           ...dispatchWarnings,
+          ...Array.from(this.retiredPayloads.values())
+            .filter((entry) => entry.paused)
+            .map(
+              ({ repository }) =>
+                `Dispatch paused for ${repository} (tracker_state_comment_body_retired). Remove comment_body from WORKFLOW.md and repository skills, then restart the project.`
+            ),
         ],
         workflowResolution,
         workflowSourceIdentity: workflowSourceIdentity ?? undefined,
@@ -2464,7 +2548,7 @@ export class OrchestratorService {
         this.dependencies.publication!.offerSnapshot!(
           Object.freeze({
             projectId: tenant.projectId,
-            instanceId: this.publicationInstanceId,
+            instanceId: this.instanceId,
             sequence,
             projection: buildProjectMetricProjection(status, allTenantRuns),
           })
@@ -2475,7 +2559,7 @@ export class OrchestratorService {
       this.telemetry?.publication.offerSnapshot?.(
         Object.freeze({
           projectId: tenant.projectId,
-          instanceId: this.publicationInstanceId,
+          instanceId: this.instanceId,
           sequence,
           projection: buildProjectMetricProjection(status, allTenantRuns),
         })
@@ -3051,7 +3135,7 @@ export class OrchestratorService {
   ): ProjectResourceIdentity {
     return {
       version: this.dependencies.telemetry?.version ?? "unknown",
-      instanceId: this.publicationInstanceId,
+      instanceId: this.instanceId,
       projectId: project.projectId,
       projectSlug: project.slug,
       trackerKind: project.tracker.adapter,
@@ -4066,7 +4150,10 @@ export class OrchestratorService {
     }
 
     if (run.status === "retrying" && run.nextRetryAt) {
-      if (new Date(run.nextRetryAt).getTime() > now.getTime()) {
+      if (
+        this.repositoryDispatchPaused(run.repository) ||
+        new Date(run.nextRetryAt).getTime() > now.getTime()
+      ) {
         return {
           issueRecords,
           recovered: false,
@@ -5627,12 +5714,18 @@ export class OrchestratorService {
       )
     );
 
+    const merged = { ...projectEnv, ...inheritedEnv, ...explicitEnv };
+    // A blank override must not mask a dedicated daemon login.
+    const home = [
+      explicitEnv.CODEX_HOME,
+      projectEnv.CODEX_HOME,
+      inheritedEnv.CODEX_HOME,
+    ].find((value) => value?.trim());
+    if (home) merged.CODEX_HOME = home;
+    else delete merged.CODEX_HOME;
+
     return stripExporterCredentials(
-      {
-        ...projectEnv,
-        ...inheritedEnv,
-        ...explicitEnv,
-      },
+      merged,
       new Set([
         ...this.telemetryCredentialNames,
         ...(workflow
@@ -6701,6 +6794,20 @@ export class OrchestratorService {
     return (
       issueRecords.find((record) => record.issueId === issueId)
         ?.failureRetryCount ?? null
+    );
+  }
+
+  private retrySuppressionState(
+    record: IssueOrchestrationRecord,
+    latestRuns: ReadonlyMap<string, OrchestratorRunRecord>
+  ): string | null {
+    if (record.state !== "released" || record.failureRetryCount <= 0)
+      return null;
+    return resolveFailureRetrySuppressedState(
+      record,
+      this.legacyFailureRetrySuppressedState(
+        latestRuns.get(record.issueId) ?? null
+      )
     );
   }
 
