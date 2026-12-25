@@ -121,8 +121,13 @@ initial failed run and abnormal exits that retain dirty-workspace recovery
 context. Once the counter reaches this value, the issue is released and
 suppressed with a manual-intervention diagnostic rather than scheduling
 another retry. That suppression and its counter survive fresh tracker polls,
-daemon restarts, claim releases, and same-state tracker updates; an explicit
-tracker state change re-arms the issue. Healthy continuation retries do not
+daemon restarts, claim releases, and same-state tracker updates.
+`project status` counts exhausted issues under `Suppressed` and lists each
+issue, state, failure count, and recovery hint. A poll that observes a different
+state clears the suppression and persists a zero count before redispatch.
+For example, leave an issue in Backlog until its warning disappears before
+returning it to Ready. Missing tracker results do not reset the budget.
+Healthy continuation retries do not
 consume this failure budget. The worker retries lease transport failures after
 250 ms and 500 ms, with a fresh five-second deadline per attempt. Exhaustion
 on the first lease preserves the counter and uses normal failure backoff,

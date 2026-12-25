@@ -58,9 +58,11 @@ the tracker adapter:
 
 - **Coordination:** `packages/orchestrator/src/service.ts` consumes the durable
   retry budget for dirty-workspace recovery, preserves recovery context on
-  exhaustion, releases the claim, and requires an explicit tracker state change
-  before redispatch. Deterministic orchestrator tests are the authoritative
-  coverage for this failure circuit.
+  exhaustion, and releases the claim. Poll reconciliation persists a reset
+  on any observed state change. Suppressed issues missing from the candidate
+  list share the workspace state refresh by ID.
+- **Observability:** The orchestrator includes exhausted issues in the
+  suppression total and snapshot warnings rendered by `project status`.
 - **Execution:** `packages/worker/src/turn-lease.ts` distinguishes permanent
   unsupported state reads from transient provider failures and retains
   diagnostics for the latter. This capability behavior is focused-test coverage
