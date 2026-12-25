@@ -38,7 +38,7 @@ The following tools must be installed before using the CLI:
 - **[Node.js](https://nodejs.org/)** (v24+) with npm
 - **[Git](https://git-scm.com/)**
 - At least one AI agent runtime on `PATH` before `gh-symphony project start --project-dir <path>`:
-  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`.
+  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`. For a separate Symphony login, run `CODEX_HOME="$HOME/.codex-symphony" codex login` and set the same absolute `CODEX_HOME` for the daemon or project. Symphony refreshes the host login before dispatch when less than 48 hours remain and clears the refresh token in each worker copy.
   - **[Claude Code](https://code.claude.com/docs/en/quickstart)** (`claude`) - install from the official Claude Code quickstart, then authenticate with `ANTHROPIC_API_KEY` or a local Claude login for non-bare runs.
 - One GitHub auth source with required scopes (`repo`, `read:org`, `project`):
   - **[GitHub CLI (`gh`)](https://cli.github.com/)**:
