@@ -106,7 +106,12 @@ export function planCompletedRunRetry(input: {
     : input.retryKind;
   const attempt =
     persistedRetryKind === "continuation" ? 1 : input.currentAttempt + 1;
-  if (input.recoveryPresent || input.retryKind === "continuation") {
+  // An unavailable first lease can recur without consuming the failure budget.
+  // Keep the recovery context but back off while the endpoint is unreachable.
+  if (
+    input.retryKind === "continuation" ||
+    (input.recoveryPresent && input.countFailure !== false)
+  ) {
     return {
       action: "retry",
       attempt,

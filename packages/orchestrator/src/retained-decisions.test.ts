@@ -86,6 +86,33 @@ describe("completed run retry decisions", () => {
     }
   );
 
+  it("backs off dirty-workspace recovery without charging an unavailable first lease", () => {
+    const plan = planCompletedRunRetry({
+      retryKind: "failure",
+      countFailure: false,
+      recoveryPresent: true,
+      currentAttempt: 3,
+      durableFailureCount: 2,
+      maxFailureRetries: 3,
+    });
+
+    expect(
+      resolveCompletedRunRetry(plan, {
+        now,
+        retryPolicy: { baseDelayMs: 10_000, maxDelayMs: 30_000 },
+        defaultFailureBackoffMs: 10_000,
+        continuationDelayMs: 1_000,
+      })
+    ).toEqual({
+      action: "retry",
+      attempt: 4,
+      failureRetryCount: 2,
+      persistedRetryKind: "recovery",
+      nextRetryAt: new Date(now.getTime() + 30_000).toISOString(),
+      delayClass: "failure-policy",
+    });
+  });
+
   it("suppresses a failure exactly at the retry bound", () => {
     expect(
       resolveCompletedRunRetry(
