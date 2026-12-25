@@ -283,6 +283,8 @@ All removed flat `tracker.*` provider settings produce a typed
 `workflow_deprecated_key` error. Use `tracker.provider`; `gh-symphony doctor`
 prints the normalized provider block for migration.
 
+Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
+
 Run `gh-symphony workflow validate` for local schema errors, hook path syntax errors, immediately resolvable missing or non-executable hook scripts, and warnings. Repository-relative run hooks are reported as deferred until an issue workspace is available. Ignored `agent.max_concurrent_agents_by_state` entries warn with their paths and reasons, while valid entries in the same map remain active; `gh-symphony doctor` reports the same warning alongside live drift checks such as missing Project fields, missing labels, unmapped live options, stale mappings, and active issues whose priority-like value resolves to `priority = null`. Strict front-matter failures use stable workflow error codes; `workflow validate --json` also emits the failing `error.path`.
 
 ### Linear Tracker Projects
@@ -396,6 +398,10 @@ gh-symphony project stop --project-dir <path>                # Stop this project
 `gh-symphony setup` generates `WORKFLOW.md` and support files in the cwd project folder. `project start --project-dir <path>` derives and refreshes runtime configuration from that folder on every start.
 
 ### Why Is My Issue Not Running?
+
+Run `gh-symphony project status --project-dir <path>` to list issues that
+exhausted their failure retries. After fixing the cause, move the issue to
+Backlog and wait for its warning to clear before returning it to Ready.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 

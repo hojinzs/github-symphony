@@ -496,6 +496,8 @@ Lower numbers dispatch first. If an issue has multiple configured priority label
 
 Flat tracker keys such as `tracker.priority_field` are rejected in this major release. Use `tracker.provider.priority.source: project-field`, copy the exact field name, and write explicit option-name-to-number mappings. `gh-symphony doctor` prints a copyable provider block for migration.
 
+Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
+
 `gh-symphony workflow validate` reports local configuration errors, including `workflow_deprecated_key` for removed flat tracker keys, plus warnings for ignored per-state concurrency entries. Each concurrency warning names the ignored `agent.max_concurrent_agents_by_state` path and reason, while valid entries in the same map remain active. With `--json`, `workflow validate` includes both `error.code` and `error.path`. `gh-symphony doctor` additionally checks live Project/repository drift and prints a provider migration block for removed flat keys.
 
 ### Token-Only Setup
@@ -1114,8 +1116,11 @@ Cached runtime state lives under the configured Symphony directory:
 Failed workers, including failures that retain dirty-workspace recovery
 context, consume `agent.max_failure_retries`. When that budget is exhausted,
 the claim is released and the issue remains suppressed across restarts,
-fresh polls, and same-state tracker writes. Change the issue's tracker state
-explicitly when an operator has resolved the failure and wants to re-arm it.
+fresh polls, and same-state tracker writes. `gh-symphony project status` lists
+each exhausted issue with its state and recovery hint. After fixing the cause,
+move the issue to Backlog and wait for a poll to observe it before returning
+it to Ready. Observing any different state resets the budget durably, even
+when that state is inactive. A round trip between polls can go unnoticed.
 Healthy continuation retries do not consume the failure budget.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.

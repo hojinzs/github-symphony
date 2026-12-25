@@ -75,6 +75,40 @@ afterEach(() => {
 });
 
 describe("workflow command handler", () => {
+  it("reports retired instructions in the selected workflow and adjacent land skill", async () => {
+    const root = await mkdtemp(join(tmpdir(), "workflow-retired-"));
+    const path = join(root, "WORKFLOW.md");
+    await writeFile(
+      path,
+      SAMPLE_WORKFLOW +
+        "Include it as `comment_body` in the transition request."
+    );
+    const dir = join(root, ".codex", "skills", "land");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "SKILL.md"), '{"comment_body": "status"}');
+    const stdout = captureWrites(process.stdout);
+    try {
+      await workflowCommand(["validate", "--file", path], {
+        configDir: root,
+        verbose: false,
+        json: true,
+        noColor: true,
+      });
+    } finally {
+      stdout.restore();
+    }
+    expect(JSON.parse(stdout.output()).warnings).toEqual(
+      expect.arrayContaining(
+        [path, join(dir, "SKILL.md")].map((file) =>
+          expect.objectContaining({
+            summary: expect.stringContaining(file),
+            remediation: expect.stringContaining("remove comment_body"),
+          })
+        )
+      )
+    );
+  });
+
   it("prints typed front-matter errors from workflow validate", async () => {
     const root = await mkdtemp(join(tmpdir(), "workflow-validate-error-"));
     const workflowPath = join(root, "WORKFLOW.md");

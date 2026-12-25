@@ -58,9 +58,11 @@ the tracker adapter:
 
 - **Coordination:** `packages/orchestrator/src/service.ts` consumes the durable
   retry budget for dirty-workspace recovery, preserves recovery context on
-  exhaustion, releases the claim, and requires an explicit tracker state change
-  before redispatch. Deterministic orchestrator tests are the authoritative
-  coverage for this failure circuit.
+  exhaustion, and releases the claim. Poll reconciliation persists a reset
+  on any observed state change. Suppressed issues missing from the candidate
+  list share the workspace state refresh by ID.
+- **Observability:** The orchestrator includes exhausted issues in the
+  suppression total and snapshot warnings rendered by `project status`.
 - **Execution:** `packages/worker/src/turn-lease.ts` distinguishes permanent
   unsupported state reads from transient provider failures and retains
   diagnostics for the latter. This capability behavior is focused-test coverage
@@ -133,6 +135,13 @@ the tracker adapter:
   status renderers label it without exposing environment names or values.
 
 ### 3. Coordination — the orchestrator
+
+- Repository extension to dispatch eligibility (§8) for the GitHub transition contract (§11.5).
+  The CLI checks local instructions in `tracker-payload-diagnostics.ts` and reports authenticated
+  retired-field requests to `OrchestratorService`. The service verifies current run ownership
+  and pauses new work and retries after consecutive rejections on distinct issues in a repository.
+  The pause lasts for the daemon lifetime and appears in project snapshot warnings.
+  Reconciliation continues. Tracker comments remain agent-owned.
 
 - C23 fleet service assembly is a separate management-plane extension: `packages/fleet-control-plane/src/server.ts` composes enrollment, session, observation, command and read peers on one SQLite connection. It adapts C06 transaction-requiring target reads for C10 consumers and performs session recovery after successful bind. Neither fleet service nor agent becomes an orchestrator dependency.
 
