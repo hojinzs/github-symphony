@@ -269,6 +269,7 @@ describe("Commander CLI entrypoint", () => {
     expect(output).toContain("--daemon");
     expect(output).toContain("--once");
     expect(output).toContain("--assigned-only");
+    expect(output).not.toContain("--start-cause");
     expect(output).not.toContain("--allow-duplicate");
     expect(output).toContain("--bind-all");
     expect(output).toContain("--port [port]");

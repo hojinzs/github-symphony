@@ -164,6 +164,25 @@ fi
 grep -q "Project configuration fault" /tmp/project-broken.log
 grep -q "$PROJECT_ROOT/project-broken/hooks/after_create.sh" /tmp/project-broken.log
 broken_id=$(node -e "const {createHash}=require(\"crypto\");const d=\"$PROJECT_ROOT/project-broken\";console.log(\"project-broken-\"+createHash(\"sha256\").update(d).digest(\"hex\").slice(0,8))")
+# SL01: startup records must identify the process that actually owns the locks.
+start_file=$(echo "$CONFIG_DIR-otlp-gate"/projects/*/lifecycle/start.json)
+cp "$start_file" /tmp/foreground-start.json
+(cd "$PROJECT_ROOT/project-beta" &&
+  GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" project start --daemon --start-cause boot_recovery)
+daemon_pid=$(jq .pid "$CONFIG_DIR-otlp-gate"/projects/*/daemon.pid)
+echo "reached: SL01 lifecycle assertions"
+jq -en --argjson pid "$daemon_pid" --slurpfile foreground /tmp/foreground-start.json \
+  --slurpfile daemon "$start_file" --slurpfile failure "$CONFIG_DIR/projects/$broken_id/lifecycle/last-exit.json" "
+  \$foreground[0].startCause == \"operator\" and
+  \$daemon[0].startCause == \"boot_recovery\" and
+  \$daemon[0].pid == \$pid and
+  (\$daemon[0].instanceId | length) == 36 and
+  \$daemon[0].instanceId != \$foreground[0].instanceId and
+  \$failure[0].reason == \"fatal_startup\" and
+  (\$failure[0] | has(\"instanceId\") | not) and
+  \$failure[0].diagnostic.code == \"workflow_validation_error\""
+node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" project stop --project-dir "$PROJECT_ROOT/project-beta"
 rm -rf "$CONFIG_DIR/projects/$broken_id"
 
 cat > "$FIXTURE" <<EOF
