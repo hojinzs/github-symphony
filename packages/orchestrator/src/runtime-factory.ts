@@ -172,7 +172,10 @@ export function createWorkflowRuntimeAdapter(
         {
           projectId: context.projectId,
           workingDirectory: context.workingDirectory,
-          agentCommand: resolveWorkflowRuntimeCommand(workflow),
+          agentCommand: resolveWorkflowRuntimeCommand(
+            workflow.runtime,
+            workflow.codex
+          ),
           extraEnv: context.env,
           trackerSecretEnvironmentNames: readTrackerSecretEnvironmentNames(
             context.env ?? {}

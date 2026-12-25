@@ -1,5 +1,11 @@
 # @gh-symphony/cli
 
+## 3.0.2
+
+### Patch Changes
+
+- [#1112](https://github.com/hojinzs/github-symphony/pull/1112) [`976ceb9`](https://github.com/hojinzs/github-symphony/commit/976ceb9c8faff7c7dc7147fde5121d0099ead337) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Allocate registered management-agent project identities through the authenticated fleet API using the current session, so default installed CLI agents can publish prepared folders without fixture UUID maps ([#1061](https://github.com/hojinzs/github-symphony/issues/1061)). Preserve canonical local allowlists and reject foreign, revoked and obsolete sessions.
+
 ## 3.0.1
 
 ### Patch Changes
