@@ -22,6 +22,7 @@ trap cleanup EXIT
 set -euo pipefail
 
 export HOME=/tmp/standalone-home
+export CODEX_HOME=/tmp/daemon-codex
 export E2E_PROCESS_EXPORT_AUTH=process-export-canary
 CONFIG_DIR=/tmp/standalone-config
 PROJECT_ROOT=/tmp/standalone-projects
@@ -72,6 +73,7 @@ Standalone E2E project.
 EOF
   printf "{\"mcpServers\":{\"%s\":{\"command\":\"node\",\"args\":[\"-e\",\"process.exit(0)\"]}}}\n" "$label" > "$project_dir/.mcp.json"
   printf "STUB_SCENARIO=happy\nSYMPHONY_ALLOW_WORKFLOW_HOOKS=1\nSTUB_EXPECT_OTLP_ISOLATION=1\nE2E_PROJECT_EXPORT_AUTH=project-export-canary\nOTEL_EXPORTER_OTLP_HEADERS=x=reserved-canary\n" > "$project_dir/.env"
+  if [ "$label" = beta ]; then echo "CODEX_HOME=/tmp/project-codex" >> "$project_dir/.env"; fi
   chmod 600 "$project_dir/.env"
   printf "%s\n" "---" "name: $label" "---" "$label skill" > "$project_dir/.agent/skills/$label/SKILL.md"
 }
@@ -271,6 +273,10 @@ for project in project-alpha project-beta; do
   test "$branch" = "$expected"
   logs=$(find "$CONFIG_DIR/projects/$project_id" -path "*/runs/*/worker.log" -type f -print)
   test -n "$logs"
+  expected_home=daemon
+  if [ "$label" = beta ]; then expected_home=project; fi
+  echo "Checking CODEX_HOME for $label"
+  grep -q "codex_home=$expected_home" $logs
   grep -q "\\[stub-worker\\] otlp_credentials=isolated" $logs
   grep -q "\\[stub-worker\\] mcp_servers=$label" $logs
   grep -q "\\[stub-worker\\] status=completed" $logs

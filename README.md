@@ -22,7 +22,7 @@ GitHub Symphony is an MIT-licensed open source project. Contributions are welcom
 - **[Git](https://git-scm.com/)**
 - One existing GitHub Project for the repositories you want Symphony to manage
 - One AI agent runtime on `PATH` before `gh-symphony project start --project-dir <path>`:
-  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`.
+  - **[Codex CLI](https://developers.openai.com/codex/cli/)** (`codex`) - install from the official Codex CLI guide, then authenticate with `codex login`. For a separate Symphony login, run `CODEX_HOME="$HOME/.codex-symphony" codex login` and set the same absolute `CODEX_HOME` for the daemon or project. Symphony refreshes the host login before dispatch when less than 48 hours remain and clears the refresh token in each worker copy.
   - **[Claude Code](https://code.claude.com/docs/en/quickstart)** (`claude`) - install from the official Claude Code quickstart, then authenticate with `ANTHROPIC_API_KEY` or a local Claude login for non-bare runs.
 - One GitHub auth source with required scopes (`repo`, `read:org`, `project`):
   - **[GitHub CLI (`gh`)](https://cli.github.com/)**:
@@ -1160,7 +1160,7 @@ effective environment has no provider credential. Candidate dispatch is also
 skipped when the orchestrator can determine the credential is missing, and
 `project status` expose the remediation in `warnings`.
 When no direct provider API key is configured, a non-bare runtime stages only
-the provider login into this private home: Codex `auth.json`, or Claude's
+the provider login into this private home. It stages sanitized Codex `auth.json` or Claude's
 `claudeAiOauth` entry without `mcpOAuth`. Host agent configuration and GitHub
 CLI credentials remain outside the child boundary. A custom command can receive
 only the provider key named by `runtime.auth.env`. The documented

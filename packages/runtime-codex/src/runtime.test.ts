@@ -907,7 +907,7 @@ describe("createCodexRuntimeAdapter", () => {
       join(hostCodexHome, "auth.json"),
       JSON.stringify({
         auth_mode: "chatgpt",
-        tokens: { access_token: "provider" },
+        tokens: { access_token: "provider", refresh_token: "synthetic" },
       })
     );
     await writeFile(
@@ -947,7 +947,7 @@ describe("createCodexRuntimeAdapter", () => {
         JSON.parse(await readFile(join(childCodexHome, "auth.json"), "utf8"))
       ).toEqual({
         auth_mode: "chatgpt",
-        tokens: { access_token: "provider" },
+        tokens: { access_token: "provider", refresh_token: "" },
       });
       await expect(
         readFile(join(childCodexHome, "config.toml"), "utf8")

@@ -11,7 +11,6 @@ import {
   prepareAgentChildHome,
   resolveAgentChildHome,
   stageDockerCliPlugins,
-  stageJsonCredentialFile,
   stageGitUserIdentity,
   collectMcpSecretEnvironmentNames,
   stripCredentialEnvironmentForAgentChild,
@@ -21,6 +20,8 @@ import {
 } from "@gh-symphony/core";
 import { createGitHubGraphQLMcpServerEntry } from "@gh-symphony/tool-github-graphql";
 import { createLinearGraphQLMcpServerEntry } from "@gh-symphony/tool-linear-graphql";
+
+import { stageCodexAuth } from "./auth.js";
 
 const DEFAULT_GITHUB_GIT_HOST = "github.com";
 const DEFAULT_GITHUB_GIT_USERNAME = "x-access-token";
@@ -687,25 +688,26 @@ export class CodexRuntimeAdapter implements AgentRuntimeAdapter<
     }
 
     const agentEnv = await resolveAgentRuntimeEnvironment(this.config);
-    this.plan = buildCodexRuntimePlan({
+    const plan = buildCodexRuntimePlan({
       ...this.config,
       agentEnv,
     });
-    await prepareAgentChildHome(this.plan.env.HOME!);
+    await prepareAgentChildHome(plan.env.HOME!);
     await stageGitUserIdentity({
       sourceHome: resolveHostHome(this.config),
-      destination: join(this.plan.env.HOME!, ".gitconfig"),
+      destination: join(plan.env.HOME!, ".gitconfig"),
     });
     await stageDockerCliPlugins({
       sourceHome: resolveHostHome(this.config),
-      destination: join(this.plan.env.DOCKER_CONFIG!, "cli-plugins"),
+      destination: join(plan.env.DOCKER_CONFIG!, "cli-plugins"),
     });
-    if (!this.plan.env.OPENAI_API_KEY) {
-      await stageJsonCredentialFile({
-        source: join(resolveHostCodexHome(this.config), "auth.json"),
-        destination: join(this.plan.env.CODEX_HOME!, "auth.json"),
-      });
+    if (!plan.env.OPENAI_API_KEY) {
+      await stageCodexAuth(
+        resolveHostCodexHome(this.config),
+        join(plan.env.CODEX_HOME!, "auth.json")
+      );
     }
+    this.plan = plan;
   }
 
   async spawnTurn(

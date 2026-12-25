@@ -587,6 +587,28 @@ that private directory. Symphony never copies the operator's Docker
 When the host has no CLI plugin directory, nothing is staged and Docker
 availability remains unchanged.
 
+### Dedicated Codex login
+
+Run `CODEX_HOME="$HOME/.codex-symphony" codex login` and configure the daemon
+with that absolute path. A managed project `.env` can override the daemon's
+`CODEX_HOME`. An explicit runtime override takes precedence over both. The
+default is `~/.codex`. Keep the host directory private and writable on a local
+filesystem. With `OPENAI_API_KEY`, Symphony skips file staging and refresh.
+
+At worker startup, Symphony checks the access JWT expiry. With less than 48
+hours left, it takes an OS-backed SQLite lock on `.symphony-auth-refresh.lock`
+in the selected home, rereads the login and refreshes it if still needed.
+Leave the empty lock file in place. Process exit releases ownership. Other
+Codex clients do not participate in this lock, so use a dedicated login.
+Symphony replaces host `auth.json` atomically with mode `0600`. The worker
+receives a separate `0600` file with `tokens.refresh_token` set to `""`.
+Sessions and application databases remain private to each run.
+
+Opaque access tokens lack a usable expiry and skip proactive refresh.
+If refresh fails, Symphony warns and uses the current login while valid.
+After expiry, repeat `CODEX_HOME="$HOME/.codex-symphony" codex login` with the
+affected path and retry. Running agents cannot renew their own login.
+
 ### Custom Runtime Authentication And Compatibility
 
 Custom commands are untrusted children. By default they receive portable

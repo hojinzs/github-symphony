@@ -151,6 +151,7 @@ const MAX_TRACKER_SKIP_SUMMARY_VALUES = 5;
 const MAX_TRACKER_SKIP_SUMMARY_VALUE_LENGTH = 120;
 const INHERITED_ENV_ALLOWLIST = new Set([
   "CI",
+  "CODEX_HOME",
   "HOME",
   "LANG",
   "LOGNAME",
@@ -5616,6 +5617,8 @@ export class OrchestratorService {
           typeof entry[1] === "string" && shouldInheritProcessEnvKey(entry[0])
       )
     );
+    // A managed project may select a separate Codex login.
+    if (projectEnv.CODEX_HOME !== undefined) delete inheritedEnv.CODEX_HOME;
     const explicitEnv = Object.fromEntries(
       Object.entries(env).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string"
