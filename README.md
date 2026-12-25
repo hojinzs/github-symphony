@@ -1377,11 +1377,12 @@ provides a Graphite host list and connection dialog for a consuming private flee
 listener. Name-only creation persists the host record; setup commands and
 single-use tokens are copied separately. Enrolled hosts wait for their first
 authenticated signal, and an online host with zero projects is a successful
-connection. This library slice adds no fleet server command; existing per-project
-commands and `--web` behavior remain available.
+connection. Existing per-project commands and `--web` behavior remain available.
 
 ### Fleet control plane
 
+Follow the [Control Plane installation and startup guide](docs/control-plane.md)
+for Linux and macOS, from private HTTPS through enrollment, inventory and backup.
 Run the private management plane independently of per-project web servers:
 
 ```bash

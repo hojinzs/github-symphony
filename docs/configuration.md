@@ -1367,17 +1367,28 @@ The dispatcher is a library boundary and is not mounted on per-project `--web`.
 
 ### Fleet runnable configuration (C23)
 
+Follow the [installation and startup guide](control-plane.md) for a working
+Linux/macOS configuration and private CA setup. The YAML accepts only the
+following keys. Unknown or duplicate fields fail validation.
+
+| Key                                       | Required value or default                                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `publicOrigin`                            | Required HTTPS origin including any non-default external port, without credentials, path, query or fragment |
+| `dataDir`                                 | Absolute canonical directory owned by this user, default `~/.gh-symphony-control-plane`                     |
+| `bindAddress`                             | Literal loopback, RFC1918 IPv4 or IPv6 ULA, default `127.0.0.1`                                             |
+| `port`                                    | Integer 1–65535, default `4690`                                                                             |
+| `transport.mode`                          | Required, either `tls` or `trusted-proxy`                                                                   |
+| `transport.certFile`, `transport.keyFile` | Required PEM paths for `tls`                                                                                |
+| `transport.caFile`                        | Optional CA path for `tls`. Configure trust separately on clients.                                          |
+
+`trusted-proxy` requires `127.0.0.1` or `::1` and rejects all TLS file fields.
+The proxy must preserve the public Host and browser Origin.
+
 The fleet management plane has a separate YAML configuration contract owned by
 `@gh-symphony/fleet-control-plane` (`loadRunnableFleetConfig` from its `/runtime` entry); it is independent
 of workflow configuration and the per-project `:4680` server. See the
 [fleet package configuration example](../packages/fleet-control-plane/README.md#runnable-configuration-contract-c23).
-It requires an HTTPS `publicOrigin` and explicit `transport.mode` (`tls` with
-`certFile`/`keyFile`, optional `caFile`, or loopback-only `trusted-proxy`).
-`dataDir` defaults to the service user's `~/.gh-symphony-control-plane`,
-`bindAddress` to `127.0.0.1`, and `port` to `4690`. Explicit data paths must be
-absolute; TLS paths resolve relative to the file. Unknown/duplicate fields,
-public/wildcard/DNS bind addresses, insecure origins and invalid ports fail
-validation. No environment variable overrides are introduced. Start the listener with
+TLS paths resolve relative to the YAML file. No environment variable overrides are introduced. Start the listener with
 `gh-symphony control-plane run --config <file>`. The fleet command scopes
 `--config` to this file; it does not change the per-project configuration directory.
 The ready event and `/healthz` response are emitted only after successful bind

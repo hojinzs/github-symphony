@@ -894,7 +894,7 @@ The internal [C16 fleet project UI](../fleet-control-plane/README.md#project-pre
 exports read-only fleet/detail route composition with Graphite responsive rows,
 fresh-only workspace totals and historical offline labels. A consuming private
 fleet HTTPS listener supplies environment records and optional lifecycle/history
-links. This adds no fleet CLI command; `gh-symphony project` and per-project
+links. Both `gh-symphony project` and per-project
 `--web` keep their existing behavior.
 
 The C17 fleet lifecycle UI composition adds Stop confirmation, durable command
@@ -996,8 +996,8 @@ The dialog copies `gh-symphony agent setup --server '<configured-origin>'` and
 the ten-minute single-use token separately; paste the token into the hidden
 terminal prompt. Close/reopen preserves the environment without recovering the
 old secret. Enrolled hosts resume setup with their saved identity; an online
-host with zero projects is successful. This slice adds no fleet listener command
-and does not change per-project `--web` behavior.
+host with zero projects is successful. The fleet listener runs independently
+of per-project `--web`.
 
 #### Startup repeatability on shared hosts
 
@@ -1056,6 +1056,9 @@ candidate-only slowdown warrants profiling the package.
 
 ## Fleet control plane (C23)
 
+See the [Linux and macOS installation and startup guide](../../docs/control-plane.md)
+for a complete server and agent walkthrough.
+
 ```bash
 gh-symphony help control-plane
 gh-symphony control-plane run --config ./control-plane.yaml
@@ -1082,6 +1085,6 @@ the agent's `caFile` when needed; never disable certificate verification.
 SIGINT/SIGTERM cancels long polls, drains the listener and closes storage. Wait
 for exit before backing up `fleet.sqlite`; restart preserves saved environments,
 while agents reopen sessions using their persisted credentials. Zero-project
-agents can enroll and report their first signal. Authenticated project identity
-allocation remains the separate #1061 slice. The packaged CLI includes fleet
+agents can enroll and report their first signal. Upgrade the server before agents with
+registered folders so authenticated project identity allocation is available. The packaged CLI includes fleet
 SVG assets and the bounded-log browser script; no CDN is required.
