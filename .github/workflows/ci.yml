@@ -53,6 +53,9 @@ jobs:
       - name: C14 Figma interaction contract tests
         run: node --experimental-strip-types --test docs/designs/c14/interaction-contracts.test.ts
 
+      - name: Release workflow helper test
+        run: bash scripts/release.test.sh
+
       - name: Compose project helper test
         run: pnpm e2e:compose-project-test
 
