@@ -10496,6 +10496,10 @@ Prefer focused changes.
     const result = await service.runOnce();
     const issueRecords = await store.loadProjectIssueOrchestrations("tenant-1");
 
+    expect(result.warnings).toContain(
+      "acme/platform#1 (Todo): failure retry budget exhausted after 3 failures. Manual intervention required: change the tracker state to re-arm retries."
+    );
+    expect(result.summary.suppressed).toBe(1);
     expect(result.summary.dispatched).toBe(0);
     expect(spawnImpl).not.toHaveBeenCalled();
     expect(issueRecords[0]).toMatchObject({
@@ -10588,6 +10592,89 @@ Prefer focused changes.
       retryEntry: expect.objectContaining({ attempt: 1 }),
     });
   });
+
+  it.each(["candidate list", "ID refresh"])(
+    "persists a reset after one Backlog poll via %s and dispatches Ready after restart",
+    async (source) => {
+      process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+      const tempRoot = await mkdtemp(
+        join(tmpdir(), "orchestrator-failure-retry-state-change-")
+      );
+      const repository = await createRepositoryFixture(
+        tempRoot,
+        "acme",
+        "platform",
+        {
+          rawWorkflow: createReadyStateWorkflow().replace(
+            "agent:",
+            "agent:\n  max_failure_retries: 3"
+          ),
+        }
+      );
+      const store = new OrchestratorFsStore(tempRoot);
+      const projectConfig = createProjectConfig(tempRoot, repository);
+      await store.saveProjectConfig(projectConfig);
+      await store.saveProjectIssueOrchestrations("tenant-1", [
+        {
+          issueId: "issue-1",
+          identifier: "acme/platform#1",
+          workspaceKey: "acme_platform_1",
+          completedOnce: false,
+          failureRetryCount: 3,
+          failureRetrySuppressedState: "Ready",
+          state: "released",
+          currentRunId: null,
+          retryEntry: null,
+          updatedAt: "2026-03-08T00:05:00.000Z",
+        },
+      ]);
+      const spawnImpl = vi.fn().mockReturnValue({ pid: 4107, unref: vi.fn() });
+      const poll = (state: string) =>
+        new OrchestratorService(store, projectConfig, {
+          fetchImpl: vi
+            .fn()
+            .mockResolvedValue(
+              createTrackerResponseWithState(repository, state)
+            ) as never,
+          spawnImpl: spawnImpl as never,
+        }).runOnce();
+
+      if (source === "ID refresh") {
+        const adapter = trackerAdapters.resolveTrackerAdapter(
+          projectConfig.tracker
+        );
+        vi.spyOn(trackerAdapters, "resolveTrackerAdapter").mockReturnValue({
+          ...adapter,
+          listIssues: async () => [],
+          fetchIssueStatesByIds: (tenant, ids, dependencies) =>
+            ids.includes("issue-1")
+              ? adapter.listIssues(tenant, dependencies)
+              : Promise.resolve([]),
+        });
+      }
+      const parked = await poll("Backlog");
+      if (source === "ID refresh")
+        vi.mocked(trackerAdapters.resolveTrackerAdapter).mockRestore();
+      expect(parked.summary.dispatched).toBe(0);
+      expect(
+        await store.loadProjectIssueOrchestrations("tenant-1")
+      ).toMatchObject([
+        { failureRetryCount: 0, failureRetrySuppressedState: null },
+      ]);
+      const ready = await poll("Ready");
+      expect(ready.summary.dispatched).toBe(1);
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      expect(
+        await store.loadProjectIssueOrchestrations("tenant-1")
+      ).toMatchObject([
+        {
+          state: "running",
+          failureRetryCount: 0,
+          failureRetrySuppressedState: null,
+        },
+      ]);
+    }
+  );
 
   it("redispatches a failure-suppressed issue after its tracker state changes", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";

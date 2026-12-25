@@ -399,6 +399,10 @@ gh-symphony project stop --project-dir <path>                # Stop this project
 
 ### Why Is My Issue Not Running?
 
+Run `gh-symphony project status --project-dir <path>` to list issues that
+exhausted their failure retries. After fixing the cause, move the issue to
+Backlog and wait for its warning to clear before returning it to Ready.
+
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
 ## 4. Run the Orchestrator

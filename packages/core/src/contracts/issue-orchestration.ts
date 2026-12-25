@@ -108,7 +108,7 @@ export function isFailureRetryRearmedForState(
   );
 }
 
-function resolveFailureRetrySuppressedState(
+export function resolveFailureRetrySuppressedState(
   record: IssueOrchestrationRecord,
   legacySuppressedState: string | null
 ): string | null {
