@@ -2611,7 +2611,7 @@ function buildRuntimeInstallGuidance(
     return [
       "Install Codex CLI from https://developers.openai.com/codex/cli/",
       "and ensure 'codex' is on PATH.",
-      "Then authenticate with 'codex login'.",
+      "Then authenticate with 'codex login'. For a dedicated login, set the same CODEX_HOME for login and Symphony so the host can refresh it.",
     ].join(" ");
   }
 

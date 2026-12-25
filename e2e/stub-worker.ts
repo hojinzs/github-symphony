@@ -578,6 +578,10 @@ async function run() {
         throw new Error(`exporter_credential_leaked:${name}`);
     }
     console.error("[stub-worker] otlp_credentials=isolated");
+    if (process.env.CODEX_HOME === "/tmp/daemon-codex")
+      console.error("[stub-worker] codex_home=daemon");
+    if (process.env.CODEX_HOME === "/tmp/project-codex")
+      console.error("[stub-worker] codex_home=project");
   }
 
   // Local and Docker builds emit the worker into different directories; find

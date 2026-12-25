@@ -151,6 +151,7 @@ const MAX_TRACKER_SKIP_SUMMARY_VALUES = 5;
 const MAX_TRACKER_SKIP_SUMMARY_VALUE_LENGTH = 120;
 const INHERITED_ENV_ALLOWLIST = new Set([
   "CI",
+  "CODEX_HOME",
   "HOME",
   "LANG",
   "LOGNAME",
@@ -5627,12 +5628,18 @@ export class OrchestratorService {
       )
     );
 
+    const merged = { ...projectEnv, ...inheritedEnv, ...explicitEnv };
+    // A blank override must not mask a dedicated daemon login.
+    const home = [
+      explicitEnv.CODEX_HOME,
+      projectEnv.CODEX_HOME,
+      inheritedEnv.CODEX_HOME,
+    ].find((value) => value?.trim());
+    if (home) merged.CODEX_HOME = home;
+    else delete merged.CODEX_HOME;
+
     return stripExporterCredentials(
-      {
-        ...projectEnv,
-        ...inheritedEnv,
-        ...explicitEnv,
-      },
+      merged,
       new Set([
         ...this.telemetryCredentialNames,
         ...(workflow
