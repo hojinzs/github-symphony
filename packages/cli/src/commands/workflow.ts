@@ -858,7 +858,10 @@ async function validateWorkflow(
         return "pass" as const;
       })()
     : ("skip" as const);
-  const effectiveTimeouts = resolveWorkflowRuntimeTimeouts(workflow);
+  const effectiveTimeouts = resolveWorkflowRuntimeTimeouts(
+    workflow.runtime,
+    workflow.codex
+  );
   const hookValidation = await validateWorkflowHookPaths(workflow.hooks, {
     workflowDirectory: dirname(workflowPath),
   });

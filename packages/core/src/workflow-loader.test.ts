@@ -1450,6 +1450,7 @@ Prompt body.
 `);
 
     expect(workflow.runtime).toEqual({
+      model: null,
       kind: "claude-print",
       command: "claude",
       args: ["-p", "--verbose"],
@@ -1475,8 +1476,13 @@ Prompt body.
     });
     expect(workflow.agentCommand).toBe("claude -p --verbose");
     expect(workflow.codex.command).toBe("codex app-server");
-    expect(resolveWorkflowRuntimeCommand(workflow)).toBe("claude -p --verbose");
-    expect(resolveWorkflowRuntimeTimeouts(workflow).stallTimeoutMs).toBe(60000);
+    expect(
+      resolveWorkflowRuntimeCommand(workflow.runtime, workflow.codex)
+    ).toBe("claude -p --verbose");
+    expect(
+      resolveWorkflowRuntimeTimeouts(workflow.runtime, workflow.codex)
+        .stallTimeoutMs
+    ).toBe(60000);
   });
 
   it("keeps legacy codex fallback without reverse-mapping a runtime", () => {
@@ -1535,7 +1541,9 @@ codex:
 Prompt body.
 `);
 
-    expect(resolveWorkflowRuntimeTimeouts(workflow)).toEqual({
+    expect(
+      resolveWorkflowRuntimeTimeouts(workflow.runtime, workflow.codex)
+    ).toEqual({
       readTimeoutMs: 7777,
       stallTimeoutMs: 88888,
       turnTimeoutMs: 999999,
@@ -1565,7 +1573,9 @@ codex:
 Prompt body.
 `);
 
-    expect(resolveWorkflowRuntimeTimeouts(workflow)).toEqual({
+    expect(
+      resolveWorkflowRuntimeTimeouts(workflow.runtime, workflow.codex)
+    ).toEqual({
       readTimeoutMs: 7000,
       stallTimeoutMs: 80000,
       turnTimeoutMs: 900000,
@@ -1582,7 +1592,9 @@ runtime:
 Prompt body.
 `);
 
-    expect(resolveWorkflowRuntimeTimeouts(workflow)).toEqual({
+    expect(
+      resolveWorkflowRuntimeTimeouts(workflow.runtime, workflow.codex)
+    ).toEqual({
       readTimeoutMs: 5000,
       stallTimeoutMs: 300000,
       turnTimeoutMs: 3600000,
@@ -1605,7 +1617,9 @@ codex:
 Prompt body.
 `);
 
-    expect(resolveWorkflowRuntimeTimeouts(workflow)).toEqual({
+    expect(
+      resolveWorkflowRuntimeTimeouts(workflow.runtime, workflow.codex)
+    ).toEqual({
       readTimeoutMs: 7000,
       stallTimeoutMs: 88888,
       turnTimeoutMs: 999999,
