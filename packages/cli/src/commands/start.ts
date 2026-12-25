@@ -699,6 +699,7 @@ async function startHttpServer(input: {
       | { acquired: true; expiresAt: string }
       | { acquired: false; reason: string }
     >;
+    recordRetiredTrackerPayload(runId: string): Promise<void>;
     requestTrackerState(request: {
       runId: string;
       request: TrackerStateRequest;
@@ -802,6 +803,9 @@ async function startHttpServer(input: {
             const token =
               typeof tokenHeader === "string" ? tokenHeader.trim() : "";
             if (body && Object.hasOwn(body, "comment_body")) {
+              if (runId && secretsEqual(token, input.trackerStateToken)) {
+                await input.service.recordRetiredTrackerPayload(runId);
+              }
               respondJson(response, 400, {
                 ...rejectedTrackerStateResult(
                   null,

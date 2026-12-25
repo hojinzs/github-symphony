@@ -17,6 +17,7 @@ const orchestratorMocks = vi.hoisted(() => ({
   requestReconcile: vi.fn(),
   acquireWorkerTurnLease: vi.fn(),
   requestAssignedBranchPublish: vi.fn(),
+  recordRetiredTrackerPayload: vi.fn(),
   requestTrackerState: vi.fn(),
   setWorkerOrchestratorUrl: vi.fn(),
   setWorkerOrchestratorToken: vi.fn(),
@@ -91,6 +92,7 @@ vi.mock("@gh-symphony/orchestrator", () => ({
     acquireWorkerTurnLease = orchestratorMocks.acquireWorkerTurnLease;
     requestAssignedBranchPublish =
       orchestratorMocks.requestAssignedBranchPublish;
+    recordRetiredTrackerPayload = orchestratorMocks.recordRetiredTrackerPayload;
     requestTrackerState = orchestratorMocks.requestTrackerState;
     setWorkerOrchestratorUrl = orchestratorMocks.setWorkerOrchestratorUrl;
     setWorkerOrchestratorToken = orchestratorMocks.setWorkerOrchestratorToken;
@@ -1673,6 +1675,20 @@ Handle {{issue.identifier}}.\n`,
           "Remove comment_body and publish the comment separately after the transition is confirmed.",
       });
       expect(requestTrackerState).not.toHaveBeenCalled();
+      expect(
+        orchestratorMocks.recordRetiredTrackerPayload
+      ).toHaveBeenCalledWith("run-1");
+      await fetch(`${url}/api/v1/tracker-state`, {
+        method: "POST",
+        body: JSON.stringify({ comment_body: null }),
+        headers: {
+          "x-symphony-run-id": "run-2",
+          "content-type": "application/json",
+        },
+      });
+      expect(
+        orchestratorMocks.recordRetiredTrackerPayload
+      ).toHaveBeenCalledTimes(1);
 
       const transitionResponse = await fetch(`${url}/api/v1/tracker-state`, {
         method: "POST",

@@ -1,3 +1,4 @@
+import { trackerPayloadDiagnostics } from "../tracker-payload-diagnostics.js";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
@@ -889,6 +890,7 @@ async function validateWorkflow(
       },
     },
     warnings: [
+      ...(await trackerPayloadDiagnostics(workflowPath, markdown)),
       ...buildPriorityConfigDiagnostics(workflow),
       ...buildStateConcurrencyDiagnostics(workflow),
     ],

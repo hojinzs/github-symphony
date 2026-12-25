@@ -752,6 +752,52 @@ export class OrchestratorService {
     });
   }
 
+  // A daemon restart after repairing repository instructions clears the pause.
+  private readonly retiredPayloads = new Map<
+    string,
+    { issueId: string; paused: boolean; repository: string }
+  >();
+
+  private repositoryDispatchPaused(repository: RepositoryRef): boolean {
+    return (
+      this.retiredPayloads.get(this.workflowCacheKey(repository))?.paused ===
+      true
+    );
+  }
+
+  private async isCurrentTrackerRun(
+    run: OrchestratorRunRecord
+  ): Promise<boolean> {
+    const records = await this.store.loadProjectIssueOrchestrations(
+      this.projectConfig.projectId
+    );
+    return (
+      isActiveRunRecordStatus(run.status) &&
+      records.some(
+        (record) =>
+          record.issueId === run.issueId &&
+          record.state === "running" &&
+          record.currentRunId === run.runId
+      )
+    );
+  }
+
+  async recordRetiredTrackerPayload(runId: string): Promise<void> {
+    await this.runSerialized(async () => {
+      const run = await this.store.loadRun(runId, this.projectConfig.projectId);
+      if (!run || !(await this.isCurrentTrackerRun(run))) return;
+      const key = this.workflowCacheKey(run.repository);
+      const previous = this.retiredPayloads.get(key);
+      if (previous?.paused || previous?.issueId === run.issueId) return;
+      this.retiredPayloads.set(key, {
+        issueId: run.issueId,
+        paused: !!previous,
+        repository: `${run.repository.owner}/${run.repository.name}`,
+      });
+      if (previous) this.requestReconcile();
+    });
+  }
+
   async requestTrackerState(input: {
     runId: string;
     request: TrackerStateRequest;
@@ -787,23 +833,19 @@ export class OrchestratorService {
         );
         if (!run) return { result: rejected("run_not_found") };
 
-        const issueRecords = await this.store.loadProjectIssueOrchestrations(
-          this.projectConfig.projectId
-        );
-        const issueRecord = issueRecords.find(
-          (candidate) => candidate.issueId === run.issueId
-        );
-        if (
-          !issueRecord ||
-          issueRecord.state !== "running" ||
-          issueRecord.currentRunId !== run.runId ||
-          !isActiveRunRecordStatus(run.status)
-        ) {
+        if (!(await this.isCurrentTrackerRun(run))) {
           return { run, result: rejected("run_not_current") };
         }
         const invalidRequest = validateTrackerStateRequest(input.request);
         if (invalidRequest) return { run, result: rejected(invalidRequest) };
 
+        // State reads occur between turns even when every transition fails.
+        if (input.request.type === "transition-request") {
+          const key = this.workflowCacheKey(run.repository);
+          if (!this.retiredPayloads.get(key)?.paused) {
+            this.retiredPayloads.delete(key);
+          }
+        }
         const trackerAdapter = resolveTrackerAdapter(
           this.projectConfig.tracker
         );
@@ -1742,6 +1784,7 @@ export class OrchestratorService {
       const expiredConvergenceLocks = new Map<string, OrchestratorRunRecord>();
 
       const unscheduledCandidates = actionableCandidates.filter((issue) => {
+        if (this.repositoryDispatchPaused(issue.repository)) return false;
         const convergenceLock = getConvergenceLockStatus(
           projectRunsAfterReconcile,
           issue.id,
@@ -2449,6 +2492,12 @@ export class OrchestratorService {
             issueWorkspaces
           )),
           ...dispatchWarnings,
+          ...Array.from(this.retiredPayloads.values())
+            .filter((entry) => entry.paused)
+            .map(
+              ({ repository }) =>
+                `Dispatch paused for ${repository} (tracker_state_comment_body_retired). Remove comment_body from WORKFLOW.md and repository skills, then restart the project.`
+            ),
         ],
         workflowResolution,
         workflowSourceIdentity: workflowSourceIdentity ?? undefined,
@@ -4066,7 +4115,10 @@ export class OrchestratorService {
     }
 
     if (run.status === "retrying" && run.nextRetryAt) {
-      if (new Date(run.nextRetryAt).getTime() > now.getTime()) {
+      if (
+        this.repositoryDispatchPaused(run.repository) ||
+        new Date(run.nextRetryAt).getTime() > now.getTime()
+      ) {
         return {
           issueRecords,
           recovered: false,
