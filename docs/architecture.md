@@ -12,6 +12,12 @@ stub. Daemon respawn launches `project start` with an explicit project
 directory; shared dispatch eligibility remains internal to the orchestrator in
 `dispatch-eligibility.ts`.
 
+As a local lifecycle extension, CLI `commands/start.ts` records the lock owner
+and `OrchestratorService.instanceId` before daemon readiness. The service uses
+that same UUID for publication and OTLP resources. CLI `local-project-runtime.ts`
+resolves the canonical lifecycle directory for starts and preflight failures,
+including workflow errors during standalone project derivation.
+
 ## Spec components → implementation (spec §3.1)
 
 In the mandate columns, **none (extension)** identifies repository functionality

@@ -47,6 +47,11 @@ import {
   resolveDashboardResponse,
 } from "@gh-symphony/dashboard";
 import { startControlPlaneServer } from "@gh-symphony/control-plane";
+import {
+  recordWorkflowFailure,
+  resolveLifecycleDirectory,
+} from "../local-project-runtime.js";
+import { START_CAUSES } from "../standalone-project.js";
 import { resolveRuntimeRoot } from "../orchestrator-runtime.js";
 import {
   handleMissingManagedProjectConfig,
@@ -284,9 +289,12 @@ async function preflightWorkflowStart(
     }
     return { ok: true, workflow };
   } catch (error) {
-    if (!configuredPath) {
-      return { ok: true, workflow: null };
-    }
+    await recordWorkflowFailure(
+      runtimeRoot,
+      projectConfig.projectId,
+      projectConfig.projectDir,
+      error
+    );
     if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
       process.stderr.write(
         `Configured workflow not found at ${workflowPath}. Restore the file or run 'gh-symphony setup' from the project repository.\n`
@@ -388,7 +396,20 @@ const DAEMON_LOCK_WAIT_MS = 10_000;
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 
-function parseStartArgs(args: string[]): {
+type StartCause = (typeof START_CAUSES)[number];
+
+interface StartRecord {
+  version: 1;
+  instanceId: string;
+  pid: number;
+  processIdentity: string | null;
+  startedAt: string;
+  startCause: StartCause;
+  cliVersion: string;
+}
+
+interface StartArgs {
+  startCause: StartCause;
   daemon: boolean;
   once: boolean;
   assignedOnly?: boolean;
@@ -399,19 +420,11 @@ function parseStartArgs(args: string[]): {
   webPort?: number;
   logLevel?: string;
   error?: string;
-} {
-  const parsed: {
-    daemon: boolean;
-    once: boolean;
-    assignedOnly?: boolean;
-    bindAll: boolean;
-    httpPort?: number;
-    httpPortExplicit: boolean;
-    httpOption?: "--http" | "--port";
-    webPort?: number;
-    logLevel?: string;
-    error?: string;
-  } = {
+}
+
+function parseStartArgs(args: string[]): StartArgs {
+  const parsed: StartArgs = {
+    startCause: "operator",
     daemon: false,
     bindAll: false,
     once: false,
@@ -422,6 +435,17 @@ function parseStartArgs(args: string[]): {
     const arg = args[i];
     if (arg === "--daemon" || arg === "-d") {
       parsed.daemon = true;
+      continue;
+    }
+    if (arg === "--start-cause") {
+      const cause = START_CAUSES.find((value) => value === args[i + 1]);
+      if (!cause) {
+        parsed.error =
+          "Expected --start-cause to be one of " + START_CAUSES.join(", ");
+        return parsed;
+      }
+      parsed.startCause = cause;
+      i += 1;
       continue;
     }
     if (arg === "--once") {
@@ -1124,6 +1148,7 @@ const handler = async (
     await startDaemon(
       options,
       projectId,
+      parsed.startCause,
       parsed.logLevel ?? (options.verbose ? "verbose" : undefined),
       requestedHttpPort,
       explicitHttpPort,
@@ -1205,6 +1230,20 @@ const handler = async (
         }
       },
     });
+    const lifecycle = await resolveLifecycleDirectory(
+      runtimeRoot,
+      projectId,
+      projectConfig.projectDir
+    );
+    await writeJsonFile(join(lifecycle, "start.json"), {
+      version: 1,
+      instanceId: service.instanceId,
+      pid: projectLock.pid,
+      processIdentity: projectLock.processIdentity,
+      startedAt: projectLock.startedAt,
+      startCause: parsed.startCause,
+      cliVersion: __CLI_VERSION__,
+    } satisfies StartRecord);
     let shuttingDown = false;
     let shutdownPromise: Promise<never> | null = null;
     let keepHttpAliveResolve: (() => void) | null = null;
@@ -1508,6 +1547,7 @@ export default handler;
 async function startDaemon(
   options: GlobalOptions,
   projectId: string,
+  startCause: StartCause,
   logLevel?: string,
   httpPort?: number,
   httpPortExplicit = false,
@@ -1534,6 +1574,8 @@ async function startDaemon(
       process.argv[1]!,
       "project",
       "start",
+      "--start-cause",
+      startCause,
       ...(projectDir ? ["--project-dir", projectDir] : []),
       ...(options.verbose ? ["--verbose"] : []),
       ...(assignedOnly ? ["--assigned-only"] : []),

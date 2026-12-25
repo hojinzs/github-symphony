@@ -7,6 +7,7 @@ import {
   InvalidArgumentError,
   Option,
 } from "commander";
+import { START_CAUSES } from "./standalone-project.js";
 import { setNoColor } from "./ansi.js";
 import { resolveConfigDir } from "./config.js";
 import { renderCompletionScript } from "./completion.js";
@@ -50,6 +51,7 @@ type CliOptionValues = Partial<
     server?: string;
     tokenStdin?: boolean;
     assignedOnly?: boolean;
+    startCause?: string;
     bindAll?: boolean;
     config?: string;
     daemon?: boolean;
@@ -670,6 +672,11 @@ function createProgram(): { program: Command; wasInvoked: () => boolean } {
       .description("Start a standalone project")
       .option("-d, --daemon", "Start in daemon mode")
       .option("--once", "Run a single orchestration tick and exit")
+      .addOption(
+        new Option("--start-cause <cause>")
+          .choices([...START_CAUSES])
+          .hideHelp()
+      )
       .option("--assigned-only", "Limit this run to assigned issues")
       .option(
         "--bind-all",
@@ -696,6 +703,7 @@ function createProgram(): { program: Command; wasInvoked: () => boolean } {
     const args: string[] = ["start"];
     pushOption(args, "--daemon", values.daemon);
     pushOption(args, "--once", values.once);
+    pushOption(args, "--start-cause", values.startCause);
     pushOption(args, "--assigned-only", values.assignedOnly);
     pushOption(args, "--bind-all", values.bindAll);
     pushOption(args, "--port", values.port);

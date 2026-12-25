@@ -21,7 +21,10 @@ import {
   type CliProjectConfig,
   withConfigLock,
 } from "../config.js";
-import { resolveCanonicalRuntime } from "../local-project-runtime.js";
+import {
+  recordWorkflowFailure,
+  resolveCanonicalRuntime,
+} from "../local-project-runtime.js";
 import { resolveDaemonLiveness } from "../daemon-liveness.js";
 import { standaloneProjectId } from "../standalone-project.js";
 import { resolveFileTrackerIssuesPath } from "../file-tracker-path.js";
@@ -47,55 +50,18 @@ export async function deriveStandaloneProject(
   options: Pick<GlobalOptions, "configDir">
 ): Promise<CliProjectConfig> {
   const projectDir = resolve(projectDirInput);
-  const workflowPath = resolve(projectDir, "WORKFLOW.md");
-  let markdown: string;
-  try {
-    markdown = await readFile(workflowPath, "utf8");
-  } catch {
-    throw new Error(
-      `No WORKFLOW.md in ${projectDir}. Run this command from a standalone project folder or pass --project-dir <path>.`
-    );
-  }
-  const workflow = parseWorkflowMarkdown(markdown, process.env, {
-    supportedTrackerKinds: getSupportedTrackerKinds(),
-    resolveTrackerAdapter: resolveWorkflowConfigTrackerAdapter,
-    workflowPath,
-  });
-  if (!workflow.tracker.kind) {
-    throw new Error(
-      'Workflow dispatch requires front matter field "tracker.kind".'
-    );
-  }
-  const repository = parseRepository(workflow.repository);
-  const adapter = workflow.tracker.kind;
-  const bindingId =
-    workflow.tracker.projectId ?? workflow.tracker.projectSlug ?? "";
-  if (!bindingId) {
-    throw new Error(
-      "WORKFLOW.md tracker configuration requires project_id or project_slug."
-    );
-  }
   const projectId = standaloneProjectId(projectDir);
-  const config: CliProjectConfig = {
-    projectId,
-    slug: slugify(basename(projectDir)) || projectId,
-    displayName: basename(projectDir) || projectId,
-    projectDir,
-    workspaceDir: workflow.workspace.root
-      ? resolve(projectDir, workflow.workspace.root)
-      : resolve(projectDir, ".runtime", "workspaces"),
-    repository,
-    workflowSource: { type: "external", path: workflowPath },
-    tracker: {
-      adapter,
-      bindingId,
-      ...(workflow.tracker.endpoint
-        ? { apiUrl: workflow.tracker.endpoint }
-        : {}),
-      priority: workflow.tracker.priority,
-      settings: trackerSettings(workflow, repository),
-    },
-  };
+  const config = await readStandaloneWorkflow(projectDir).catch(
+    async (error: unknown) => {
+      await recordWorkflowFailure(
+        options.configDir,
+        projectId,
+        projectDir,
+        error
+      );
+      throw error;
+    }
+  );
 
   await withConfigLock(options.configDir, async () => {
     const overlap = await findOverlappingProjects(options.configDir, config);
@@ -142,6 +108,61 @@ export async function deriveStandaloneProject(
     await saveProjectConfigWithinLock(options.configDir, projectId, config);
   });
   return config;
+}
+
+async function readStandaloneWorkflow(
+  projectDir: string
+): Promise<CliProjectConfig> {
+  const workflowPath = resolve(projectDir, "WORKFLOW.md");
+  let markdown: string;
+  try {
+    markdown = await readFile(workflowPath, "utf8");
+  } catch (cause) {
+    throw new Error(
+      `No WORKFLOW.md in ${projectDir}. Run this command from a standalone project folder or pass --project-dir <path>.`,
+      { cause }
+    );
+  }
+  const workflow = parseWorkflowMarkdown(markdown, process.env, {
+    supportedTrackerKinds: getSupportedTrackerKinds(),
+    resolveTrackerAdapter: resolveWorkflowConfigTrackerAdapter,
+    workflowPath,
+  });
+  if (!workflow.tracker.kind) {
+    throw new Error(
+      'Workflow dispatch requires front matter field "tracker.kind".'
+    );
+  }
+  const repository = parseRepository(workflow.repository);
+  const adapter = workflow.tracker.kind;
+  const bindingId =
+    workflow.tracker.projectId ?? workflow.tracker.projectSlug ?? "";
+  if (!bindingId) {
+    throw new Error(
+      "WORKFLOW.md tracker configuration requires project_id or project_slug."
+    );
+  }
+  const projectId = standaloneProjectId(projectDir);
+  return {
+    projectId,
+    slug: slugify(basename(projectDir)) || projectId,
+    displayName: basename(projectDir) || projectId,
+    projectDir,
+    workspaceDir: workflow.workspace.root
+      ? resolve(projectDir, workflow.workspace.root)
+      : resolve(projectDir, ".runtime", "workspaces"),
+    repository,
+    workflowSource: { type: "external", path: workflowPath },
+    tracker: {
+      adapter,
+      bindingId,
+      ...(workflow.tracker.endpoint
+        ? { apiUrl: workflow.tracker.endpoint }
+        : {}),
+      priority: workflow.tracker.priority,
+      settings: trackerSettings(workflow, repository),
+    },
+  };
 }
 
 /**

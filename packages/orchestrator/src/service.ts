@@ -475,7 +475,7 @@ export class OrchestratorService {
     string,
     Promise<WorkflowResolution>
   > | null = null;
-  private readonly publicationInstanceId = randomUUID();
+  readonly instanceId = randomUUID();
   private committedTickSequence = 0;
   private readonly telemetryCredentialNames = new Set<string>();
   private telemetry:
@@ -2465,7 +2465,7 @@ export class OrchestratorService {
         this.dependencies.publication!.offerSnapshot!(
           Object.freeze({
             projectId: tenant.projectId,
-            instanceId: this.publicationInstanceId,
+            instanceId: this.instanceId,
             sequence,
             projection: buildProjectMetricProjection(status, allTenantRuns),
           })
@@ -2476,7 +2476,7 @@ export class OrchestratorService {
       this.telemetry?.publication.offerSnapshot?.(
         Object.freeze({
           projectId: tenant.projectId,
-          instanceId: this.publicationInstanceId,
+          instanceId: this.instanceId,
           sequence,
           projection: buildProjectMetricProjection(status, allTenantRuns),
         })
@@ -3052,7 +3052,7 @@ export class OrchestratorService {
   ): ProjectResourceIdentity {
     return {
       version: this.dependencies.telemetry?.version ?? "unknown",
-      instanceId: this.publicationInstanceId,
+      instanceId: this.instanceId,
       projectId: project.projectId,
       projectSlug: project.slug,
       trackerKind: project.tracker.adapter,

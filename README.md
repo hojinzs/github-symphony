@@ -53,6 +53,10 @@ If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for sa
 gh-symphony project start --project-dir <path>
 ```
 
+Each start that acquires the project locks records its cause and process ID in
+`lifecycle/start.json` under the project runtime. If workflow validation fails,
+check `lifecycle/last-exit.json` for the diagnostic code.
+
 ## Shared CLI command tree
 
 The published package is `@gh-symphony/cli`; its executable is `gh-symphony`.
@@ -1361,8 +1365,8 @@ Use `agent enroll` and `agent run` for foreground recovery. See the
 [CLI agent commands and current composition limits](packages/cli/README.md#host-management-agent-c13)
 and [private host configuration](docs/configuration.md#guided-agent-cli-configuration-c13).
 The existing `project` commands and per-project `--web` server retain their role;
-the fleet service is a separate management package. This feature ships through
-the C13 patch release; source-built package verification precedes npm publication.
+the fleet service is a separate management package. Use CLI 3.0.2 or later on
+both the fleet server and agent hosts for project identity allocation.
 
 The [C18 run/log view](packages/fleet-control-plane/README.md#runlog-presentation-state-c18)
 adds known-run history and allowed-stream selection through the bounded read
@@ -1377,11 +1381,12 @@ provides a Graphite host list and connection dialog for a consuming private flee
 listener. Name-only creation persists the host record; setup commands and
 single-use tokens are copied separately. Enrolled hosts wait for their first
 authenticated signal, and an online host with zero projects is a successful
-connection. This library slice adds no fleet server command; existing per-project
-commands and `--web` behavior remain available.
+connection. Existing per-project commands and `--web` behavior remain available.
 
 ### Fleet control plane
 
+Follow the [Control Plane installation and startup guide](docs/control-plane.md)
+for Linux and macOS, from private HTTPS through enrollment, inventory and backup.
 Run the private management plane independently of per-project web servers:
 
 ```bash
