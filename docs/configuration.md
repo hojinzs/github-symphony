@@ -159,6 +159,40 @@ together. Validation occurs only when a configured, trusted hook will execute,
 so an unused or trust-disabled hook remains skipped. This allowlist affects hooks
 only and does not expose its entries to the coding-agent child.
 
+### Runtime profile validation
+
+The workflow loader validates named profiles as a repository extension. Dispatch
+still uses the top-level `runtime` or the legacy `codex` settings. State routing,
+model selection and per-profile limits have no execution effect yet.
+
+```yaml
+runtime:
+  kind: codex-app-server
+  model: main-model
+runtimes:
+  plan:
+    kind: claude-print
+agent:
+  runtime_by_state:
+    Ready: plan
+  max_concurrent_agents_by_runtime:
+    default: 3
+    plan: 1
+```
+
+Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
+Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
+Profiles use the same schema as `runtime`. Only an omitted `timeouts` block
+inherits from the default profile. An explicit block uses the usual Codex
+fallbacks for missing fields. An optional string `model` conflicts with an
+explicit model argument for Codex or Claude.
+
+Unknown routing targets fail validation. State names are trimmed and lowercased.
+Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
+Unmapped states resolve to `default`. Limits for unknown profiles or values
+other than positive YAML integers produce `runtime_concurrency_entry_ignored`
+and are discarded.
+
 ## WORKFLOW.md Front-matter Validation
 
 `gh-symphony workflow validate` and `gh-symphony doctor` use the same

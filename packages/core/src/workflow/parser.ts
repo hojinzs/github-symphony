@@ -315,10 +315,64 @@ function parseWorkflowConfig(
   const runtime = hasRuntime
     ? parseRuntimeConfig(runtimeNode, codexConfig, env, options)
     : null;
-  const agentCommand = resolveWorkflowRuntimeCommand({
-    runtime,
-    codex: codexConfig,
-  });
+  if (
+    !runtime &&
+    (frontMatter.runtimes !== undefined || agent.runtime_by_state !== undefined)
+  ) {
+    throw new WorkflowValidationError(
+      "workflow_validation_error",
+      "runtime",
+      "runtimes and agent.runtime_by_state require a default runtime."
+    );
+  }
+  const runtimeProfiles: Record<string, WorkflowRuntimeConfig> = {};
+  const profiles = readObject(frontMatter, "runtimes");
+  for (const name of Object.keys(profiles)) {
+    const path = formatWorkflowMapEntryPath("runtimes", name);
+    if (name === "default" || !/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        path,
+        `Invalid runtime profile "${name}". Names must match ^[a-z0-9][a-z0-9-]*$ and "default" is reserved.`
+      );
+    }
+    const node = readObject(profiles, name, path);
+    let profile: WorkflowRuntimeConfig;
+    try {
+      profile = parseRuntimeConfig(node, codexConfig, env, options);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      const field =
+        error instanceof WorkflowValidationError
+          ? error.path.replace(/^runtime/, path)
+          : path;
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        field,
+        `Invalid profile ${path}. ${error.message}`
+      );
+    }
+    if (runtime && node.timeouts === undefined) {
+      profile.timeouts = { ...runtime.timeouts };
+      profile.timeoutSources = { ...runtime.timeoutSources };
+    }
+    runtimeProfiles[name] = profile;
+  }
+  const profileIds = new Set(Object.keys(runtimeProfiles));
+  if (runtime) profileIds.add("default");
+  const diagnostics = stateConcurrency.diagnostics;
+  const runtimeByState = readRuntimeByState(
+    agent,
+    activeStates,
+    profileIds,
+    diagnostics
+  );
+  const maxConcurrentAgentsByRuntime = readRuntimeLimits(
+    agent,
+    profileIds,
+    diagnostics
+  );
+  const agentCommand = resolveWorkflowRuntimeCommand(runtime, codexConfig);
 
   const parsed: ParsedWorkflow = {
     promptTemplate,
@@ -390,6 +444,8 @@ function parseWorkflowConfig(
           "max_retry_backoff_ms",
           "agent.max_retry_backoff_ms"
         ) ?? DEFAULT_MAX_RETRY_BACKOFF_MS,
+      runtimeByState,
+      maxConcurrentAgentsByRuntime,
       maxConcurrentAgentsByState: stateConcurrency.limits,
       maxFailureRetries:
         readOptionalIntegerLike(
@@ -408,6 +464,7 @@ function parseWorkflowConfig(
         ) ?? DEFAULT_BASE_DELAY_MS,
     },
     runtime,
+    runtimeProfiles,
     codex: codexConfig,
     lifecycle: {
       stateFieldName,
@@ -421,7 +478,7 @@ function parseWorkflowConfig(
     agentCommand,
     hookPath: readOptionalString(hooks, "after_create"),
     maxConcurrentByState: stateConcurrency.limits,
-    diagnostics: stateConcurrency.diagnostics,
+    diagnostics,
   };
 
   return parsed;
@@ -793,7 +850,9 @@ function parseBlock(
   let index = startIndex;
   let collectionType: "array" | "object" | null = null;
   const arrayValues: WorkflowFrontMatterNode[] = [];
-  const objectValues: Record<string, WorkflowFrontMatterNode> = {};
+  // Preserve literal map keys such as __proto__ for schema validation.
+  const objectValues: Record<string, WorkflowFrontMatterNode> =
+    Object.create(null);
 
   while (index < lines.length) {
     const line = lines[index] ?? "";
@@ -890,7 +949,10 @@ function parseBlock(
     index = nextIndex;
   }
 
-  return [collectionType === "array" ? arrayValues : objectValues, index];
+  return [
+    collectionType === "array" ? arrayValues : { ...objectValues },
+    index,
+  ];
 }
 
 function parseMultilineScalar(
@@ -1069,6 +1131,101 @@ function pushInlineArrayEntry(
   entries.push(trimmed);
 }
 
+function hasModelArgument(kind: WorkflowRuntimeKind, args: string[]): boolean {
+  if (kind === "custom") return false;
+  for (const [index, arg] of args.entries()) {
+    if (arg === "--") break;
+    if (/^--model(?:=|$)/.test(arg)) return true;
+    if (kind === "codex-app-server") {
+      if (/^-m/.test(arg) || /^(?:--config=|-c=?)\s*model\s*=/.test(arg))
+        return true;
+      if (
+        (arg === "-c" || arg === "--config") &&
+        /^\s*model\s*=/.test(args[index + 1] ?? "")
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+function readRuntimeByState(
+  agent: Record<string, WorkflowFrontMatterNode>,
+  activeStates: string[],
+  profileIds: Set<string>,
+  diagnostics: WorkflowDiagnostic[]
+): Record<string, string> {
+  const path = "agent.runtime_by_state";
+  const routes = readObject(agent, "runtime_by_state", path);
+  const active = new Set(activeStates.map(normalizeWorkflowState));
+  const result = new Map<string, string>();
+  const sources = new Map<string, string>();
+  for (const [state, profile] of Object.entries(routes)) {
+    const entry = formatWorkflowMapEntryPath(path, state);
+    if (typeof profile !== "string" || !profileIds.has(profile)) {
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        entry,
+        `Unknown runtime profile in ${entry}. Use default or a declared runtime profile.`
+      );
+    }
+    const key = normalizeWorkflowState(state);
+    if (!active.has(key)) {
+      diagnostics.push({
+        code: "state_runtime_entry_ignored",
+        path: entry,
+        reason: "state is absent from tracker.active_states",
+        remediation: "Map an active state or remove the entry.",
+      });
+      continue;
+    }
+    const previous = sources.get(key);
+    if (previous) {
+      diagnostics.push({
+        code: "state_runtime_entry_ignored",
+        path: previous,
+        reason: `duplicates ${entry} after state-name normalization`,
+        remediation: "Keep only one mapping per normalized state.",
+      });
+    }
+    sources.set(key, entry);
+    result.set(key, profile);
+  }
+  return Object.fromEntries(result);
+}
+
+function readRuntimeLimits(
+  agent: Record<string, WorkflowFrontMatterNode>,
+  profileIds: Set<string>,
+  diagnostics: WorkflowDiagnostic[]
+): Record<string, number> {
+  const path = "agent.max_concurrent_agents_by_runtime";
+  const limits = readObject(agent, "max_concurrent_agents_by_runtime", path);
+  const result: Record<string, number> = {};
+  for (const [profile, limit] of Object.entries(limits)) {
+    const known = profileIds.has(profile);
+    if (
+      !known ||
+      typeof limit !== "number" ||
+      !Number.isInteger(limit) ||
+      limit <= 0
+    ) {
+      diagnostics.push({
+        code: "runtime_concurrency_entry_ignored",
+        path: formatWorkflowMapEntryPath(path, profile),
+        reason: known
+          ? "must be a positive YAML integer"
+          : "unknown runtime profile",
+        remediation:
+          "Use a defined profile and a whole number greater than zero, or remove the entry.",
+      });
+      continue;
+    }
+    result[profile] = limit;
+  }
+  return result;
+}
+
 function parseRuntimeConfig(
   runtime: Record<string, WorkflowFrontMatterNode>,
   codex: WorkflowCodexConfig,
@@ -1122,10 +1279,20 @@ function parseRuntimeConfig(
     );
   }
 
+  const model = readOptionalString(runtime, "model", "runtime.model");
+  const args = readRuntimeArgs(runtime);
+  if (model !== null && hasModelArgument(kind, args)) {
+    throw new WorkflowValidationError(
+      "workflow_validation_error",
+      "runtime.model",
+      "Set the model in either runtime.model or runtime.args, not both."
+    );
+  }
   return {
     kind,
+    model,
     command,
-    args: readRuntimeArgs(runtime),
+    args,
     isolation: {
       bare:
         readOptionalBoolean(isolation, "bare", "runtime.isolation.bare") ??

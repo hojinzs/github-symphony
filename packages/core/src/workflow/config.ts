@@ -1,5 +1,8 @@
 import type { WorkflowOtlpPolicy } from "./otlp.js";
-import type { WorkflowLifecycleConfig } from "./lifecycle.js";
+import {
+  normalizeWorkflowState,
+  type WorkflowLifecycleConfig,
+} from "./lifecycle.js";
 
 export type WorkflowHooksConfig = {
   afterCreate: string | null;
@@ -72,6 +75,8 @@ export type WorkflowRepositoryExtension = Record<string, unknown> | null;
 export type WorkflowAgentConfig = {
   maxConcurrentAgents: number;
   maxRetryBackoffMs: number;
+  runtimeByState: Record<string, string>;
+  maxConcurrentAgentsByRuntime: Record<string, number>;
   maxConcurrentAgentsByState: Record<string, number>;
   maxFailureRetries: number;
   maxTurns: number;
@@ -80,7 +85,10 @@ export type WorkflowAgentConfig = {
 
 /** A non-fatal workflow configuration finding surfaced by validation tools. */
 export type WorkflowDiagnostic = {
-  code: "state_concurrency_entry_ignored";
+  code:
+    | "state_concurrency_entry_ignored"
+    | "state_runtime_entry_ignored"
+    | "runtime_concurrency_entry_ignored";
   path: string;
   reason: string;
   remediation: string;
@@ -144,6 +152,7 @@ export type WorkflowRuntimeTimeoutSourcesConfig = {
 
 export type WorkflowRuntimeConfig = {
   kind: WorkflowRuntimeKind;
+  model: string | null;
   command: string;
   args: readonly string[];
   isolation: WorkflowRuntimeIsolationConfig;
@@ -172,6 +181,7 @@ export type WorkflowDefinition = {
   hooks: WorkflowHooksConfig;
   agent: WorkflowAgentConfig;
   runtime: WorkflowRuntimeConfig | null;
+  runtimeProfiles: Record<string, WorkflowRuntimeConfig>;
   codex: WorkflowCodexConfig;
   lifecycle: WorkflowLifecycleConfig;
   format: WorkflowSourceFormat;
@@ -243,6 +253,8 @@ export const DEFAULT_WORKFLOW_AGENT: WorkflowAgentConfig = {
   maxConcurrentAgents: DEFAULT_MAX_CONCURRENT_AGENTS,
   maxRetryBackoffMs: DEFAULT_MAX_RETRY_BACKOFF_MS,
   maxConcurrentAgentsByState: {},
+  runtimeByState: {},
+  maxConcurrentAgentsByRuntime: {},
   maxFailureRetries: DEFAULT_MAX_FAILURE_RETRIES,
   maxTurns: DEFAULT_MAX_TURNS,
   retryBaseDelayMs: DEFAULT_BASE_DELAY_MS,
@@ -272,6 +284,7 @@ export const DEFAULT_WORKFLOW_DEFINITION: ParsedWorkflow = {
   hooks: DEFAULT_WORKFLOW_HOOKS,
   agent: DEFAULT_WORKFLOW_AGENT,
   runtime: null,
+  runtimeProfiles: {},
   codex: DEFAULT_WORKFLOW_CODEX,
   lifecycle: {
     stateFieldName: "",
@@ -288,26 +301,53 @@ export const DEFAULT_WORKFLOW_DEFINITION: ParsedWorkflow = {
   diagnostics: [],
 };
 
+export type ResolvedRuntimeProfile = {
+  profileId: string;
+  runtime: WorkflowRuntimeConfig;
+};
+
+export function resolveRuntimeForState(
+  workflow: Pick<
+    WorkflowDefinition,
+    "runtime" | "runtimeProfiles" | "agent" | "codex"
+  >,
+  state: string
+): ResolvedRuntimeProfile | null {
+  if (!workflow.runtime) return null;
+  const key = normalizeWorkflowState(state);
+  const routes = workflow.agent.runtimeByState;
+  const profileId = Object.hasOwn(routes, key) ? routes[key]! : "default";
+  return {
+    profileId,
+    runtime:
+      profileId === "default"
+        ? workflow.runtime
+        : workflow.runtimeProfiles[profileId]!,
+  };
+}
+
 export function resolveWorkflowRuntimeCommand(
-  workflow: Pick<WorkflowDefinition, "runtime" | "codex">
+  runtime: WorkflowRuntimeConfig | null,
+  codex: WorkflowCodexConfig
 ): string {
-  if (!workflow.runtime) {
-    return workflow.codex.command;
+  if (!runtime) {
+    return codex.command;
   }
 
-  if (workflow.runtime.args.length === 0) {
-    return workflow.runtime.command;
+  if (runtime.args.length === 0) {
+    return runtime.command;
   }
 
   // This value is also exported as SYMPHONY_AGENT_COMMAND for the current Codex
   // fallback path. Do not parse it back into argv; args containing whitespace
   // cannot be represented losslessly here. Full non-Codex routing is tracked in
   // #254.
-  return [workflow.runtime.command, ...workflow.runtime.args].join(" ");
+  return [runtime.command, ...runtime.args].join(" ");
 }
 
 export function resolveWorkflowRuntimeTimeouts(
-  workflow: Pick<WorkflowDefinition, "runtime" | "codex">
+  runtime: WorkflowRuntimeConfig | null,
+  codex: WorkflowCodexConfig
 ): WorkflowRuntimeTimeoutsConfig {
-  return workflow.runtime?.timeouts ?? workflow.codex;
+  return runtime?.timeouts ?? codex;
 }

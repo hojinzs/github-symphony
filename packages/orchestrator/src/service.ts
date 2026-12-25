@@ -3409,7 +3409,8 @@ export class OrchestratorService {
       !existingWorkspaceAtConfiguredRoot || createdNow;
 
     const agentCommand = resolveWorkflowRuntimeCommand(
-      workflowForPopulate.workflow
+      workflowForPopulate.workflow.runtime,
+      workflowForPopulate.workflow.codex
     );
     const repositoryExtension = workflowForPopulate.workflow.repository;
     const branchTemplate = isRecord(repositoryExtension)
@@ -3551,7 +3552,10 @@ export class OrchestratorService {
       throw new Error(formatFatalHookError(beforeRunResult));
     }
 
-    const runtimeTimeouts = resolveWorkflowRuntimeTimeouts(workflow.workflow);
+    const runtimeTimeouts = resolveWorkflowRuntimeTimeouts(
+      workflow.workflow.runtime,
+      workflow.workflow.codex
+    );
     // Snapshot the project environment at the worker consumption point. The
     // credential gate and the spawned worker deliberately share this read so
     // hooks may refresh same-run values without creating a diagnostic race.
@@ -3601,7 +3605,8 @@ export class OrchestratorService {
         SYMPHONY_RENDERED_PROMPT: renderedPrompt,
         SYMPHONY_WORKFLOW_PATH: workflow.workflowPath ?? "",
         SYMPHONY_AGENT_COMMAND: resolveWorkflowRuntimeCommand(
-          workflow.workflow
+          workflow.workflow.runtime,
+          workflow.workflow.codex
         ),
         SYMPHONY_APPROVAL_POLICY: workflow.workflow.codex.approvalPolicy ?? "",
         SYMPHONY_THREAD_SANDBOX: workflow.workflow.codex.threadSandbox ?? "",
@@ -6163,8 +6168,10 @@ export class OrchestratorService {
         maxDelayMs:
           this.dependencies.retryBackoffMs ??
           resolution.workflow.agent.maxRetryBackoffMs,
-        stallTimeoutMs: resolveWorkflowRuntimeTimeouts(resolution.workflow)
-          .stallTimeoutMs,
+        stallTimeoutMs: resolveWorkflowRuntimeTimeouts(
+          resolution.workflow.runtime,
+          resolution.workflow.codex
+        ).stallTimeoutMs,
       };
     } catch {
       if (!this.dependencies.retryBackoffMs) {

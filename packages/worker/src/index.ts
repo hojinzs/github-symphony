@@ -572,7 +572,10 @@ async function startAssignedRun() {
     );
     runtimeState.runtimeKind = workflow.runtime?.kind ?? "codex-app-server";
     const route = resolveWorkerRuntimeRoute(workflow);
-    const runtimeCommand = resolveWorkflowRuntimeCommand(workflow);
+    const runtimeCommand = resolveWorkflowRuntimeCommand(
+      workflow.runtime,
+      workflow.codex
+    );
     const claudeCommand = resolveClaudeCommandBinary(runtimeCommand);
     if (
       route === "runtime-adapter" &&
@@ -611,7 +614,10 @@ async function startAssignedRun() {
     }
 
     const config = resolveLocalRuntimeLaunchConfig(launcherEnv);
-    config.agentCommand = resolveWorkflowRuntimeCommand(workflow);
+    config.agentCommand = resolveWorkflowRuntimeCommand(
+      workflow.runtime,
+      workflow.codex
+    );
     config.enableLinearGraphqlTool = shouldExposeLinearGraphQLTool(
       workflow,
       launcherEnv
