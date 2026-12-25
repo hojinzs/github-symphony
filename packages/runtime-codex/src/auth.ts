@@ -8,7 +8,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const REFRESH_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -23,6 +23,12 @@ function isObject(value: unknown): value is JsonObject {
 async function readAuth(path: string): Promise<JsonObject | undefined> {
   let raw: string;
   try {
+    // An atomic rename would sever a linked login and strand its rotated token.
+    if ((await lstat(path)).isSymbolicLink()) {
+      throw new Error(
+        "Codex auth.json must not be a symlink. Set CODEX_HOME to the directory containing the original login."
+      );
+    }
     raw = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
@@ -145,29 +151,34 @@ async function hostAuth(home: string): Promise<JsonObject | undefined> {
   const path = join(home, "auth.json");
   const initial = await readAuth(path);
   if (!initial || !needsRefresh(initial)) return initial;
+  const login = `Run CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login`;
+  let phase: string = "lock acquisition";
   try {
     return await withRefreshLock(home, async () => {
       const current = await readAuth(path);
       if (!current || !needsRefresh(current)) return current;
+      phase = "provider request";
       const updated = await refresh(current);
+      phase = "host write";
       await replaceAuth(path, updated);
+      phase = "lock release";
       return updated;
     });
   } catch {
     // Never surface provider bodies, request errors or JSON parse details.
     const current = await readAuth(path);
-    if (
+    const expired =
       current &&
       isObject(current.tokens) &&
-      (expiresAt(current.tokens.access_token) ?? Infinity) <= Date.now()
-    ) {
-      throw new Error(
-        `Codex access expired and host refresh failed. Run CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login`
-      );
-    }
-    console.warn(
-      "Codex host refresh failed. Continuing with the existing login."
-    );
+      (expiresAt(current.tokens.access_token) ?? Infinity) <= Date.now();
+    const message =
+      phase === "host write"
+        ? `Codex host refresh succeeded but saving the login failed. ${login}`
+        : expired
+          ? `Codex access expired and host refresh failed. ${login}`
+          : `Codex host refresh failed during ${phase}. Continuing with the existing login.`;
+    if (expired) throw new Error(message);
+    console.warn(message);
     return current;
   }
 }
@@ -176,6 +187,7 @@ export async function stageCodexAuth(
   home: string,
   destination: string
 ): Promise<void> {
+  if (!isAbsolute(home)) throw new Error("CODEX_HOME must be an absolute path");
   const directory = dirname(destination);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   // Never replace the source with a sanitized copy on a misconfigured run.

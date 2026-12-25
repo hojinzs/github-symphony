@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs/promises";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stageCodexAuth } from "./auth.js";
 import { createCodexRuntimeAdapter } from "./runtime.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 let home: string;
 let source: string;
@@ -23,6 +26,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
 });
 
@@ -163,4 +167,53 @@ it("suppresses credential excerpts from malformed JSON", async () => {
     (error: Error) => error.message
   );
   expect(message === `Invalid Codex credential file at ${source}`).toBe(true);
+});
+
+it("uses the default login for empty runtime and daemon homes", async () => {
+  vi.stubEnv("CODEX_HOME", "");
+  await fs.mkdir(join(home, ".codex"));
+  source = join(home, ".codex", "auth.json");
+  await seed(72);
+  const adapter = createCodexRuntimeAdapter({
+    workingDirectory: home,
+    projectId: "empty",
+    extraEnv: { HOME: home, CODEX_HOME: "" },
+  });
+  await adapter.prepare();
+  await stat(join(adapter.getPreparedPlan()!.env.CODEX_HOME!, "auth.json"));
+});
+
+it("rejects relative Codex homes before reading credentials", async () => {
+  await expect(stageCodexAuth("relative", destination)).rejects.toThrow(
+    "CODEX_HOME must be an absolute path"
+  );
+});
+
+it("refuses symlinked credentials before rotating the target", async () => {
+  await seed(1);
+  const alias = join(home, "alias");
+  await fs.mkdir(alias);
+  const link = join(alias, "auth.json");
+  await fs.symlink(source, link);
+  await expect(stageCodexAuth(alias, destination)).rejects.toThrow("symlink");
+  expect(request.mock.calls.length).toBe(0);
+  expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
+});
+
+it("warns to log in again when a rotated login cannot be saved", async () => {
+  const tokens = await seed(1);
+  request.mockResolvedValue(
+    Response.json({ access_token: jwt(240), refresh_token: "rotated" })
+  );
+  vi.mocked(fs.rename).mockRejectedValueOnce(new Error(JSON.stringify(tokens)));
+  await stageCodexAuth(home, destination);
+  expect(
+    warn.mock.calls[0]?.[0] ===
+      `Codex host refresh succeeded but saving the login failed. Run CODEX_HOME='${home}' codex login`
+  ).toBe(true);
+  const child = JSON.parse(await readFile(destination, "utf8"));
+  expect(
+    child.tokens.access_token === tokens.access_token &&
+      child.tokens.refresh_token === ""
+  ).toBe(true);
 });

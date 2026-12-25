@@ -73,7 +73,11 @@ Standalone E2E project.
 EOF
   printf "{\"mcpServers\":{\"%s\":{\"command\":\"node\",\"args\":[\"-e\",\"process.exit(0)\"]}}}\n" "$label" > "$project_dir/.mcp.json"
   printf "STUB_SCENARIO=happy\nSYMPHONY_ALLOW_WORKFLOW_HOOKS=1\nSTUB_EXPECT_OTLP_ISOLATION=1\nE2E_PROJECT_EXPORT_AUTH=project-export-canary\nOTEL_EXPORTER_OTLP_HEADERS=x=reserved-canary\n" > "$project_dir/.env"
-  if [ "$label" = beta ]; then echo "CODEX_HOME=/tmp/project-codex" >> "$project_dir/.env"; fi
+  if [ "$label" = beta ]; then
+    echo "CODEX_HOME=/tmp/project-codex" >> "$project_dir/.env"
+  else
+    echo "CODEX_HOME=" >> "$project_dir/.env"
+  fi
   chmod 600 "$project_dir/.env"
   printf "%s\n" "---" "name: $label" "---" "$label skill" > "$project_dir/.agent/skills/$label/SKILL.md"
 }

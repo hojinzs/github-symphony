@@ -17850,6 +17850,17 @@ Prefer focused changes.
         service.buildProjectExecutionEnv(project, { CODEX_HOME: "/explicit" })
           .CODEX_HOME
       ).toBe("/explicit");
+      await writeFile(
+        join(store.projectDir(project.projectId), ".env"),
+        "CODEX_HOME="
+      );
+      expect(
+        service.buildProjectExecutionEnv(project, { CODEX_HOME: "" }).CODEX_HOME
+      ).toBe(join(root, "daemon"));
+      vi.stubEnv("CODEX_HOME", "");
+      expect(
+        service.buildProjectExecutionEnv(project, {}).CODEX_HOME
+      ).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true });

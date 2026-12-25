@@ -762,9 +762,9 @@ export class CodexRuntimeAdapter implements AgentRuntimeAdapter<
 
 function resolveHostCodexHome(config: CodexRuntimeConfig): string {
   return (
-    config.extraEnv?.CODEX_HOME ??
-    process.env.CODEX_HOME ??
-    join(resolveHostHome(config), ".codex")
+    [config.extraEnv?.CODEX_HOME, process.env.CODEX_HOME].find((value) =>
+      value?.trim()
+    ) ?? join(resolveHostHome(config), ".codex")
   );
 }
 

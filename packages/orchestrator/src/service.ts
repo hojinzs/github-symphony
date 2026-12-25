@@ -5622,20 +5622,24 @@ export class OrchestratorService {
           typeof entry[1] === "string" && shouldInheritProcessEnvKey(entry[0])
       )
     );
-    // A managed project may select a separate Codex login.
-    if (projectEnv.CODEX_HOME !== undefined) delete inheritedEnv.CODEX_HOME;
     const explicitEnv = Object.fromEntries(
       Object.entries(env).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string"
       )
     );
 
+    const merged = { ...projectEnv, ...inheritedEnv, ...explicitEnv };
+    // A blank override must not mask a dedicated daemon login.
+    const home = [
+      explicitEnv.CODEX_HOME,
+      projectEnv.CODEX_HOME,
+      inheritedEnv.CODEX_HOME,
+    ].find((value) => value?.trim());
+    if (home) merged.CODEX_HOME = home;
+    else delete merged.CODEX_HOME;
+
     return stripExporterCredentials(
-      {
-        ...projectEnv,
-        ...inheritedEnv,
-        ...explicitEnv,
-      },
+      merged,
       new Set([
         ...this.telemetryCredentialNames,
         ...(workflow

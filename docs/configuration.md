@@ -626,7 +626,9 @@ availability remains unchanged.
 Run `CODEX_HOME="$HOME/.codex-symphony" codex login` and configure the daemon
 with that absolute path. A managed project `.env` can override the daemon's
 `CODEX_HOME`. An explicit runtime override takes precedence over both. The
-default is `~/.codex`. Keep the host directory private and writable on a local
+default is `~/.codex`. Blank values are ignored. Relative paths are rejected.
+Use a regular `auth.json` file. For a symlink, point `CODEX_HOME` directly at
+the directory containing the original login instead. Keep the host directory private and writable on a local
 filesystem. With `OPENAI_API_KEY`, Symphony skips file staging and refresh.
 
 At worker startup, Symphony checks the access JWT expiry. With less than 48
@@ -640,7 +642,8 @@ Sessions and application databases remain private to each run.
 
 Opaque access tokens lack a usable expiry and skip proactive refresh.
 If refresh fails, Symphony warns and uses the current login while valid.
-After expiry, repeat `CODEX_HOME="$HOME/.codex-symphony" codex login` with the
+If saving a refreshed login fails, sign in again immediately because the provider
+may have rotated the refresh token. After expiry, repeat `CODEX_HOME="$HOME/.codex-symphony" codex login` with the
 affected path and retry. Running agents cannot renew their own login.
 
 ### Custom Runtime Authentication And Compatibility
