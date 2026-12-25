@@ -4454,7 +4454,7 @@ Retry hook validation.
         now: () => new Date("2026-03-08T00:01:00.000Z"),
       });
 
-      await service.runOnce();
+      const queued = await service.runOnce();
 
       const updatedRun = await store.loadRun("run-1");
       const issueRecords = await store.loadProjectIssueOrchestrations(
@@ -4473,6 +4473,12 @@ Retry hook validation.
         failureRetryCount: 1,
         currentRunId: "run-1",
       });
+      const waiting = await service.runOnce();
+      for (const tick of [queued, waiting]) {
+        expect(tick.warnings).not.toContainEqual(
+          expect.stringMatching(/convergence lock/i)
+        );
+      }
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }

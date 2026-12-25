@@ -197,6 +197,8 @@ the tracker adapter:
   timestamp to advance from the last observation on the active run. Older
   records without that observation retain the strict timestamp check. Held
   candidates appear in project snapshot warnings with recovery instructions.
+  Dispatch excludes claimed issues, including queued retries with a current
+  run, before checking for locks.
 - `OrchestratorService` owns run-query freshness during reconciliation. Each
   project tick takes one project-scoped historical inventory for cumulative
   token metrics, retry/convergence recovery, and unpublished-work evidence.

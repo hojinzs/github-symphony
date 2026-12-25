@@ -1749,6 +1749,17 @@ export class OrchestratorService {
       const expiredConvergenceLocks = new Map<string, OrchestratorRunRecord>();
 
       const unscheduledCandidates = actionableCandidates.filter((issue) => {
+        if (
+          issueRecords.some(
+            (record) =>
+              record.issueId === issue.id &&
+              isIssueOrchestrationClaimedState(record.state) &&
+              (record.state !== "retry_queued" || record.currentRunId !== null)
+          )
+        ) {
+          return false;
+        }
+
         const convergenceLock = getConvergenceLockStatus(
           projectRunsAfterReconcile,
           issue.id,
@@ -1768,12 +1779,7 @@ export class OrchestratorService {
           return false;
         }
 
-        return !issueRecords.some(
-          (record) =>
-            record.issueId === issue.id &&
-            isIssueOrchestrationClaimedState(record.state) &&
-            (record.state !== "retry_queued" || record.currentRunId !== null)
-        );
+        return true;
       });
       // Sort candidates by priority (asc, null last) → createdAt (oldest) → identifier (lexicographic)
       const sortedCandidates = sortCandidatesForDispatch(unscheduledCandidates);
