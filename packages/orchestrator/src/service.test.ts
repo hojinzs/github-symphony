@@ -17899,6 +17899,52 @@ Prefer focused changes.
     expect(stderr.write).toHaveBeenCalledTimes(1);
   });
 
+  it("inherits daemon CODEX_HOME below project and explicit overrides", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codex-env-"));
+    const repository = await createRepositoryFixture(root, "acme", "platform");
+    const store = new OrchestratorFsStore(root);
+    const project = createProjectConfig(root, repository);
+    await store.saveProjectConfig(project);
+    const service = new OrchestratorService(store, project) as unknown as {
+      buildProjectExecutionEnv(
+        tenant: OrchestratorProjectConfig,
+        env: Record<string, string>
+      ): Record<string, string>;
+    };
+    vi.stubEnv("CODEX_HOME", join(root, "daemon"));
+    try {
+      expect(service.buildProjectExecutionEnv(project, {}).CODEX_HOME).toBe(
+        join(root, "daemon")
+      );
+      await writeFile(
+        join(store.projectDir(project.projectId), ".env"),
+        "CODEX_HOME=/project",
+        { mode: 0o600 }
+      );
+      expect(service.buildProjectExecutionEnv(project, {}).CODEX_HOME).toBe(
+        "/project"
+      );
+      expect(
+        service.buildProjectExecutionEnv(project, { CODEX_HOME: "/explicit" })
+          .CODEX_HOME
+      ).toBe("/explicit");
+      await writeFile(
+        join(store.projectDir(project.projectId), ".env"),
+        "CODEX_HOME="
+      );
+      expect(
+        service.buildProjectExecutionEnv(project, { CODEX_HOME: "" }).CODEX_HOME
+      ).toBe(join(root, "daemon"));
+      vi.stubEnv("CODEX_HOME", "");
+      expect(
+        service.buildProjectExecutionEnv(project, {}).CODEX_HOME
+      ).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reads project .env once when building worker execution env", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(

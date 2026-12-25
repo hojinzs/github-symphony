@@ -151,6 +151,7 @@ const MAX_TRACKER_SKIP_SUMMARY_VALUES = 5;
 const MAX_TRACKER_SKIP_SUMMARY_VALUE_LENGTH = 120;
 const INHERITED_ENV_ALLOWLIST = new Set([
   "CI",
+  "CODEX_HOME",
   "HOME",
   "LANG",
   "LOGNAME",
@@ -474,7 +475,7 @@ export class OrchestratorService {
     string,
     Promise<WorkflowResolution>
   > | null = null;
-  private readonly publicationInstanceId = randomUUID();
+  readonly instanceId = randomUUID();
   private committedTickSequence = 0;
   private readonly telemetryCredentialNames = new Set<string>();
   private telemetry:
@@ -2513,7 +2514,7 @@ export class OrchestratorService {
         this.dependencies.publication!.offerSnapshot!(
           Object.freeze({
             projectId: tenant.projectId,
-            instanceId: this.publicationInstanceId,
+            instanceId: this.instanceId,
             sequence,
             projection: buildProjectMetricProjection(status, allTenantRuns),
           })
@@ -2524,7 +2525,7 @@ export class OrchestratorService {
       this.telemetry?.publication.offerSnapshot?.(
         Object.freeze({
           projectId: tenant.projectId,
-          instanceId: this.publicationInstanceId,
+          instanceId: this.instanceId,
           sequence,
           projection: buildProjectMetricProjection(status, allTenantRuns),
         })
@@ -3100,7 +3101,7 @@ export class OrchestratorService {
   ): ProjectResourceIdentity {
     return {
       version: this.dependencies.telemetry?.version ?? "unknown",
-      instanceId: this.publicationInstanceId,
+      instanceId: this.instanceId,
       projectId: project.projectId,
       projectSlug: project.slug,
       trackerKind: project.tracker.adapter,
@@ -5679,12 +5680,18 @@ export class OrchestratorService {
       )
     );
 
+    const merged = { ...projectEnv, ...inheritedEnv, ...explicitEnv };
+    // A blank override must not mask a dedicated daemon login.
+    const home = [
+      explicitEnv.CODEX_HOME,
+      projectEnv.CODEX_HOME,
+      inheritedEnv.CODEX_HOME,
+    ].find((value) => value?.trim());
+    if (home) merged.CODEX_HOME = home;
+    else delete merged.CODEX_HOME;
+
     return stripExporterCredentials(
-      {
-        ...projectEnv,
-        ...inheritedEnv,
-        ...explicitEnv,
-      },
+      merged,
       new Set([
         ...this.telemetryCredentialNames,
         ...(workflow

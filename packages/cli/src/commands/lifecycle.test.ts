@@ -238,7 +238,7 @@ describe("lifecycle command integration", () => {
 
     expect(spawnMock).toHaveBeenCalledWith(
       process.execPath,
-      [process.argv[1], "project", "start"],
+      [process.argv[1], "project", "start", "--start-cause", "operator"],
       expect.any(Object)
     );
   });

@@ -11,6 +11,11 @@ runtime state. Use `gh-symphony project start --project-dir <path>`; daemon
 children receive the same explicit directory on respawn. The former internal
 `GH_SYMPHONY_DAEMON_PROJECT_ID` environment handoff is no longer used.
 
+The internal `project start --start-cause` option accepts `operator` (default),
+`control_plane`, `agent_cli`, `boot_recovery` or `crash_recovery`. Daemon parents
+forward it to the child. It labels the start in
+`<runtimeRoot>/projects/<projectId>/lifecycle/start.json` and grants no privileges.
+
 Expected-target stop uses the paired CLI options `--expected-pid` and
 `--expected-process-identity`; no new environment variables or workflow settings
 are required. The identity is the exact recorded OS process identity, not a
@@ -620,6 +625,31 @@ that private directory. Symphony never copies the operator's Docker
 `DOCKER_CONFIG` is runtime-managed rather than inherited from operator input.
 When the host has no CLI plugin directory, nothing is staged and Docker
 availability remains unchanged.
+
+### Dedicated Codex login
+
+Run `CODEX_HOME="$HOME/.codex-symphony" codex login` and configure the daemon
+with that absolute path. A managed project `.env` can override the daemon's
+`CODEX_HOME`. An explicit runtime override takes precedence over both. The
+default is `~/.codex`. Blank values are ignored. Relative paths are rejected.
+Use a regular `auth.json` file. For a symlink, point `CODEX_HOME` directly at
+the directory containing the original login instead. Keep the host directory private and writable on a local
+filesystem. With `OPENAI_API_KEY`, Symphony skips file staging and refresh.
+
+At worker startup, Symphony checks the access JWT expiry. With less than 48
+hours left, it takes an OS-backed SQLite lock on `.symphony-auth-refresh.lock`
+in the selected home, rereads the login and refreshes it if still needed.
+Leave the empty lock file in place. Process exit releases ownership. Other
+Codex clients do not participate in this lock, so use a dedicated login.
+Symphony replaces host `auth.json` atomically with mode `0600`. The worker
+receives a separate `0600` file with `tokens.refresh_token` set to `""`.
+Sessions and application databases remain private to each run.
+
+Opaque access tokens lack a usable expiry and skip proactive refresh.
+If refresh fails, Symphony warns and uses the current login while valid.
+If saving a refreshed login fails, sign in again immediately because the provider
+may have rotated the refresh token. After expiry, repeat `CODEX_HOME="$HOME/.codex-symphony" codex login` with the
+affected path and retry. Running agents cannot renew their own login.
 
 ### Custom Runtime Authentication And Compatibility
 
@@ -1407,17 +1437,28 @@ The dispatcher is a library boundary and is not mounted on per-project `--web`.
 
 ### Fleet runnable configuration (C23)
 
+Follow the [installation and startup guide](control-plane.md) for a working
+Linux/macOS configuration and private CA setup. The YAML accepts only the
+following keys. Unknown or duplicate fields fail validation.
+
+| Key                                       | Required value or default                                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `publicOrigin`                            | Required HTTPS origin including any non-default external port, without credentials, path, query or fragment |
+| `dataDir`                                 | Absolute canonical directory owned by this user, default `~/.gh-symphony-control-plane`                     |
+| `bindAddress`                             | Literal loopback, RFC1918 IPv4 or IPv6 ULA, default `127.0.0.1`                                             |
+| `port`                                    | Integer 1–65535, default `4690`                                                                             |
+| `transport.mode`                          | Required, either `tls` or `trusted-proxy`                                                                   |
+| `transport.certFile`, `transport.keyFile` | Required PEM paths for `tls`                                                                                |
+| `transport.caFile`                        | Optional CA path for `tls`. Configure trust separately on clients.                                          |
+
+`trusted-proxy` requires `127.0.0.1` or `::1` and rejects all TLS file fields.
+The proxy must preserve the public Host and browser Origin.
+
 The fleet management plane has a separate YAML configuration contract owned by
 `@gh-symphony/fleet-control-plane` (`loadRunnableFleetConfig` from its `/runtime` entry); it is independent
 of workflow configuration and the per-project `:4680` server. See the
 [fleet package configuration example](../packages/fleet-control-plane/README.md#runnable-configuration-contract-c23).
-It requires an HTTPS `publicOrigin` and explicit `transport.mode` (`tls` with
-`certFile`/`keyFile`, optional `caFile`, or loopback-only `trusted-proxy`).
-`dataDir` defaults to the service user's `~/.gh-symphony-control-plane`,
-`bindAddress` to `127.0.0.1`, and `port` to `4690`. Explicit data paths must be
-absolute; TLS paths resolve relative to the file. Unknown/duplicate fields,
-public/wildcard/DNS bind addresses, insecure origins and invalid ports fail
-validation. No environment variable overrides are introduced. Start the listener with
+TLS paths resolve relative to the YAML file. No environment variable overrides are introduced. Start the listener with
 `gh-symphony control-plane run --config <file>`. The fleet command scopes
 `--config` to this file; it does not change the per-project configuration directory.
 The ready event and `/healthz` response are emitted only after successful bind
