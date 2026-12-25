@@ -295,6 +295,10 @@ values through this surface.
 
 ### Observability Surfaces
 
+An invalid workflow reload produces one warning and at most one reminder per
+minute while the same error persists. Use `--verbose` to see available validation
+stacks. Project status keeps a one-line summary.
+
 Doctor shares the runtime’s SDK-free OTLP credential ownership and resource validation.
 Remediation reports fixed validation reasons without endpoint or header values; unknown
 errors retain generic guidance. Custom resource values must be finite scalars, and
