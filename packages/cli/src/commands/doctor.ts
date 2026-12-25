@@ -1,3 +1,4 @@
+import { trackerPayloadDiagnostics } from "../tracker-payload-diagnostics.js";
 import { inspectOtlp, otlpValidationRemediation } from "../otlp-diagnostics.js";
 import { constants } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -102,6 +103,7 @@ type DoctorCheckId =
   | "workspace_root"
   | "workflow_file"
   | "workflow_source_identity"
+  | "tracker_state_comment_body_retired"
   | "provider_deprecation"
   | "runtime_command"
   | "project_repository_link"
@@ -184,6 +186,7 @@ type WorkflowCheckState =
       command: string;
       workflowPath: string;
       format: string;
+      markdown: string;
       workflow: ParsedWorkflow;
     }
   | {
@@ -750,6 +753,7 @@ async function checkWorkflow(
       command: parsed.agentCommand,
       workflowPath,
       format: parsed.format,
+      markdown,
       workflow: parsed,
     };
   } catch (error) {
@@ -2374,6 +2378,23 @@ export async function runDoctorDiagnostics(
     );
   }
 
+  const checkTrackerPayloads = async (path: string, markdown?: string) => {
+    for (const warning of await trackerPayloadDiagnostics(path, markdown)) {
+      checks.push(
+        warnCheck(
+          "tracker_state_comment_body_retired",
+          warning.title,
+          warning.summary,
+          warning.remediation,
+          warning.details
+        )
+      );
+    }
+  };
+  if (workflow.status === "pass") {
+    await checkTrackerPayloads(workflow.workflowPath, workflow.markdown);
+  }
+
   if (
     workflow.status === "pass" &&
     externalWorkflowPath &&
@@ -2396,6 +2417,9 @@ export async function runDoctorDiagnostics(
         })
       : null;
     if (repositoryDirectory) {
+      const repositoryWorkflow = join(repositoryDirectory, "WORKFLOW.md");
+      if (repositoryWorkflow !== workflow.workflowPath)
+        await checkTrackerPayloads(repositoryWorkflow);
       const repositoryExtension = workflow.workflow.repository;
       const baseRef =
         repositoryExtension &&

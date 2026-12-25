@@ -134,6 +134,13 @@ the tracker adapter:
 
 ### 3. Coordination — the orchestrator
 
+- Repository extension to dispatch eligibility (§8) for the GitHub transition contract (§11.5).
+  The CLI checks local instructions in `tracker-payload-diagnostics.ts` and reports authenticated
+  retired-field requests to `OrchestratorService`. The service verifies current run ownership
+  and pauses new work and retries after consecutive rejections on distinct issues in a repository.
+  The pause lasts for the daemon lifetime and appears in project snapshot warnings.
+  Reconciliation continues. Tracker comments remain agent-owned.
+
 - C23 fleet service assembly is a separate management-plane extension: `packages/fleet-control-plane/src/server.ts` composes enrollment, session, observation, command and read peers on one SQLite connection. It adapts C06 transaction-requiring target reads for C10 consumers and performs session recovery after successful bind. Neither fleet service nor agent becomes an orchestrator dependency.
 
 - Fleet management command coordination is a separate repository extension:
