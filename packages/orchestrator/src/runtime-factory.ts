@@ -8,7 +8,10 @@ import type {
 } from "@gh-symphony/core";
 import {
   buildCustomRuntimeChildEnvironment,
+  extractEnvForCodex,
+  readAgentVisibleSymphonyContext,
   prepareAgentChildHome,
+  profileAuthEnvironmentNames,
   readTrackerSecretEnvironmentNames,
   resolveAgentChildHome,
   resolveWorkflowRuntimeCommand,
@@ -57,6 +60,7 @@ export type CustomCommandRuntimeConfig = {
   args: readonly string[];
   model?: string;
   authEnvKey?: string;
+  profileAuthNames?: readonly string[];
   env?: NodeJS.ProcessEnv;
   inheritEnvironment?: boolean;
   runtimeDirectory?: string;
@@ -100,6 +104,7 @@ export class CustomCommandRuntimeAdapter implements AgentRuntimeAdapter<
       source: this.config.env,
       input: input.env,
       authEnvKey: this.config.authEnvKey,
+      profileAuthNames: this.config.profileAuthNames,
       inheritEnvironment: this.config.inheritEnvironment,
     });
     env.SYMPHONY_RENDERED_PROMPT = input.prompt ?? "";
@@ -150,6 +155,19 @@ export class CustomCommandRuntimeAdapter implements AgentRuntimeAdapter<
   }
 }
 
+function codexEnvironment(env: NodeJS.ProcessEnv = {}) {
+  return {
+    agentEnv: extractEnvForCodex(env),
+    extraEnv: {
+      ...readAgentVisibleSymphonyContext(env),
+      HOME: env.HOME,
+      CODEX_HOME: env.CODEX_HOME,
+      WORKSPACE_RUNTIME_DIR: env.WORKSPACE_RUNTIME_DIR,
+    },
+    trackerSecretEnvironmentNames: readTrackerSecretEnvironmentNames(env),
+  };
+}
+
 export function createWorkflowRuntimeAdapter(
   workflow: WorkflowDefinition,
   context: WorkflowRuntimeFactoryContext
@@ -162,10 +180,7 @@ export function createWorkflowRuntimeAdapter(
         projectId: context.projectId,
         workingDirectory: context.workingDirectory,
         agentCommand: workflow.codex.command,
-        extraEnv: context.env,
-        trackerSecretEnvironmentNames: readTrackerSecretEnvironmentNames(
-          context.env ?? {}
-        ),
+        ...codexEnvironment(context.env),
       },
       context.codexDependencies
     );
@@ -182,10 +197,7 @@ export function createWorkflowRuntimeAdapter(
             workflow.runtime,
             workflow.codex
           ),
-          extraEnv: context.env,
-          trackerSecretEnvironmentNames: readTrackerSecretEnvironmentNames(
-            context.env ?? {}
-          ),
+          ...codexEnvironment(context.env),
         },
         context.codexDependencies
       );
@@ -198,6 +210,7 @@ export function createWorkflowRuntimeAdapter(
           model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
+          profileAuthNames: profileAuthEnvironmentNames(workflow),
           isolation: {
             bare: runtime.isolation.bare,
             strictMcpConfig: runtime.isolation.strictMcpConfig,
@@ -215,6 +228,7 @@ export function createWorkflowRuntimeAdapter(
           model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
+          profileAuthNames: profileAuthEnvironmentNames(workflow),
           inheritEnvironment: runtime.isolation.inheritEnvironment,
           runtimeDirectory:
             context.runtimeDirectory ?? context.env?.WORKSPACE_RUNTIME_DIR,

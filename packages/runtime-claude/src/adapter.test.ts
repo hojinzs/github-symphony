@@ -77,6 +77,46 @@ describe("ClaudePrintRuntimeAdapter", () => {
     );
   });
 
+  it("keeps Claude provider settings and only the explicitly shared Codex key", async () => {
+    const { child, stdout, stderr } = createStubChild();
+    const provider = {
+      ANTHROPIC_API_KEY: "api-key",
+      ANTHROPIC_AUTH_TOKEN: "auth-token",
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth-token",
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      AWS_REGION: "us-east-1",
+      AWS_SESSION_TOKEN: "session",
+      ANTHROPIC_BASE_URL: "https://gateway.example",
+    };
+    let spawned: NodeJS.ProcessEnv = {};
+    const adapter = new ClaudePrintRuntimeAdapter(
+      {
+        workingDirectory: "/workspace",
+        authEnvKey: "OPENAI_API_KEY",
+        env: {
+          ...provider,
+          OPENAI_API_KEY: "shared",
+          OPENAI_PROJECT: "private",
+        },
+      },
+      {
+        spawnImpl: (_command, _args, options) => {
+          spawned = options.env ?? {};
+          queueMicrotask(() => {
+            stdout.end();
+            stderr.end();
+            child.emit("close", 0, null);
+          });
+          return child;
+        },
+      }
+    );
+
+    await adapter.spawnTurn({ messages: [] });
+    expect(spawned).toMatchObject({ ...provider, OPENAI_API_KEY: "shared" });
+    expect(spawned).not.toHaveProperty("OPENAI_PROJECT");
+  });
+
   it("strips tracker credentials from the adapter declaration", async () => {
     const calls: Array<NodeJS.ProcessEnv | undefined> = [];
     const { child, stdout, stderr } = createStubChild();

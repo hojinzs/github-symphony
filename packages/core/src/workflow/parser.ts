@@ -33,6 +33,7 @@ import {
   type WorkflowLifecycleConfig,
 } from "./lifecycle.js";
 import { normalizeLabels } from "./normalization.js";
+import { runtimeAuthEnvironmentNames } from "../runtime/credentials.js";
 import { isCustomRuntimeReservedAuthEnvironmentName } from "../runtime/custom-child-env.js";
 
 type WorkflowFrontMatterNode =
@@ -465,6 +466,9 @@ function parseWorkflowConfig(
         ) ?? DEFAULT_BASE_DELAY_MS,
     },
     runtime,
+    ...(runtime
+      ? { defaultRuntimeAuthNames: runtimeAuthEnvironmentNames(runtime) }
+      : {}),
     runtimeProfiles,
     codex: codexConfig,
     lifecycle: {

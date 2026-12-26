@@ -78,6 +78,78 @@ function createStubChild() {
 }
 
 describe("createWorkflowRuntimeAdapter", () => {
+  it("isolates credentials across Codex, Claude and custom profiles", async () => {
+    const workflow = parseWorkflow(`runtime:
+  kind: codex-app-server
+runtimes:
+  writer:
+    kind: claude-print
+  tool:
+    kind: custom
+    command: tool
+    auth:
+      env: TOOL_SECRET
+    isolation:
+      inherit_environment: true
+  sibling:
+    kind: claude-print
+    auth:
+      env: SIBLING_SECRET
+`);
+    const env = {
+      OPENAI_API_KEY: "codex",
+      ANTHROPIC_API_KEY: "claude",
+      TOOL_SECRET: "custom",
+      SIBLING_SECRET: "sibling",
+    };
+    const context = {
+      projectId: "test",
+      workingDirectory: await createTempWorkspace(),
+      env,
+    };
+    const codex = createWorkflowRuntimeAdapter(
+      workflow,
+      context
+    ) as CodexRuntimeAdapter;
+    await codex.prepare();
+    const credentials = (child: NodeJS.ProcessEnv) =>
+      Object.fromEntries(
+        Object.keys(env)
+          .filter((name) => name in child)
+          .map((name) => [name, child[name]])
+      );
+    expect
+      .soft(credentials(codex.getPreparedPlan()!.env))
+      .toEqual({ OPENAI_API_KEY: "codex" });
+    for (const [profile, expected] of [
+      ["writer", { ANTHROPIC_API_KEY: "claude" }],
+      ["tool", { TOOL_SECRET: "custom" }],
+      ["sibling", { ANTHROPIC_API_KEY: "claude", SIBLING_SECRET: "sibling" }],
+    ] as const) {
+      const { child, stdout, stderr } = createStubChild();
+      let spawned: NodeJS.ProcessEnv = {};
+      const adapter = createWorkflowRuntimeAdapter(
+        { ...workflow, runtime: workflow.runtimeProfiles[profile]! },
+        {
+          ...context,
+          claudeDependencies: {
+            spawnImpl: (_command, _args, options) => {
+              spawned = options.env ?? {};
+              queueMicrotask(() => {
+                stdout.end();
+                stderr.end();
+                child.emit("close", 0, null);
+              });
+              return child;
+            },
+          },
+        }
+      );
+      await adapter.spawnTurn({ env });
+      expect.soft(credentials(spawned), profile).toEqual(expected);
+    }
+  });
+
   it.each([
     ["legacy fallback", `codex:\n  command: codex app-server\n`],
     ["codex runtime", `runtime:\n  kind: codex-app-server\n`],
