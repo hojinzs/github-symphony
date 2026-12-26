@@ -11409,7 +11409,7 @@ Prefer focused changes.
 
   async function createSuccessfulFinalizationFixture(
     trackerState: string | null | Error,
-    options: { processId?: number | null } = {}
+    options: { processId?: number | null; maxFailureRetries?: number } = {}
   ) {
     let currentTime = new Date("2026-03-08T00:00:00.000Z");
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
@@ -11422,6 +11422,7 @@ Prefer focused changes.
       "platform",
       {
         retryBaseDelayMs: 7000,
+        maxFailureRetries: options.maxFailureRetries,
         retryMaxDelayMs: 7000,
       }
     );
@@ -11522,6 +11523,9 @@ Prefer focused changes.
       fetchIssueStatesByIds,
       resolveWorkerCredentials,
       spawnImpl,
+      advanceClock: (ms: number) => {
+        currentTime = new Date(currentTime.getTime() + ms);
+      },
       advanceToRetryDue: () => {
         currentTime = new Date("2026-03-08T00:00:07.000Z");
       },
@@ -12024,6 +12028,166 @@ Prefer focused changes.
       (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
         ?.failureRetryCount
     ).toBe(queuedRecord?.failureRetryCount);
+  });
+
+  it("still suppresses repeated ordinary retry read failures at the configured limit", async () => {
+    const { store, service, fetchIssueStatesByIds, advanceClock } =
+      await createSuccessfulFinalizationFixture("Todo", {
+        maxFailureRetries: 3,
+      });
+    await service.runOnce();
+    fetchIssueStatesByIds.mockRejectedValue(new Error("tracker unavailable"));
+    for (let count = 1; count <= 3; count++) {
+      advanceClock(7000);
+      await service.runOnce();
+      expect(
+        (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
+      ).toMatchObject({
+        failureRetryCount: count,
+        state: count === 3 ? "released" : "retry_queued",
+      });
+    }
+    expect(await store.loadRun("run-1")).toMatchObject({
+      status: "suppressed",
+      lastError: expect.stringContaining("max_failure_retries_exceeded"),
+    });
+  });
+
+  it("waits through repeated tracker rate limits and restarts the same attempt", async () => {
+    const { store, service, fetchIssueStatesByIds, spawnImpl, advanceClock } =
+      await createSuccessfulFinalizationFixture("Todo", {
+        maxFailureRetries: 3,
+      });
+    await store.saveRun({
+      ...(await store.loadRun("run-1"))!,
+      runPhase: "failed",
+      workerExitCode: 1,
+    });
+    await service.runOnce();
+    const queued = (await store.loadRun("run-1"))!;
+    advanceClock(7000);
+    for (let i = 0; i < 4; i++) {
+      const dueAt = new Date(
+        Date.parse(queued.createdAt) + (i + 2) * 7000
+      ).toISOString();
+      fetchIssueStatesByIds.mockRejectedValueOnce(
+        new coreModule.TrackerRateLimitError("quota", { resetAt: dueAt }, null)
+      );
+      const snapshot = await service.runOnce();
+      expect(snapshot.retryQueue[0]).toMatchObject({
+        trackerRateLimited: true,
+        attempt: queued.attempt,
+        nextRetryAt: dueAt,
+      });
+      expect(
+        (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
+      ).toMatchObject({
+        failureRetryCount: 1,
+        retryEntry: { attempt: queued.attempt, dueAt },
+      });
+      advanceClock(7000);
+    }
+    fetchIssueStatesByIds.mockResolvedValueOnce([
+      {
+        id: "issue-1",
+        identifier: queued.issueIdentifier,
+        number: 1,
+        title: "Test issue",
+        description: null,
+        state: "Todo",
+        labels: [],
+        blockedBy: [],
+        dispatchable: true,
+        repository: queued.repository,
+        tracker: {
+          adapter: "github-project",
+          itemId: "item-1",
+          bindingId: "project-123",
+        },
+        metadata: {},
+      },
+    ]);
+    expect((await service.runOnce()).summary.recovered).toBe(1);
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Done", "In Review"])(
+    "resumes rate-limited finalization for %s without another worker",
+    async (state) => {
+      const { store, service, fetchIssueStatesByIds, spawnImpl, advanceClock } =
+        await createSuccessfulFinalizationFixture(state);
+      const dueAt = new Date(
+        Date.parse((await store.loadRun("run-1"))!.createdAt) + 7000
+      ).toISOString();
+      fetchIssueStatesByIds.mockRejectedValueOnce(
+        new coreModule.TrackerRateLimitError("quota", null, dueAt)
+      );
+      expect((await service.runOnce()).retryQueue[0]).toMatchObject({
+        trackerRateLimited: true,
+        nextRetryAt: dueAt,
+        attempt: 1,
+      });
+      advanceClock(6999);
+      await service.runOnce();
+      expect(fetchIssueStatesByIds).toHaveBeenCalledOnce();
+      advanceClock(1);
+      await service.runOnce();
+      expect(await store.loadRun("run-1")).toMatchObject({
+        status: "succeeded",
+        completedAt: new Date(Date.parse(dueAt) - 7000).toISOString(),
+        nextRetryAt: null,
+        attempt: 1,
+      });
+      expect(
+        (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
+      ).toMatchObject({ state: "released", failureRetryCount: 0 });
+      expect(spawnImpl).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([true, false])(
+    "ignores an unrelated primary reset on secondary quota waits with retry time %s",
+    async (hasRetryTime) => {
+      const { store, service, fetchIssueStatesByIds } =
+        await createSuccessfulFinalizationFixture("Done");
+      const now = Date.parse((await store.loadRun("run-1"))!.createdAt);
+      const resetAt = new Date(now + 3600000).toISOString();
+      const retryAt = hasRetryTime
+        ? new Date(now + 120000).toISOString()
+        : null;
+      fetchIssueStatesByIds.mockRejectedValueOnce(
+        new coreModule.TrackerRateLimitError(
+          "quota",
+          { remaining: 4000, resetAt },
+          retryAt
+        )
+      );
+      const due = (await service.runOnce()).retryQueue[0]!.nextRetryAt!;
+      if (retryAt) expect(due).toBe(retryAt);
+      else {
+        expect(Date.parse(due)).toBeGreaterThan(now);
+        expect(Date.parse(due)).toBeLessThan(Date.parse(resetAt));
+      }
+    }
+  );
+
+  it("waits for a rate-limited eligibility read without counting a worker failure", async () => {
+    const { store, service, projectConfig } =
+      await createSuccessfulFinalizationFixture("Todo");
+    const adapter = trackerAdapters.resolveTrackerAdapter(
+      projectConfig.tracker
+    );
+    vi.spyOn(adapter, "listIssues").mockRejectedValueOnce(
+      new coreModule.TrackerRateLimitError("quota", null, null)
+    );
+    const result = await service.runOnce();
+    expect(result.retryQueue[0]).toMatchObject({
+      trackerRateLimited: true,
+      attempt: 1,
+    });
+    expect(Date.parse(result.retryQueue[0]!.nextRetryAt!)).toBeGreaterThan(
+      Date.parse((await store.loadRun("run-1"))!.createdAt)
+    );
   });
 
   it("recovers a transient unknown finalization read and later succeeds", async () => {

@@ -1132,6 +1132,10 @@ Healthy continuations and runs that exhaust connection or timeout retries
 before acquiring their first turn lease leave the failure budget unchanged.
 Workers retry a lease twice on transport failure. A denial ends the run immediately.
 
+When a tracker read hits a rate limit, `gh-symphony project status` shows
+the wait and its UTC deadline in the retry queue. The orchestrator resumes
+the read automatically without advancing the attempt or failure count.
+
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.
 
 Run `gh-symphony doctor --smoke` before the first `start --once` when you want a safe pre-dispatch readiness check. `gh-symphony project start --project-dir <path> --once` is the first production-like run: it validates the real GitHub Project binding, project `WORKFLOW.md`, and dispatch eligibility, then performs one poll/reconcile/dispatch tick instead of starting a long-lived poller. Add `--port [port]` when you want the JSON status API available; `--http [port]` remains a supported alias. With `--once --port`, the one-shot tick still completes, but the HTTP server stays up afterward and the process keeps the project lock until you stop it with `Ctrl+C`. `server.port` in `WORKFLOW.md` enables the same API when no CLI port is supplied. Add `--web` instead when you want the browser dashboard at `/` plus the JSON API.
