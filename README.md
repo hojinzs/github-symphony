@@ -1140,6 +1140,11 @@ Healthy continuations and runs that exhaust connection or timeout retries
 before acquiring their first turn lease leave the failure budget unchanged.
 Workers retry a lease twice on transport failure. A denial ends the run immediately.
 
+If GitHub cannot return an issue or its Project status is empty,
+`gh-symphony project status` lists skipped workspace refreshes. The poll
+preserves the affected workspace and retry count while processing readable
+issues.
+
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes
 the read automatically without advancing the attempt or failure count.
