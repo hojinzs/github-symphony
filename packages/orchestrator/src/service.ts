@@ -1,3 +1,4 @@
+import { UsagePause, usageLimit } from "./usage-limit.js";
 import {
   createTelemetryLifecycle,
   type TelemetryStartup,
@@ -1471,6 +1472,20 @@ export class OrchestratorService {
       : DEFAULT_POLL_INTERVAL_MS;
   }
 
+  private codexPause(): UsagePause {
+    const env = this.buildProjectExecutionEnv(this.projectConfig, {});
+    return new UsagePause(
+      this.store.projectDir(),
+      env.CODEX_HOME,
+      env.OPENAI_API_KEY
+    );
+  }
+
+  private dispatchPause(resolution: WorkflowResolution) {
+    const kind = resolution.workflow.runtime?.kind ?? "codex-app-server";
+    return kind === "codex-app-server" ? this.codexPause() : null;
+  }
+
   private async reconcileProject(
     tenant: OrchestratorProjectConfig,
     issueIdentifier?: string,
@@ -1488,6 +1503,7 @@ export class OrchestratorService {
     let rateLimits: Record<string, unknown> | null = null;
     let trackerRateLimits: Record<string, unknown> | null = null;
     let workflowResolution: WorkflowResolution | null = null;
+    let pause: UsagePause | null = null;
     const dispatchWarnings: string[] = [];
 
     let issueRecords = await this.store.loadProjectIssueOrchestrations(
@@ -1560,6 +1576,7 @@ export class OrchestratorService {
       if (!isUsableWorkflowResolution(workflowResolution)) {
         throw new Error(lastError ?? "Invalid repository WORKFLOW.md");
       }
+      pause = this.dispatchPause(workflowResolution);
       if (
         isUsableWorkflowResolution(workflowResolution) &&
         isWorkflowHookExecutionAllowed(this.resolveProjectEnvironment(tenant))
@@ -1989,6 +2006,12 @@ export class OrchestratorService {
               reason: "ttl_expired",
             });
           }
+        }
+        if (
+          pause &&
+          !(await pause.allow(now.getTime(), tenant.projectId + "/" + issue.id))
+        ) {
+          break;
         }
         const failureRetryRearmed = this.isFailureRetryRearmedIssue(
           issue,
@@ -2585,6 +2608,7 @@ export class OrchestratorService {
             issueWorkspaces
           )),
           ...dispatchWarnings,
+          ...((await pause?.warning(now.getTime())) ?? []),
           ...Array.from(this.retiredPayloads.values())
             .filter((entry) => entry.paused)
             .map(
@@ -4304,6 +4328,10 @@ export class OrchestratorService {
         }
       }
 
+      const pause = this.dispatchPause(retryWorkflow);
+      if (await pause?.waiting(now.getTime())) {
+        return { issueRecords, recovered: false };
+      }
       const retryAction = await this.resolveRetryRestartAction(
         tenant,
         run,
@@ -4363,6 +4391,16 @@ export class OrchestratorService {
           "no available orchestrator slots",
           { countFailure: false, advanceAttempt: false }
         );
+      }
+
+      if (
+        pause &&
+        !(await pause.allow(
+          now.getTime(),
+          tenant.projectId + "/" + run.issueId
+        ))
+      ) {
+        return { issueRecords, recovered: false };
       }
 
       return this.restartRun(
@@ -4479,6 +4517,14 @@ export class OrchestratorService {
       };
     }
 
+    const limit =
+      runWithTokens.usageLimit ??
+      usageLimit(runWithTokens.lastError, now.getTime());
+    if (limit && !runWithTokens.usageLimit) {
+      await this.codexPause().pause(now.getTime(), limit.reset);
+    } else if (runWithTokens.runPhase === "succeeded") {
+      await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
+    }
     const finalizationExhausted = currentTrackerProgress?.state === "unknown";
     const recovery = finalizationExhausted
       ? null
@@ -4538,6 +4584,7 @@ export class OrchestratorService {
         runWithTokens.workerExitSignal != null ||
         runWithTokens.runPhase === "failed");
     const retryKind =
+      limit ||
       abnormalWorkerExit ||
       convergenceDetected ||
       currentTrackerProgress?.state === "unknown"
@@ -4558,6 +4605,7 @@ export class OrchestratorService {
     );
     const retryPlan = planCompletedRunRetry({
       retryKind,
+      usageLimited: limit !== null,
       countFailure: workerInfo.exitClassification !== "first-lease-unavailable",
       recoveryPresent: recovery !== null,
       currentAttempt: runWithTokens.attempt,
@@ -4890,13 +4938,18 @@ export class OrchestratorService {
               ? {}
               : { tokenUsageMeasured: event.tokenUsageMeasured }),
           };
+    const limit =
+      event.type === "turn_failed"
+        ? usageLimit(event.error, this.now().getTime())
+        : null;
     if (
       (event.type === "turn_completed" || event.type === "turn_failed") &&
-      Object.keys(provenance).length > 0
+      (limit || Object.keys(provenance).length > 0)
     ) {
       await this.saveLifecycleRun({
         ...run,
         ...provenance,
+        ...(limit ? { usageLimit: limit } : {}),
         // Turn events carry deltas; cumulative usage comes from session updates.
         updatedAt: this.now().toISOString(),
       });
@@ -4971,6 +5024,7 @@ export class OrchestratorService {
     }
 
     if (event.type === "turn_completed") {
+      await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
       await this.store.appendRunEvent(runId, {
         at: event.completedAt,
         event: "turn_completed",
@@ -4989,6 +5043,9 @@ export class OrchestratorService {
     }
 
     if (event.type === "turn_failed") {
+      if (limit) {
+        await this.codexPause().pause(this.now().getTime(), limit.reset);
+      }
       await this.store.appendRunEvent(runId, {
         at: event.failedAt,
         event: "turn_failed",

@@ -1,3 +1,4 @@
+import { usageLimitError } from "./usage-limit.js";
 import { type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -1429,6 +1430,19 @@ async function runCodexClientProtocol(
   }
 
   function handleAgentEvent(event: AgentEvent): boolean {
+    if (
+      event.name === "agent.turnFailed" ||
+      event.name === "agent.error" ||
+      event.name === "agent.turnCompleted"
+    ) {
+      const limit = usageLimitError(event.payload.params);
+      if (limit) {
+        flushDeltaBuffer();
+        markTurnTerminalFailure("failed", limit);
+        emitObservedAgentEvent(event);
+        return true;
+      }
+    }
     switch (event.name) {
       case "agent.turnStarted":
         emitObservedAgentEvent(event);

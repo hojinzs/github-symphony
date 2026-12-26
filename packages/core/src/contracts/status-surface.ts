@@ -198,6 +198,8 @@ export type TokenMeasurementProvenance = {
 };
 
 export type OrchestratorRunRecord = TokenMeasurementProvenance & {
+  /** Terminal runtime quota signal, independent of later publication diagnostics. */
+  usageLimit?: { reset: number | null };
   runId: string;
   projectId: string;
   projectSlug: string;
