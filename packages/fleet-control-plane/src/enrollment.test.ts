@@ -485,7 +485,14 @@ describe("C04 enrollment persistence and C01 peer contracts", () => {
       [
         protocolSrc,
         protocolDest,
-        ["index", "constants", "contracts", "schemas", "validation"],
+        [
+          "index",
+          "constants",
+          "contracts",
+          "lifecycle",
+          "schemas",
+          "validation",
+        ],
       ],
     ] as const) {
       for (const file of files)

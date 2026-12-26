@@ -91,6 +91,8 @@ GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token gh-symphony doctor --json
 
 For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
+Land reads merge rules from the expected base branch tip. Standalone projects without a committed workflow use the host-rendered workflow. When upgrading, refresh separately maintained host workflows. Generated workflows embed the Land skill for `Land` and `Merging` so approval and CI checks still apply without either base file. Custom merge states need equivalent host instructions. The repository default branch applies when no base or Epic branch is specified.
+
 Enable shell completion:
 
 ```bash
@@ -447,6 +449,23 @@ A missing file produces `workflow_not_found`. Other filesystem errors produce
 `workflow_read_error`. Invalid content produces a validation code. A later
 successful start leaves that historical failure in place.
 
+`project status` and `--watch` show the start cause and last recorded exit
+reason when available. In JSON these fields are `startCause` and
+`lastExitReason`. The last exit can belong to a previous instance. A successful
+one-shot run records `completed`. Signal shutdown records `operator_stop` for
+a matching stop request and `signal` otherwise. Other reasons include
+`lease_lost`, `fatal_startup` and `fatal_runtime`.
+
+`project stop` writes `lifecycle/stop-intent.json` before signaling and removes
+its own request if delivery fails. If storage is full or read-only, the CLI
+warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
+valid across reboot, including after a forced stop with no exit record. An
+unconfirmed request expires after 60 seconds. The next successful start clears
+the old intent. Status uses a confirmed matching intent for forced stops and
+omits exits tied to a different instance. Failed start attempts while the
+project is running leave its exit history intact. Lifecycle records use a fingerprint of the OS process identity
+to keep command arguments off disk in these files.
+
 Automation can stop a persisted, verified target with:
 
 ```bash
@@ -606,8 +625,9 @@ selection. Diagnostics do not use the removed instance registry or a legacy
 
 - creates missing config/runtime/workspace directories
 - launches `gh auth login` or `gh auth refresh` when a TTY is available, otherwise prints the exact command to run
-- launches `gh-symphony workflow init` when `WORKFLOW.md` is missing or invalid
-- launches `gh-symphony setup` when project setup or GitHub Project binding must be repaired
+- launches `gh-symphony workflow init` only for a missing local `WORKFLOW.md`. If validation fails, doctor reports the error and leaves the file unchanged.
+- recovers a lost `project.json` from the project folder with `gh-symphony project start --once` when `WORKFLOW.md` is valid. Interactive recovery in the current folder runs one orchestration cycle and may start workers on ready issues. JSON, non-interactive mode and recovery from another folder print the command for manual use. An explicit `--project-dir` stays in the recovery command.
+- offers `gh-symphony setup` for a new project or missing GitHub Project binding. Setup asks before replacing a workflow and defaults to keeping it. `setup --non-interactive` stops if `WORKFLOW.md` exists.
 - prints concrete runtime install guidance when the configured command is missing on `PATH`
 
 `gh-symphony doctor --bundle` creates a redacted support bundle for bug reports:

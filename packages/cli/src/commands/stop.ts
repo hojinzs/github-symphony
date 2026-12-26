@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { signalWithIntent, validCommandId } from "../project-lifecycle.js";
+import { join, resolve } from "node:path";
 import { getProcessCwd, getProcessIdentity } from "@gh-symphony/orchestrator";
 import type { GlobalOptions } from "../index.js";
 import {
@@ -25,11 +26,19 @@ function parseStopArgs(args: string[]): {
   } = {
     force: false,
   };
+  let commandId: string | undefined;
   let expectedPid: number | undefined;
   let expectedIdentity: string | undefined;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
+    if (arg === "--command-id") {
+      const id = args[++i];
+      if (commandId || !validCommandId(id))
+        return { ...parsed, error: "Invalid command ID" };
+      commandId = id;
+      continue;
+    }
     if (arg === "--expected-pid" || arg === "--expected-process-identity") {
       const value = args[++i];
       if (!value || value.startsWith("--")) {
@@ -71,7 +80,9 @@ function parseStopArgs(args: string[]): {
     }
   }
 
-  if ((expectedPid === undefined) !== (expectedIdentity === undefined)) {
+  if (commandId && !expectedPid)
+    parsed.error = "Command ID requires an expected target";
+  else if ((expectedPid === undefined) !== (expectedIdentity === undefined)) {
     parsed.error =
       "--expected-pid and --expected-process-identity must be supplied together";
   } else if (expectedPid !== undefined && expectedIdentity !== undefined) {
@@ -80,6 +91,7 @@ function parseStopArgs(args: string[]): {
     } else {
       parsed.expectedTarget = {
         pid: expectedPid,
+        commandId,
         processIdentity: expectedIdentity,
       };
     }
@@ -185,15 +197,22 @@ const handler = async (
 
   const signal = resolvedForce ? "SIGKILL" : "SIGTERM";
   try {
-    const signalCwd = getProcessCwd(pid);
-    if (
-      getProcessIdentity(pid) !== checkedIdentity ||
-      !signalCwd ||
-      resolve(signalCwd) !== liveness.expectedCwd
-    ) {
-      throw new Error("process identity changed before signal delivery");
-    }
-    process.kill(pid, signal);
+    signalWithIntent(
+      join(options.configDir, "projects", resolvedProjectId, "lifecycle"),
+      { pid, processIdentity: checkedIdentity },
+      resolvedForce,
+      () => {
+        const signalCwd = getProcessCwd(pid);
+        if (
+          getProcessIdentity(pid) !== checkedIdentity ||
+          !signalCwd ||
+          resolve(signalCwd) !== liveness.expectedCwd
+        ) {
+          throw new Error("process identity changed before signal delivery");
+        }
+        process.kill(pid, signal);
+      }
+    );
     process.stdout.write(`Sent ${signal} to orchestrator (PID ${pid}).\n`);
   } catch (error) {
     process.stderr.write(

@@ -1,6 +1,7 @@
 import * as p from "@clack/prompts";
-import { access } from "node:fs/promises";
-import { resolve } from "node:path";
+import { access, mkdir, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { GlobalOptions } from "../index.js";
 import {
   createClient,
@@ -290,6 +291,13 @@ const handler = async (
 
 export default handler;
 
+function refuseWorkflowReplacement(): void {
+  process.stderr.write(
+    "Error: WORKFLOW.md already exists. Run 'gh-symphony project start --once' to refresh the project or run interactive setup to confirm replacement.\n"
+  );
+  process.exitCode = 1;
+}
+
 async function runNonInteractive(
   flags: SetupFlags,
   options: GlobalOptions
@@ -299,6 +307,20 @@ async function runNonInteractive(
   if (runtimeError) {
     process.stderr.write(`Error: ${runtimeError}\n`);
     process.exitCode = 1;
+    return;
+  }
+
+  const workflowPath = resolve(flags.output ?? "WORKFLOW.md");
+  const standaloneWorkflowPath = resolve(process.cwd(), "WORKFLOW.md");
+  if (workflowPath !== standaloneWorkflowPath) {
+    process.stderr.write(
+      `Error: setup writes the standalone project workflow at ${standaloneWorkflowPath}. Use 'gh-symphony workflow init --output <path>' for a custom output file.\n`
+    );
+    process.exitCode = 2;
+    return;
+  }
+  if (existsSync(workflowPath)) {
+    refuseWorkflowReplacement();
     return;
   }
 
@@ -377,15 +399,6 @@ async function runNonInteractive(
     return;
   }
 
-  const workflowPath = resolve(flags.output ?? "WORKFLOW.md");
-  const standaloneWorkflowPath = resolve(process.cwd(), "WORKFLOW.md");
-  if (workflowPath !== standaloneWorkflowPath) {
-    process.stderr.write(
-      `Error: setup writes the standalone project workflow at ${standaloneWorkflowPath}. Use 'gh-symphony workflow init --output <path>' for a custom output file.\n`
-    );
-    process.exitCode = 2;
-    return;
-  }
   const { workflowPlan, repository } = await planWorkflowArtifacts({
     cwd: process.cwd(),
     outputPath: workflowPath,
@@ -400,7 +413,13 @@ async function runNonInteractive(
     skipContext: flags.skipContext,
   });
 
-  await writeWorkflowPlan(workflowPlan);
+  try {
+    await writeFile(workflowPath, workflowPlan.content, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    refuseWorkflowReplacement();
+    return;
+  }
   await writeEcosystem({
     cwd: process.cwd(),
     projectDetail,
@@ -577,7 +596,14 @@ async function runInteractive(
   );
 
   const confirmed = await abortIfCancelled(
-    p.confirm({ message: "Write files and register this managed project?" })
+    p.confirm(
+      workflowPlan.status === "update"
+        ? {
+            message: `Replace existing ${workflowPath} and write setup files?`,
+            initialValue: false,
+          }
+        : { message: "Write files and register this managed project?" }
+    )
   );
 
   if (!confirmed) {
@@ -592,7 +618,12 @@ async function runInteractive(
   writeSpinner.start("Writing setup files...");
 
   try {
-    await writeWorkflowPlan(workflowPlan);
+    if (workflowPlan.status === "create") {
+      await mkdir(dirname(workflowPath), { recursive: true });
+      await writeFile(workflowPath, workflowPlan.content, { flag: "wx" });
+    } else {
+      await writeWorkflowPlan(workflowPlan);
+    }
     await writeEcosystem({
       cwd: process.cwd(),
       projectDetail,

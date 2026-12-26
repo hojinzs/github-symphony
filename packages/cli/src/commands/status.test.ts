@@ -209,6 +209,40 @@ afterEach(() => {
 });
 
 describe("status command", () => {
+  it("shows lifecycle fields in text and JSON without diagnostics", async () => {
+    const configDir = await createConfigFixture();
+    const dir = join(configDir, "projects", "tenant-a", "lifecycle");
+    await mkdir(dir);
+    await writeFile(
+      join(dir, "start.json"),
+      JSON.stringify({ version: 1, startCause: "boot_recovery" })
+    );
+    await writeFile(
+      join(dir, "last-exit.json"),
+      JSON.stringify({
+        version: 1,
+        reason: "fatal_startup",
+        diagnostic: "secret-canary",
+      })
+    );
+    for (const json of [true, false]) {
+      const out = captureWrites(process.stdout);
+      try {
+        await statusCommand([], {
+          configDir,
+          verbose: false,
+          noColor: true,
+          json,
+        });
+      } finally {
+        out.restore();
+      }
+      expect(out.output()).toContain("boot_recovery");
+      expect(out.output()).toContain("fatal_startup");
+      expect(out.output()).not.toContain("secret-canary");
+    }
+  });
+
   it("shows the tracker rate limit reset deadline in the retry queue", async () => {
     const configDir = await createConfigFixture();
     const statusPath = join(configDir, "status.json");

@@ -283,7 +283,7 @@ export function createLocalManagementAdapter(
           })
         : cli.run(args, project.canonicalPath, deadline);
     },
-    stop: (project, target, deadline) =>
+    stop: (project, target, deadline, commandId) =>
       cli.run(
         [
           "--config",
@@ -297,6 +297,7 @@ export function createLocalManagementAdapter(
           String(target.pid),
           "--expected-process-identity",
           target.processIdentity,
+          ...(commandId ? ["--command-id", commandId] : []),
         ],
         project.canonicalPath,
         deadline

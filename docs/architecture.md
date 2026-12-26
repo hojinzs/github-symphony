@@ -72,6 +72,10 @@ the tracker adapter:
   dirty-workspace attribution; `packages/orchestrator/src/service.ts` consumes
   that evidence. Core and orchestrator unit suites are the authoritative
   coverage for this attribution boundary.
+- **Configuration and execution** — CLI `doctor --fix` reuses the managed project
+  check’s recovery choice. A lost local cache with valid policy goes through
+  `project start --once`. Doctor leaves invalid policy for manual repair. Setup requires
+  explicit consent to replace policy.
 - **Configuration and integration:** `packages/cli/src/commands/doctor.ts`
   selects the Linear adapter for standalone `doctor --smoke` reads without a
   GitHub Project binding. This provider selection is focused-test coverage;
@@ -82,7 +86,7 @@ the tracker adapter:
 
 - `WORKFLOW.md` (project folder) — prompt body and team rules
 - Prompt policy can branch on the normalized lifecycle `execution_phase`; phase classification alone does not impose agent behavior.
-- The repository Land policy in `.agent/skills/land/SKILL.md` and generated CLI skill gate merges on all reported head checks when GitHub marks none required. The CLI GitHub client reads default branch protection and rulesets for the `doctor` warning.
+- Land reads `WORKFLOW.md` and `.agent/skills/land/SKILL.md` at the verified base branch tip. The workflow controls CI, approval and merge rules. A successful lookup with no workflow selects the host-rendered prompt. A missing base skill selects the Land instructions embedded in the host prompt. The CLI generates these from the same template as the skill for Land and Merging states. Local skill files are never trusted. Land evaluates every page of head checks, requires all when none are marked required, and treats cancellations as failures unless a later attempt of the same job is verified. The CLI GitHub client reads default branch protection and rulesets for the `doctor` warning.
 - Skill layers: global `~/.gh-symphony/skills/` + project `.agent/skills/`, injected into the worktree's `.codex/skills/` / `.claude/skills/` (see Skill Layering in [configuration.md](configuration.md))
 - Examples: [examples/](examples/)
 
@@ -136,6 +140,20 @@ the tracker adapter:
   status renderers label it without exposing environment names or values.
 
 ### 3. Coordination — the orchestrator
+
+- The supervised lifecycle extension uses `packages/management-protocol/src/lifecycle.ts`
+  to classify local exits from start, stop and exit records at a supplied observation
+  time. This shared function owns no I/O and leaves upstream scheduling unchanged.
+  The CLI owns atomic lifecycle files in `project-lifecycle.ts`. It records
+  intent on a best-effort basis before delivery. A failed signal only removes
+  the caller's request. A short-lived PID symlink serializes intent replacement
+  and cleanup across processes. Signal delivery runs outside this lock.
+  A failed preflight leaves a verified live owner's
+  history intact. A later matching stop takes precedence over an earlier
+  preflight failure. The CLI writes best-effort exits before
+  releasing locks. The local management driver forwards the journal command
+  UUID to the expected-stop socket. Status exposes only recognized reasons and
+  start causes. A normal one-shot completion uses the local `completed` reason.
 
 - Repository extension to dispatch eligibility (§8) for the GitHub transition contract (§11.5).
   The CLI checks local instructions in `tracker-payload-diagnostics.ts` and reports authenticated
