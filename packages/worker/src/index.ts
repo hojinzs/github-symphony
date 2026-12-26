@@ -54,6 +54,7 @@ import {
   resolveClaudePreflightAuthMode,
   shouldExposeLinearGraphQLTool,
   resolveWorkerRuntimeRoute,
+  selectWorkerWorkflow,
 } from "./runtime-routing.js";
 import { buildCodexTurnInput } from "./codex-turn-input.js";
 import { runWorkerIdentityPreflight } from "./identity-preflight.js";
@@ -566,10 +567,14 @@ async function startAssignedRun() {
       launcherEnv.SYMPHONY_WORKFLOW_PATH ||
       join(launcherEnv.WORKING_DIRECTORY!, "WORKFLOW.md");
     runtimeState.runPhase = "building_prompt";
-    const workflow = parseWorkflowMarkdown(
+    const parsedWorkflow = parseWorkflowMarkdown(
       await readFile(workflowPath, "utf8"),
       launcherEnv,
       { workflowPath }
+    );
+    const workflow = selectWorkerWorkflow(
+      parsedWorkflow,
+      launcherEnv.SYMPHONY_RUNTIME_PROFILE
     );
     runtimeState.runtimeKind = workflow.runtime?.kind ?? "codex-app-server";
     const route = resolveWorkerRuntimeRoute(workflow);

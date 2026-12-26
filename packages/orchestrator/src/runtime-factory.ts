@@ -11,6 +11,7 @@ import {
   prepareAgentChildHome,
   readTrackerSecretEnvironmentNames,
   resolveAgentChildHome,
+  resolveRuntimeByProfile,
   resolveWorkflowRuntimeCommand,
   stageGitUserIdentity,
 } from "@gh-symphony/core";
@@ -154,7 +155,10 @@ export function createWorkflowRuntimeAdapter(
   workflow: WorkflowDefinition,
   context: WorkflowRuntimeFactoryContext
 ): WorkflowRuntimeAdapter {
-  const runtime = workflow.runtime;
+  const runtime = resolveRuntimeByProfile(
+    workflow,
+    context.env?.SYMPHONY_RUNTIME_PROFILE ?? "default"
+  );
 
   if (!runtime) {
     return createCodexRuntimeAdapter(
@@ -178,10 +182,7 @@ export function createWorkflowRuntimeAdapter(
           projectId: context.projectId,
           workingDirectory: context.workingDirectory,
           model: runtime.model,
-          agentCommand: resolveWorkflowRuntimeCommand(
-            workflow.runtime,
-            workflow.codex
-          ),
+          agentCommand: resolveWorkflowRuntimeCommand(runtime, workflow.codex),
           extraEnv: context.env,
           trackerSecretEnvironmentNames: readTrackerSecretEnvironmentNames(
             context.env ?? {}
