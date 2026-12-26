@@ -1562,7 +1562,44 @@ function printDryRunPreview(
   );
 }
 
-// ── Non-interactive mode: WORKFLOW.md only ───────────────────────────────────
+// ── Direct workflow initialization ──────────────────────────────────────────
+
+async function applyInitWorkflow(
+  plan: PlannedFileChange,
+  flags: InitFlags
+): Promise<boolean> {
+  if (plan.status === "update") {
+    if (flags.nonInteractive) {
+      process.stderr.write(
+        `Error: Refusing to overwrite ${plan.path}. Choose a new --output path or move the existing file first.\n`
+      );
+      process.exitCode = 1;
+      return false;
+    }
+    const replace = await abortIfCancelled(
+      p.confirm({
+        message: `Replace existing ${plan.path}?`,
+        initialValue: false,
+      })
+    );
+    if (!replace) {
+      p.cancel("Workflow initialization cancelled.");
+      process.exitCode = 130;
+      return false;
+    }
+  }
+
+  if (!flags.nonInteractive) {
+    await promptLegacyGhSymphonyCleanup(process.cwd());
+  }
+  if (plan.status === "create") {
+    await mkdir(dirname(plan.path), { recursive: true });
+    await writeFile(plan.path, plan.content, { flag: "wx" });
+  } else {
+    await writeWorkflowPlan(plan);
+  }
+  return true;
+}
 
 async function runNonInteractive(
   flags: InitFlags,
@@ -1724,7 +1761,7 @@ async function runNonInteractive(
     return;
   }
 
-  await writeWorkflowPlan(workflowPlan);
+  if (!(await applyInitWorkflow(workflowPlan, flags))) return;
 
   const ecosystemResult = await writeEcosystem({
     cwd: process.cwd(),
@@ -1824,7 +1861,7 @@ async function runLinearNonInteractive(
     return;
   }
 
-  await writeWorkflowPlan(workflowPlan);
+  if (!(await applyInitWorkflow(workflowPlan, flags))) return;
 
   const ecosystemResult = await writeLinearEcosystem({
     cwd: process.cwd(),
@@ -2018,8 +2055,7 @@ async function runInteractiveStandalone(
     return;
   }
 
-  await promptLegacyGhSymphonyCleanup(process.cwd());
-  await writeWorkflowPlan(workflowPlan);
+  if (!(await applyInitWorkflow(workflowPlan, flags))) return;
 
   const ecosystemResult = await writeEcosystem({
     cwd: process.cwd(),

@@ -120,6 +120,11 @@ gh-symphony workflow preview --issue owner/repo#123
 gh-symphony doctor --smoke --issue owner/repo#123
 ```
 
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
+
 The interactive wizard will:
 
 1. Authenticate via `GITHUB_GRAPHQL_TOKEN` or fall back to `gh` CLI

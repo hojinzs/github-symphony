@@ -234,6 +234,34 @@ describe("init command config output", () => {
     );
   });
 
+  it("refuses a customized --output before writing related files", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "cli-init-existing-"));
+    const output = join(configDir, "custom.md");
+    await writeFile(output, "hand-edited");
+    vi.spyOn(process, "cwd").mockReturnValue(configDir);
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await initCommand(
+        [
+          "--non-interactive",
+          "--tracker",
+          "linear",
+          "--linear-project-slug",
+          "symphony-0c79b11b75ea",
+          "--output",
+          output,
+        ],
+        { configDir, verbose: false, json: true, noColor: true }
+      );
+      expect(await readFile(output, "utf8")).toBe("hand-edited");
+      expect(await readdir(configDir)).toEqual(["custom.md"]);
+      expect(process.exitCode).toBe(1);
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining(output));
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("generates a Linear workflow in non-interactive dry-run without GitHub auth", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "cli-init-linear-"));
     const stdout = vi
@@ -1366,7 +1394,7 @@ exit 0
     expect(plan.workflowMd).toContain("Runtime trade-off note:");
   });
 
-  it("prompts for runtime selection and reports preflight during interactive init", async () => {
+  async function prepareInteractiveInit() {
     const configDir = await mkdtemp(join(tmpdir(), "cli-init-runtime-int-"));
     const binDir = join(configDir, "bin");
     await mkdir(binDir, { recursive: true });
@@ -1420,6 +1448,49 @@ exit 0
       .mockResolvedValueOnce("active" as never)
       .mockResolvedValueOnce("terminal" as never);
 
+    return { configDir, stdout };
+  }
+
+  it.each([false, true])(
+    "requires interactive overwrite consent (answer %s)",
+    async (replace) => {
+      const { configDir } = await prepareInteractiveInit();
+      const output = join(configDir, "WORKFLOW.md");
+      await writeFile(output, "custom policy");
+      vi.spyOn(process, "cwd").mockReturnValue(configDir);
+      vi.mocked(p.confirm)
+        .mockReset()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(replace);
+      try {
+        await initCommand(["--output", output], {
+          configDir,
+          verbose: false,
+          json: false,
+          noColor: true,
+        });
+        expect(p.confirm).toHaveBeenCalledWith({
+          message: expect.stringContaining(output),
+          initialValue: false,
+        });
+        expect(process.exitCode).toBe(replace ? undefined : 130);
+        const content = await readFile(output, "utf8");
+        if (replace) {
+          expect(content).toContain("project-1");
+        } else {
+          expect(content).toBe("custom policy");
+          expect(await readdir(configDir)).toEqual(["WORKFLOW.md", "bin"]);
+        }
+      } finally {
+        process.exitCode = undefined;
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it("prompts for runtime selection and reports preflight during interactive init", async () => {
+    const { configDir, stdout } = await prepareInteractiveInit();
     await initCommand(
       ["--dry-run", "--output", join(configDir, "WORKFLOW.md")],
       {
