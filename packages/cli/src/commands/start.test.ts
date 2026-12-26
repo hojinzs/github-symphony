@@ -841,6 +841,55 @@ Handle {{issue.identifier}}.\n`,
     expect(process.exitCode).toBe(1);
   });
 
+  it("records lease loss and consumes old intent at readiness", async () => {
+    const configDir = await createConfigFixture({
+      activeProject: "tenant-a",
+      projects: [createProject("tenant-a", "acme", "platform")],
+    });
+    const directory = join(configDir, "projects", "tenant-a", "lifecycle");
+    await mkdir(directory);
+    const intent = join(directory, "stop-intent.json");
+    await writeFile(intent, "{}");
+    acquireProjectLock.mockResolvedValue({
+      pid: 1234,
+      startedAt: new Date().toISOString(),
+      ownerToken: "owner",
+    });
+    vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    vi.spyOn(process, "kill").mockImplementation(() => process.emit("SIGTERM"));
+    run.mockImplementation(async () => {
+      acquireProjectLock.mock.calls[0]![0].onLeaseLost();
+    });
+    await startModule.default([], baseOptions(configDir));
+    expect(fs.existsSync(intent)).toBe(false);
+    expect(
+      JSON.parse(await readFile(join(directory, "last-exit.json"), "utf8"))
+    ).toMatchObject({
+      instanceId: "shared-telemetry-id",
+      reason: "lease_lost",
+    });
+  });
+
+  it("redacts fatal runtime errors", async () => {
+    const configDir = await createConfigFixture({
+      activeProject: "tenant-a",
+      projects: [createProject("tenant-a", "acme", "platform")],
+    });
+    acquireProjectLock.mockResolvedValue({
+      pid: 1234,
+      startedAt: new Date().toISOString(),
+      ownerToken: "owner",
+    });
+    run.mockRejectedValue(new Error("secret-canary"));
+    await startModule.default(["--once"], baseOptions(configDir));
+    const raw = await readFile(
+      join(configDir, "projects", "tenant-a", "lifecycle", "last-exit.json"),
+      "utf8"
+    );
+    expect(JSON.parse(raw).reason).toBe("fatal_runtime");
+    expect(raw).not.toContain("secret-canary");
+  });
+
   it("supplies the audited OTLP production capability and CLI version", async () => {
     vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     const configDir = await createConfigFixture({
@@ -871,7 +920,7 @@ Handle {{issue.identifier}}.\n`,
       version: 1,
       instanceId: "shared-telemetry-id",
       pid: 1234,
-      processIdentity: "owner-identity",
+      processIdentity: expect.stringMatching(/^[a-f0-9]{64}$/),
       startedAt: expect.any(String),
       startCause: "operator",
       cliVersion: "0.0.20",
@@ -1034,7 +1083,22 @@ Handle {{issue.identifier}}.\n`,
 
     await startModule.default([], baseOptions(configDir));
 
+    expect(
+      JSON.parse(
+        await readFile(
+          join(
+            configDir,
+            "projects",
+            "tenant-a",
+            "lifecycle",
+            "last-exit.json"
+          ),
+          "utf8"
+        )
+      )
+    ).toMatchObject({ reason: "signal", signal: "SIGINT" });
     expect(acquireProjectLock).toHaveBeenCalledWith({
+      onLeaseLost: expect.any(Function),
       runtimeRoot: configDir,
       projectId: "tenant-a",
     });
@@ -1481,6 +1545,20 @@ Handle {{issue.identifier}}.\n`,
     } finally {
       stdout.restore();
     }
+    expect(
+      JSON.parse(
+        await readFile(
+          join(
+            configDir,
+            "projects",
+            "tenant-a",
+            "lifecycle",
+            "last-exit.json"
+          ),
+          "utf8"
+        )
+      ).reason
+    ).toBe("fatal_startup");
     expect(
       stdout.output().match(/OTLP production activation is unsupported/g)
     ).toHaveLength(1);

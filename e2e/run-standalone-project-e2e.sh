@@ -220,7 +220,33 @@ jq -en --argjson pid "$daemon_pid" --slurpfile foreground /tmp/foreground-start.
   \$failure[0].reason == \"fatal_startup\" and
   (\$failure[0] | has(\"instanceId\") | not) and
   \$failure[0].diagnostic.code == \"workflow_validation_error\""
+# Kill the stopper after writing intent, immediately before the forced signal.
+lifecycle=$(dirname "$start_file")
+cat >/tmp/crash-stopper.cjs <<EOF
+const kill = process.kill;
+process.kill = (pid, signal) => {
+  if (signal === "SIGKILL") process.exit(77);
+  return kill(pid, signal);
+};
+EOF
+crash_status=0
+node --require /tmp/crash-stopper.cjs /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" project stop --force --project-dir "$PROJECT_ROOT/project-beta" || crash_status=$?
+test "$crash_status" = 77
+kill -0 "$daemon_pid"
+echo "reached: SL02 interrupted force stop"
+jq -e ".force and (has(\"signaledAt\") | not)" "$lifecycle/stop-intent.json"
 node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" project stop --project-dir "$PROJECT_ROOT/project-beta"
+for attempt in {1..100}; do
+  if jq -e ".instanceId == \"$(jq -r .instanceId "$start_file")\"" "$lifecycle/last-exit.json" >/dev/null 2>&1; then break; fi
+  sleep 0.1
+done
+echo "reached: SL02 lifecycle assertions"
+jq -en --slurpfile start "$start_file" --slurpfile intent "$lifecycle/stop-intent.json" --slurpfile exit "$lifecycle/last-exit.json" "
+  \$intent[0].target.instanceId == \$start[0].instanceId and
+  \$intent[0].requestedBy == \"local-cli\" and
+  (\$intent[0].signaledAt | type) == \"string\" and
+  \$exit[0].instanceId == \$start[0].instanceId and
+  \$exit[0].reason == \"operator_stop\" and \$exit[0].signal == \"SIGTERM\""
 rm -rf "$CONFIG_DIR/projects/$broken_id"
 
 cat > "$FIXTURE" <<EOF

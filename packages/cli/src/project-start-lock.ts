@@ -35,10 +35,12 @@ export async function acquireProjectStartLocks(input: {
   runtimeRoot: string;
   projectId: string;
   projectDir?: string;
+  onLeaseLost?: () => void;
 }): Promise<ProjectStartLocks> {
   if (!input.projectDir) {
     return {
       projectLock: await acquireProjectLock({
+        onLeaseLost: input.onLeaseLost,
         runtimeRoot: input.runtimeRoot,
         projectId: input.projectId,
       }),
@@ -49,6 +51,7 @@ export async function acquireProjectStartLocks(input: {
     projectDir: input.projectDir,
   });
   const identityLock = await acquireProjectLock({
+    onLeaseLost: input.onLeaseLost,
     runtimeRoot: identity.runtimeRoot,
     projectId: identity.projectId,
     projectLabel: identity.canonicalProjectDir,
@@ -58,6 +61,7 @@ export async function acquireProjectStartLocks(input: {
 
   try {
     const projectLock = await acquireProjectLock({
+      onLeaseLost: input.onLeaseLost,
       runtimeRoot: input.runtimeRoot,
       projectId: input.projectId,
     });

@@ -32,6 +32,12 @@ import {
   stopExpectedTarget,
   type ExpectedStopContext,
 } from "./expected-stop.js";
+import { recordWorkflowFailure } from "./local-project-runtime.js";
+import {
+  lifecycleStatus,
+  signalWithIntent,
+  fingerprint,
+} from "./project-lifecycle.js";
 import stopCommand from "./commands/stop.js";
 
 let root: string;
@@ -138,6 +144,156 @@ describe("expected-target local stop", () => {
     );
     expect(process.kill).not.toHaveBeenCalled();
     await assertRecordsPreserved();
+  });
+
+  it("persists agent command provenance through the socket", async () => {
+    server = await startExpectedStopServer(context);
+    const commandId = crypto.randomUUID();
+    expect(await stopExpectedTarget(context, { ...target, commandId })).toBe(
+      "signal_sent"
+    );
+    const raw = await readFile(
+      join(root, "projects", "fixture", "lifecycle", "stop-intent.json"),
+      "utf8"
+    );
+    expect(JSON.parse(raw)).toMatchObject({
+      requestedBy: "agent",
+      commandId,
+      signaledAt: expect.any(String),
+    });
+    expect(raw).not.toContain(target.processIdentity);
+  });
+
+  it.each(["ENOSPC", "EROFS"])("warns and still signals on %s", (code) => {
+    vi.spyOn(fs, "writeFileSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("secret-canary"), { code });
+    });
+    const signal = vi.fn();
+    signalWithIntent(root, target, code === "ENOSPC", signal);
+    expect(signal).toHaveBeenCalledOnce();
+    expect(process.stderr.write).toHaveBeenCalledWith(
+      expect.stringContaining("Attempting stop anyway")
+    );
+    expect(process.stderr.write).not.toHaveBeenCalledWith(
+      expect.stringContaining("secret-canary")
+    );
+  });
+
+  it("recovers a crashed intent writer and unlocks before signaling", () => {
+    const lock = join(root, "stop-intent.json.lock");
+    fs.symlinkSync("42", lock);
+    vi.mocked(process.kill).mockImplementationOnce(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    signalWithIntent(root, target, true, () => {
+      expect(fs.readdirSync(root)).not.toContain("stop-intent.json.lock");
+    });
+    expect(process.kill).toHaveBeenCalledWith(42, 0);
+    expect(fs.readdirSync(root)).not.toContain("stop-intent.json.lock");
+    expect(
+      JSON.parse(fs.readFileSync(join(root, "stop-intent.json"), "utf8"))
+        .signaledAt
+    ).toEqual(expect.any(String));
+  });
+
+  it("keeps a concurrent confirmation when delivery fails", () => {
+    const path = join(root, "stop-intent.json");
+    const fail = () => {
+      throw new Error("superseded");
+    };
+    expect(() =>
+      signalWithIntent(root, target, true, () => {
+        signalWithIntent(root, target, true, () => {});
+        fail();
+      })
+    ).toThrow("superseded");
+    expect(() => signalWithIntent(root, target, true, fail)).toThrow(
+      "superseded"
+    );
+    expect(JSON.parse(fs.readFileSync(path, "utf8")).signaledAt).toEqual(
+      expect.any(String)
+    );
+  });
+
+  it("does not record a failed second start as the live owner's exit", async () => {
+    await recordWorkflowFailure(
+      root,
+      "fixture",
+      undefined,
+      new Error("invalid")
+    );
+    expect(
+      fs.existsSync(
+        join(root, "projects", "fixture", "lifecycle", "last-exit.json")
+      )
+    ).toBe(false);
+  });
+
+  it("reports a confirmed force stop instead of a previous instance's exit", async () => {
+    await writeFile(
+      join(root, "start.json"),
+      JSON.stringify({
+        version: 1,
+        instanceId: "current",
+        pid: target.pid,
+        processIdentity: fingerprint(target.processIdentity),
+      })
+    );
+    await writeFile(
+      join(root, "last-exit.json"),
+      JSON.stringify({ version: 1, instanceId: "old", reason: "lease_lost" })
+    );
+    expect(lifecycleStatus(root).lastExitReason).toBeUndefined();
+    signalWithIntent(root, target, true, () => {});
+    expect(lifecycleStatus(root).lastExitReason).toBe("operator_stop");
+  });
+
+  it("writes force intent before delivery, cleans up EPERM and confirms success", async () => {
+    const dir = join(root, "projects", "fixture");
+    await writeFile(
+      join(dir, "project.json"),
+      JSON.stringify({
+        projectId: "fixture",
+        slug: "fixture",
+        projectDir: root,
+        workspaceDir: root,
+        tracker: { adapter: "file", bindingId: "fixture" },
+      })
+    );
+    const path = join(dir, "lifecycle", "stop-intent.json");
+    const stop = () =>
+      stopCommand(["--force"], {
+        configDir: root,
+        projectId: "fixture",
+        invocation: "project",
+        verbose: false,
+        json: false,
+        noColor: true,
+      });
+    let before;
+    vi.mocked(process.kill).mockImplementation((_, signal) => {
+      if (signal === "SIGKILL") {
+        before = JSON.parse(fs.readFileSync(path, "utf8"));
+        throw Object.assign(new Error("denied"), { code: "EPERM" });
+      }
+      return true;
+    });
+    await stop();
+    expect(before).toMatchObject({ force: true, requestedBy: "local-cli" });
+    expect(before).not.toHaveProperty("signaledAt");
+    expect(fs.existsSync(path)).toBe(false);
+    vi.mocked(process.kill).mockReturnValue(true);
+    probes.identity
+      .mockReturnValueOnce(target.processIdentity)
+      .mockReturnValueOnce("replacement");
+    vi.mocked(process.kill).mockClear();
+    await stop();
+    expect(process.kill).not.toHaveBeenCalledWith(target.pid, "SIGKILL");
+    expect(fs.existsSync(path)).toBe(false);
+    await stop();
+    expect(JSON.parse(await readFile(path, "utf8")).signaledAt).toEqual(
+      expect.any(String)
+    );
   });
 
   it("delivers graceful self-signal through a verified socket and retains all records", async () => {
