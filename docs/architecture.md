@@ -74,7 +74,8 @@ the tracker adapter:
   coverage for this attribution boundary.
 - **Configuration and execution** — CLI `doctor --fix` reuses the managed project
   check’s recovery choice. A lost local cache with valid policy goes through
-  `project start --once`. Setup requires explicit consent to replace policy.
+  `project start --once`. Doctor leaves invalid policy for manual repair. Setup requires
+  explicit consent to replace policy.
 - **Configuration and integration:** `packages/cli/src/commands/doctor.ts`
   selects the Linear adapter for standalone `doctor --smoke` reads without a
   GitHub Project binding. This provider selection is focused-test coverage;

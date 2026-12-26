@@ -1822,6 +1822,79 @@ Prompt body`
     }
   );
 
+  it("leaves invalid custom policy for manual repair after losing project.json", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const configDir = join(repoDir, "config");
+    const cache = projectConfigDir(
+      configDir,
+      standaloneProjectId(await realpath(repoDir))
+    );
+    await mkdir(cache, { recursive: true });
+    await writeFile(join(cache, "status.json"), "{}");
+    const path = join(repoDir, "WORKFLOW.md");
+    const custom = "---\ntracker: [\n---\nKeep this policy.";
+    await writeFile(path, custom);
+    const spawnSync = vi.fn().mockReturnValue({ status: 1 });
+    const stdout = captureWrites(process.stdout);
+    try {
+      await withCwd(repoDir, () =>
+        runDoctorCommand(
+          ["--fix"],
+          baseOptions(configDir),
+          authDependencies({
+            pathEnv,
+            spawnSync,
+            stdinIsTTY: true,
+            stdoutIsTTY: true,
+            cliArgv: ["node", "cli.js"],
+          })
+        )
+      );
+    } finally {
+      stdout.restore();
+    }
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(stdout.output()).toContain("workflow_validation_error");
+    expect(stdout.output()).not.toContain("workflow init");
+    expect(await readFile(path, "utf8")).toBe(custom);
+  });
+
+  it("prints the selected folder for manual recovery from another project", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const target = join(repoDir, "other project");
+    await mkdir(target);
+    await writeFile(
+      join(target, "WORKFLOW.md"),
+      await readFile(join(repoDir, "WORKFLOW.md"))
+    );
+    const configDir = join(repoDir, "config");
+    const spawnSync = vi.fn();
+    const stdout = captureWrites(process.stdout);
+    try {
+      await withCwd(repoDir, () =>
+        runDoctorCommand(
+          ["--fix", "--project-dir", target],
+          baseOptions(configDir),
+          authDependencies({
+            pathEnv,
+            spawnSync,
+            stdinIsTTY: true,
+            stdoutIsTTY: true,
+            cliArgv: ["node", "cli.js"],
+          })
+        )
+      );
+    } finally {
+      stdout.restore();
+    }
+    const command = `gh-symphony --config ${configDir} project start --once --project-dir '${target}'`;
+    expect(stdout.output()).toContain(`Command: ${command}`);
+    expect(stdout.output()).toContain(`Fix: Run ${command}`);
+    expect(stdout.output()).not.toContain("Interactive terminal not available");
+    expect(stdout.output()).toContain("may start workers");
+    expect(spawnSync).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
     "recovers lost project.json with custom policy (json: %s)",
     async (json) => {
