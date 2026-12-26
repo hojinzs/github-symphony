@@ -265,7 +265,10 @@ including `default` and unused profiles. Look for `details.profile` in
 A missing prerequisite fails `doctor`. Workflow validation reports it as
 `warn` and exits successfully when the workflow itself is valid. Doctor uses
 the managed project environment. Validation reads `.env` beside the workflow.
-Process variables take precedence. Relative executable paths resolve from
+Process variables take precedence except for `CODEX_HOME`, which uses the
+first nonblank value from the project file and then the shell. A key in the
+shell alone can pass diagnostics even if the worker never receives it.
+Relative executable paths resolve from
 the workflow directory. Single-runtime doctor output is unchanged.
 
 Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`

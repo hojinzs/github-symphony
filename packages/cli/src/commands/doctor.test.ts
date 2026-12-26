@@ -4504,7 +4504,11 @@ runtimes:
 Prompt
 `
     );
-    const exec = vi.fn(() => "1.0");
+    const exec = vi.fn((command: string) => {
+      if (command === agent)
+        throw Object.assign(new Error("slow"), { code: "ETIMEDOUT" });
+      return "1.0";
+    });
     const report = await withCwd(repoDir, () =>
       runDoctorDiagnostics(
         baseOptions(join(repoDir, "missing")),
@@ -4522,6 +4526,10 @@ Prompt
         .filter((c) => c.id === "claude_binary")
         .map((c) => c.details?.profile)
     ).toEqual(["default", "review"]);
+    expect(report.checks.find((c) => c.id === "claude_binary")).toMatchObject({
+      status: "fail",
+      summary: expect.stringContaining("timed out"),
+    });
     expect(exec).toHaveBeenCalledWith(
       agent,
       ["--version"],
@@ -4546,7 +4554,7 @@ runtime:
 runtimes:
   ship:
     kind: codex-app-server
-    command: ${join(pathEnv, "fake-agent")}
+    command: ${join(pathEnv, "fake-agent")} app-server
 ---
 Prompt
 `
@@ -4622,6 +4630,10 @@ runtimes:
     command: ${join(pathEnv, "fake-agent")}
     isolation:
       bare: true
+  strict-args:
+    kind: claude-print
+    command: ${join(pathEnv, "fake-agent")}
+    args: [--bare]
 ---
 Prompt
 `
@@ -4640,7 +4652,7 @@ Prompt
           doctor.checks
             .filter((c) => c.id === "runtime_auth")
             .map((c) => c.status)
-        ).toEqual(["pass", "fail"]);
+        ).toEqual(["pass", "fail", "fail"]);
         expect(JSON.stringify(doctor)).not.toContain("dummy-token");
       } finally {
         vi.unstubAllEnvs();
@@ -4669,7 +4681,7 @@ runtimes:
 Prompt
 `
     );
-    const diagnose = () =>
+    const diagnose = (platform: NodeJS.Platform = "linux") =>
       withCwd(repoDir, () =>
         runDoctorDiagnostics(baseOptions(configDir), [], {
           ...authDependencies(),
@@ -4683,7 +4695,7 @@ Prompt
           }),
           getProjectDetail: (async () =>
             createProjectDetail() as never) as never,
-          platform: "linux",
+          platform,
           execFileSync: (() => "1.0") as never,
           pathEnv,
         })
@@ -4693,7 +4705,7 @@ Prompt
       `HOME=${repoDir}\nCODEX_HOME=${configDir}\n`
     );
     vi.stubEnv("HOME", undefined);
-    vi.stubEnv("CODEX_HOME", undefined);
+    vi.stubEnv("CODEX_HOME", repoDir);
     for (const key of [
       "CLAUDE_CODE_OAUTH_TOKEN",
       "ANTHROPIC_AUTH_TOKEN",
@@ -4706,6 +4718,21 @@ Prompt
     vi.stubEnv("AWS_PROFILE", "profile-only");
     vi.stubEnv("OPENAI_API_KEY", undefined);
     try {
+      const claudeStatus = async (platform: NodeJS.Platform) =>
+        (await diagnose(platform)).checks.find(
+          (check) =>
+            check.id === "runtime_auth" && check.details?.profile === "review"
+        )?.status;
+      expect(await claudeStatus("darwin")).toBe("warn");
+      for (const flag of [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+      ]) {
+        vi.stubEnv(flag, "1");
+        expect(await claudeStatus("linux")).toBe("warn");
+        vi.stubEnv(flag, undefined);
+      }
       const missing = await diagnose();
       expect(
         missing.checks
@@ -4733,6 +4760,9 @@ Prompt
         join(repoDir, ".claude", ".credentials.json"),
         JSON.stringify({ claudeAiOauth: { accessToken: "private-claude" } })
       );
+      vi.stubEnv("CODEX_HOME", " ");
+      expect((await diagnose()).ok).toBe(true);
+      vi.stubEnv("CODEX_HOME", repoDir);
       const ready = await diagnose();
       expect(
         ready.checks.filter((c) => c.id === "runtime_auth").map((c) => c.status)

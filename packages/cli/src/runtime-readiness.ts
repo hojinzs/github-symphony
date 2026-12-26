@@ -149,7 +149,10 @@ export async function checkRuntimeProfiles(
     ...workflow.runtimeProfiles,
   })) {
     const command = runtime?.command ?? workflow.agentCommand;
-    const executable = runtime ? command : resolveRuntimeCommandBinary(command);
+    const executable =
+      runtime?.kind === "claude-print" || runtime?.kind === "custom"
+        ? command
+        : resolveRuntimeCommandBinary(command);
     const binary = await checkRuntimeCommand(
       command,
       deps,

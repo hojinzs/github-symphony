@@ -45,6 +45,8 @@ export type ClaudePreflightOptions = {
   command?: string;
   /** Structured runtime commands are literal executable paths. */
   executable?: string;
+  /** Only diagnostics opt into a deadline for --version. */
+  versionTimeoutMs?: number;
   includeMcpConfig?: boolean;
   includeGhAuth?: boolean;
   /**
@@ -76,7 +78,9 @@ export async function runClaudePreflight(
     "claude";
   const checks: ClaudePreflightCheck[] = [];
 
-  checks.push(checkClaudeBinary(command, options.cwd, deps));
+  checks.push(
+    checkClaudeBinary(command, options.cwd, deps, options.versionTimeoutMs)
+  );
   checks.push(checkClaudeAuthentication(env, options));
   if (options.includeMcpConfig !== false)
     checks.push(await checkWorkspaceMcpConfig(options.cwd, deps));
@@ -142,15 +146,18 @@ function fail(
 function checkClaudeBinary(
   command: string,
   cwd: string,
-  deps: Pick<ClaudePreflightDependencies, "execFileSync" | "platform">
+  deps: Pick<ClaudePreflightDependencies, "execFileSync" | "platform">,
+  versionTimeoutMs?: number
 ): ClaudePreflightCheck {
   const executable = resolveExecutableCommand(command, cwd);
   try {
     const locatedPath = locateClaudeBinary(executable, cwd, deps);
     const version = deps
       .execFileSync(executable, ["--version"], {
-        timeout: 5000,
-        killSignal: "SIGKILL",
+        ...(versionTimeoutMs !== undefined && {
+          timeout: versionTimeoutMs,
+          killSignal: "SIGKILL" as const,
+        }),
         encoding: "utf8",
         cwd,
         stdio: ["pipe", "pipe", "pipe"],
@@ -167,6 +174,18 @@ function checkClaudeBinary(
       { command: executable, path: locatedPath, version }
     );
   } catch (error) {
+    if (
+      versionTimeoutMs !== undefined &&
+      (error as NodeJS.ErrnoException)?.code === "ETIMEDOUT"
+    ) {
+      return fail(
+        "claude_binary",
+        "Claude CLI binary",
+        `${executable} --version timed out after ${versionTimeoutMs} ms.`,
+        "Check how long the Claude CLI takes to start and retry doctor.",
+        { command: executable, timeoutMs: versionTimeoutMs }
+      );
+    }
     return fail(
       "claude_binary",
       "Claude CLI binary",

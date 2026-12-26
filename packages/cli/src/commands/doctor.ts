@@ -285,6 +285,7 @@ const DEFAULT_DEPENDENCIES: DoctorDependencies = {
 };
 
 const MINIMUM_NODE_MAJOR = 24;
+const CLAUDE_VERSION_TIMEOUT_MS = 5000;
 const MINIMUM_NODE_VERSION = `v${MINIMUM_NODE_MAJOR}.0.0`;
 const DOCTOR_USAGE =
   "Usage: gh-symphony doctor [--project-id <project-id>] [--project-dir <path>] [--fix] [--otlp-probe] [--smoke] [--issue <owner/repo#number|TEAM-123>] [--bundle [path]]";
@@ -2192,6 +2193,7 @@ export async function runDoctorDiagnostics(
             cwd,
             env: workflowEnv,
             executable: runtime?.command,
+            versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
             command: parsed.agentCommand,
             includeMcpConfig,
             authMode: runtime?.isolation.bare
@@ -2717,6 +2719,7 @@ export async function runDoctorDiagnostics(
         {
           cwd: process.cwd(),
           env: process.env,
+          versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
           command: resolveClaudeCommandBinary(workflow.command) ?? undefined,
           includeGhAuth: false,
         },
