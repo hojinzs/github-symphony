@@ -120,6 +120,11 @@ gh-symphony workflow preview --issue owner/repo#123
 gh-symphony doctor --smoke --issue owner/repo#123
 ```
 
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
+
 The interactive wizard will:
 
 1. Authenticate via `GITHUB_GRAPHQL_TOKEN` or fall back to `gh` CLI
@@ -549,6 +554,13 @@ for private clones, and dispatch verifies that it leaves
 `SYMPHONY_ASSIGNED_BRANCH` checked out. Re-running `workflow init` migrates the
 exact legacy generated no-op hook to the population script while preserving any
 customized hook.
+
+If you customized `WORKFLOW.md`, run `gh-symphony workflow init` from the
+project root with your usual options and `--output WORKFLOW.new.md`. Choose
+an unused filename. This lets init upgrade the legacy hook and install missing
+skills while keeping your workflow intact. Compare the new file with
+`WORKFLOW.md`, then remove it when you're done. Refusing replacement stops
+init before it updates hooks or skills.
 
 A running daemon defensively re-reads and resolves `WORKFLOW.md` at every
 reconciliation tick, so valid edits need no restart and apply at the next tick.

@@ -440,6 +440,11 @@ retained in plaintext cache metadata. An explicit `--config <dir>` is exported
 to `GH_SYMPHONY_CONFIG_DIR` for the process so spawned workers use the same
 directory as the rest of the CLI state.
 
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
+
 `gh-symphony workflow init` creates the referenced
 `hooks/after_create.sh` as an executable file. A manually assembled standalone
 folder must copy it, provide its own executable file, or symlink the configured
