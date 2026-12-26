@@ -710,6 +710,10 @@ report the installed package version; source-built features may precede the
 published npm release. After upgrading, check that version and restart existing
 daemons as described in the [CLI migration note](#repository-command-migration).
 
+If a daemon stops while restarting a queued retry, the next start resumes it
+without counting the interruption as a failure. This also recovers retries
+left stuck by earlier versions. You can leave the issue in its current state.
+
 ```text
 gh-symphony
   setup

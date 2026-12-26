@@ -302,6 +302,48 @@ cat > "$FIXTURE" <<EOF
 ]
 EOF
 
+# Stop a continuation inside before_run, then restart with the same files.
+retry="$PROJECT_ROOT/project-retry"
+write_project "$retry" alpha
+jq ".[0:1]" "$FIXTURE" > /tmp/retry-issues.json
+sed -i "s/STUB_SCENARIO=happy/STUB_SCENARIO=retry-attempt/" "$retry/.env"
+sed -i "/^agent:/i polling:\\n  interval_ms: 1000" "$retry/WORKFLOW.md"
+sed -i "/^hooks:/a\  before_run: $retry/hooks/retry.sh" "$retry/WORKFLOW.md"
+echo "retry_attempt={{attempt}}." >> "$retry/WORKFLOW.md"
+cat > "$retry/hooks/retry.sh" <<\EOF
+#!/bin/bash
+if test -f /tmp/retry-first && ! test -f /tmp/retry-stopped; then
+  touch /tmp/retry-stopped
+  sleep 5
+fi
+touch /tmp/retry-first
+EOF
+chmod +x "$retry/hooks/retry.sh"
+start_retry() {
+  (cd "$retry" && unset STUB_SCENARIO && exec env GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/tmp/retry-issues.json \
+    node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-retry" project start >> /tmp/retry.log 2>&1) &
+  retry_pid=$!
+}
+start_retry
+for _ in $(seq 1 40); do
+  test -f /tmp/retry-stopped && break
+  sleep 1
+done
+test -f /tmp/retry-stopped || { cat /tmp/retry.log; exit 1; }
+kill -KILL "$retry_pid"
+wait "$retry_pid" || true
+start_retry
+for _ in $(seq 1 40); do
+  jq -e ".[0].state == \"Done\"" /tmp/retry-issues.json >/dev/null && break
+  sleep 1
+done
+cat /tmp/retry.log
+echo "reached: interrupted retry completion, worker count and failure budget"
+jq -e ".[0].state == \"Done\"" /tmp/retry-issues.json
+test "$(find "$CONFIG_DIR-retry" -name worker.log | wc -l)" -eq 2
+jq -e "length == 1 and .[0].failureRetryCount == 0" "$CONFIG_DIR-retry"/projects/*/issues.json
+kill "$retry_pid"
+
 # Two Ready issues, one slot. Preserve dirty work across an account pause.
 limited="$PROJECT_ROOT/project-limited"
 write_project "$limited" alpha
