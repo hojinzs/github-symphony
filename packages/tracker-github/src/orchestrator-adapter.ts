@@ -471,7 +471,8 @@ async function fetchProjectIssueStatesByIds(
   return fetchGithubIssueStatesByIds(
     trackerConfig,
     [...issueIds],
-    dependencies.fetchImpl
+    dependencies.fetchImpl,
+    { allowPartialStateRefresh: dependencies.allowPartialStateRefresh }
   );
 }
 

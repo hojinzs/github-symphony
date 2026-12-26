@@ -120,6 +120,11 @@ gh-symphony workflow preview --issue owner/repo#123
 gh-symphony doctor --smoke --issue owner/repo#123
 ```
 
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
+
 The interactive wizard will:
 
 1. Authenticate via `GITHUB_GRAPHQL_TOKEN` or fall back to `gh` CLI
@@ -155,6 +160,8 @@ Examples of generated validation guidance include `make test`, `just build`, `uv
 
 ### Customizing Agent Behavior
 
+Set `runtime.model` in `WORKFLOW.md` to select a model. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
+
 `gh-symphony workflow init` generates skill files under `.codex/skills/` (or `.claude/skills/` for Claude Code). These skills define how the AI agent handles commits, pushes, pulls, and project status transitions. The generated `/land` skill gives merged PRs precedence over failure classification and treats review threads created before a qualifying approval on the current PR head as absorbed by that approval. Ready-state review classification remains policy owned by the project folder's `WORKFLOW.md`; it is not part of the Land-triggered skill. The generated `/gh-symphony` skill includes `references/` files that can be customized or extended without adding CLI flags.
 
 You can further customize the agent's behavior by editing `WORKFLOW.md` — this is the policy layer that controls what the agent does at each workflow phase.
@@ -163,7 +170,10 @@ Pickup-label eligibility comparison is case-insensitive and ignores surrounding
 whitespace: `Agent`, `agent`, and `" AGENT "` are the same label. Do not use
 labels that differ only by case or outer whitespace as separate pickup gates.
 
-### Codex approval and turn timeout posture
+### Codex model, approval and turn timeout
+
+Set `runtime.model` in `WORKFLOW.md` to select a model for `codex-app-server`.
+Omit it if `runtime.args` already selects a model.
 
 Codex workflows support only `codex.approval_policy: never`. The runtime has no
 operator-approval handler, so `on-request` and `untrusted` are rejected during
@@ -416,9 +426,11 @@ Run `gh-symphony project status --project-dir <path>` to list issues that
 exhausted their failure retries. After fixing the cause, move the issue to
 Backlog and wait for its warning to clear before returning it to Ready.
 
+A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
+
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
-If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. Every 15 minutes, one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
+If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 
@@ -542,6 +554,13 @@ for private clones, and dispatch verifies that it leaves
 `SYMPHONY_ASSIGNED_BRANCH` checked out. Re-running `workflow init` migrates the
 exact legacy generated no-op hook to the population script while preserving any
 customized hook.
+
+If you customized `WORKFLOW.md`, run `gh-symphony workflow init` from the
+project root with your usual options and `--output WORKFLOW.new.md`. Choose
+an unused filename. This lets init upgrade the legacy hook and install missing
+skills while keeping your workflow intact. Compare the new file with
+`WORKFLOW.md`, then remove it when you're done. Refusing replacement stops
+init before it updates hooks or skills.
 
 A running daemon defensively re-reads and resolves `WORKFLOW.md` at every
 reconciliation tick, so valid edits need no restart and apply at the next tick.

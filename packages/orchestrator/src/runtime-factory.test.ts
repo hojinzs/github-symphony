@@ -141,6 +141,27 @@ describe("createWorkflowRuntimeAdapter", () => {
     expect(plan?.args).toEqual(["app-server", "--model", "gpt-5"]);
   });
 
+  it("appends the configured Codex model as one escaped override", async () => {
+    const workflow = parseWorkflow(String.raw`runtime:
+  kind: codex-app-server
+  command: codex
+  args: [app-server, --analytics-default-enabled]
+  model: 'team "a"\fast'
+`);
+    const adapter = createWorkflowRuntimeAdapter(workflow, {
+      projectId: "project-1",
+      workingDirectory: await createTempWorkspace(),
+    }) as CodexRuntimeAdapter;
+    await adapter.prepare();
+
+    expect(adapter.getPreparedPlan()?.args).toEqual([
+      "app-server",
+      "--analytics-default-enabled",
+      "-c",
+      String.raw`model="team \"a\"\\fast"`,
+    ]);
+  });
+
   it("uses the default codex-app-server command when runtime command is absent", async () => {
     const workingDirectory = await createTempWorkspace();
     const workflow = parseWorkflow(`runtime:
@@ -161,7 +182,7 @@ describe("createWorkflowRuntimeAdapter", () => {
     expect(plan?.args).toEqual(["app-server"]);
   });
 
-  it("creates a claude-print adapter with isolation argv context", async () => {
+  it.each(["sonnet", null])("Claude argv and model %s", async (model) => {
     const calls: Array<ReadonlyArray<string>> = [];
     const { child, stdout, stderr } = createStubChild();
     const spawnImpl: SpawnLike = (_command, args) => {
@@ -176,6 +197,7 @@ describe("createWorkflowRuntimeAdapter", () => {
     const workflow = parseWorkflow(`runtime:
   kind: claude-print
   command: claude
+  ${model ? `model: ${model}` : ""}
   args:
     - -p
     - --verbose
@@ -208,6 +230,7 @@ describe("createWorkflowRuntimeAdapter", () => {
       "--include-partial-messages",
       "--permission-mode",
       "bypassPermissions",
+      ...(model ? ["--model", model] : []),
       "--bare",
       "--strict-mcp-config",
       "--mcp-config",
@@ -256,6 +279,40 @@ describe("createWorkflowRuntimeAdapter", () => {
       "bypassPermissions",
     ]);
   });
+
+  it.each(["selected", null])(
+    "uses only the configured custom model %s",
+    async (model) => {
+      const workflow = parseWorkflow(`runtime:
+  kind: custom
+  command: node
+  ${model ? `model: ${model}` : ""}
+  isolation:
+    inherit_environment: true
+`);
+      const { child, stdout, stderr } = createStubChild();
+      let env: NodeJS.ProcessEnv | undefined;
+      const adapter = createWorkflowRuntimeAdapter(workflow, {
+        projectId: "project-1",
+        workingDirectory: await createTempWorkspace(),
+        env: { SYMPHONY_AGENT_MODEL: "host" },
+        claudeDependencies: {
+          spawnImpl: (_command, _args, options) => {
+            env = options.env;
+            queueMicrotask(() => {
+              stdout.end();
+              stderr.end();
+              child.emit("close", 0, null);
+            });
+            return child;
+          },
+        },
+      });
+      await adapter.spawnTurn({ prompt: "test" });
+      if (model) expect(env?.SYMPHONY_AGENT_MODEL).toBe(model);
+      else expect(env).not.toHaveProperty("SYMPHONY_AGENT_MODEL");
+    }
+  );
 
   it("creates a custom adapter that spawns command and args exactly", async () => {
     const workspace = await createTempWorkspace();

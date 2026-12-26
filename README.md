@@ -429,6 +429,11 @@ The interactive wizard will:
 
 Project discovery is pagination-aware for larger GitHub accounts, so personal projects, organization pages, and organization-owned projects are fetched across multiple API pages before selection. If the CLI hits a discovery safety cap, it keeps the partial list and prints a warning before you choose a board.
 
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
+
 `gh-symphony workflow init --dry-run` resolves the same generated outputs, shows whether each path would be created, updated, or left unchanged, and prints the detected environment inputs that shaped the preview.
 
 Those detected inputs are also threaded into the generated artifacts themselves: `WORKFLOW.md` and the runtime skill templates include repository-aware validation guidance based on the detected package manager, monorepo shape, and explicit validation entry points when present.
@@ -460,6 +465,8 @@ branch becomes available for pull-request creation during the same run. Worker
 exit repeats the same fast-forward-only transport as a backstop.
 
 You can further customize the agent's behavior by editing `WORKFLOW.md` or by adding repository-specific reference markdown under the `/gh-symphony` skill's `references/` directory. `WORKFLOW.md` remains the policy layer that controls what the agent does at each workflow phase.
+
+For Codex, set `runtime.model` in the project’s `WORKFLOW.md` to select the model at launch. Omit it to keep the existing command arguments. See [runtime configuration](docs/configuration.md#runtime-profile-validation).
 
 > Currently supported runtimes: **[Codex CLI](https://developers.openai.com/codex/cli/)** and **[Claude Code](https://code.claude.com/docs/en/quickstart)**. The selected runtime command must be installed and authenticated before `gh-symphony project start --project-dir <path>` can dispatch worker runs.
 
@@ -698,11 +705,13 @@ instead of failing the export.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
-If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. Every 15 minutes, one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
+If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 
 ### Project Runtime
+
+Set `runtime.model` in `WORKFLOW.md` to select a model. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
 `gh-symphony setup` generates `WORKFLOW.md` and its support files in the cwd project folder. `project start --project-dir <path>` derives and refreshes runtime configuration from that folder on every start.
 
@@ -1102,6 +1111,13 @@ Running `gh-symphony workflow init` again automatically replaces only the exact
 legacy generated no-op `hooks/after_create.sh`. Customized hook files remain
 untouched.
 
+If you customized `WORKFLOW.md`, run `gh-symphony workflow init` from the
+project root with your usual options and `--output WORKFLOW.new.md`. Choose
+an unused filename. This lets init upgrade the legacy hook and install missing
+skills while keeping your workflow intact. Compare the new file with
+`WORKFLOW.md`, then remove it when you're done. Refusing replacement stops
+init before it updates hooks or skills.
+
 Existing workspaces created as linked worktrees remain reusable, but their Git
 metadata still depends on the legacy bare cache. Keep that cache in place until
 those workspaces finish or remove the workspaces explicitly so the next
@@ -1151,6 +1167,11 @@ when that state is inactive. A round trip between polls can go unnoticed.
 Healthy continuations and runs that exhaust connection or timeout retries
 before acquiring their first turn lease leave the failure budget unchanged.
 Workers retry a lease twice on transport failure. A denial ends the run immediately.
+
+If GitHub cannot return an issue or its Project status is empty,
+`gh-symphony project status` lists skipped workspace refreshes. The poll
+preserves the affected workspace and retry count while processing readable
+issues.
 
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes

@@ -139,6 +139,9 @@ issue, state, failure count, and recovery hint. A poll that observes a different
 state clears the suppression and persists a zero count before redispatch.
 For example, leave an issue in Backlog until its warning disappears before
 returning it to Ready. Missing tracker results do not reset the budget.
+A missing GitHub Project state field or inaccessible node during workspace
+refresh also leaves the affected budget unchanged. Check the skipped items
+in `project status` before moving the issue back to Ready.
 Rate-limited retry and worker-exit reads preserve the attempt and failure
 count. The next read uses the provider's retry deadline (including
 `Retry-After`). If none is supplied, the primary reset applies only when
@@ -204,8 +207,10 @@ only and does not expose its entries to the coding-agent child.
 ### Runtime profile validation
 
 The workflow loader validates named profiles as a repository extension. Dispatch
-still uses the top-level `runtime` or the legacy `codex` settings. State routing,
-model selection and per-profile limits have no execution effect yet.
+still uses the top-level `runtime` or the legacy `codex` settings. State routing
+and per-profile limits have no execution effect yet. For `codex-app-server`,
+a top-level `runtime.model` appends `-c` and one quoted `model="<value>"`
+argument to the launch command. Omitting it preserves the command arguments.
 
 ```yaml
 runtime:
@@ -224,10 +229,19 @@ agent:
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
-Profiles use the same schema as `runtime`. Only an omitted `timeouts` block
-inherits from the default profile. An explicit block uses the usual Codex
-fallbacks for missing fields. An optional string `model` conflicts with an
-explicit model argument for Codex or Claude.
+Profiles use the same schema as `runtime`. A missing or null
+`timeouts` block (including a bare `timeouts:` key) inherits the default
+profile's timeouts. An explicit mapping uses the usual Codex fallbacks for
+missing fields.
+
+If supplied, `model` must be a non-blank string. Choose either `model` or a
+model argument in `args`, such as `-c model=...` for Codex or `--model ...`
+and `--model=...` for Claude.
+
+Claude receives `--model <value>`
+on initial and resumed turns. Custom commands receive `SYMPHONY_AGENT_MODEL`
+only when the workflow specifies a model. Even with `inherit_environment: true`,
+the host cannot supply a default for this variable.
 
 Unknown routing targets fail validation. State names are trimmed and lowercased.
 Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
@@ -425,6 +439,11 @@ digest of the effective environment so project and host secret values are not
 retained in plaintext cache metadata. An explicit `--config <dir>` is exported
 to `GH_SYMPHONY_CONFIG_DIR` for the process so spawned workers use the same
 directory as the rest of the CLI state.
+
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
 
 `gh-symphony workflow init` creates the referenced
 `hooks/after_create.sh` as an executable file. A manually assembled standalone

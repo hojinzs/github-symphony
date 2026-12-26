@@ -1731,15 +1731,27 @@ export class OrchestratorService {
       let refreshedIssues: TrackedIssue[] = [];
       if (missingStateIds.size > 0) {
         try {
+          // Only observed states can trigger cleanup or reset a retry budget.
+          const observations = await trackerAdapter.fetchIssueStatesByIds(
+            tenant,
+            [...missingStateIds],
+            { ...candidateTrackerDependencies, allowPartialStateRefresh: true }
+          );
+          const skipped = observations.skippedItems ?? [];
+          const count = observations.skippedItemCount ?? skipped.length;
+          if (count > 0) {
+            dispatchWarnings.push(
+              `Workspace state refresh skipped ${count} item(s): ${formatTrackerSkipDetails(skipped)}`
+            );
+          }
           refreshedIssues = resolveCanonicalIssues(
             trackerAdapter,
-            await trackerAdapter.fetchIssueStatesByIds(
-              tenant,
-              [...missingStateIds],
-              candidateTrackerDependencies
-            )
+            observations
           );
         } catch (error) {
+          dispatchWarnings.push(
+            "Workspace state refresh failed. Cleanup and retry recovery will retry on the next poll."
+          );
           this.writeStderr(
             `[orchestrator] Workspace state refresh failed for ${tenant.projectId}; continuing: ${this.formatErrorMessage(error)}`
           );

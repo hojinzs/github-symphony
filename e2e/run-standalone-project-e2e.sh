@@ -40,6 +40,22 @@ mkdir -p "$HOME"
   echo "First-run doctor suggested setup and checked only machine prerequisites"
 )
 
+(
+  cd "$(mktemp -d)"
+  init=(node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" workflow init
+    --non-interactive --tracker linear --linear-project-slug symphony-0c79b11b75ea)
+  "${init[@]}"
+  grep -q symphony-0c79b11b75ea WORKFLOW.md
+  echo "Hand-edited policy" >> WORKFLOW.md
+  cp WORKFLOW.md original
+  result=0
+  "${init[@]}" 2>error.log || result=$?
+  cmp original WORKFLOW.md
+  test "$result" -eq 1
+  grep -q "Refusing to overwrite" error.log
+  echo "Direct init created a workflow and preserved hand edits"
+)
+
 write_project() {
   project_dir=$1
   label=$2
@@ -310,7 +326,9 @@ for _ in $(seq 1 90); do
   sleep 1
 done
 test -f /tmp/usage-resumed || { cat /tmp/limited.log; exit 1; }
-echo "reached: interrupted issue resumed with unpublished work"
+grep -Eq "pause=started reset=[0-9]{4}-" /tmp/limited.log
+grep -q "pause=ended reason=reset" /tmp/limited.log
+echo "reached: pause start and reset logged, interrupted issue resumed with unpublished work"
 kill "$limited_pid"
 
 # Hold the second alpha dispatch beyond a single lease deadline. Require
