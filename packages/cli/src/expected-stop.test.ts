@@ -140,6 +140,72 @@ describe("expected-target local stop", () => {
     await assertRecordsPreserved();
   });
 
+  it("persists agent command provenance through the socket", async () => {
+    server = await startExpectedStopServer(context);
+    const commandId = crypto.randomUUID();
+    expect(await stopExpectedTarget(context, { ...target, commandId })).toBe(
+      "signal_sent"
+    );
+    const raw = await readFile(
+      join(root, "projects", "fixture", "lifecycle", "stop-intent.json"),
+      "utf8"
+    );
+    expect(JSON.parse(raw)).toMatchObject({
+      requestedBy: "agent",
+      commandId,
+      signaledAt: expect.any(String),
+    });
+    expect(raw).not.toContain(target.processIdentity);
+  });
+
+  it("writes force intent before delivery, cleans up EPERM and confirms success", async () => {
+    const dir = join(root, "projects", "fixture");
+    await writeFile(
+      join(dir, "project.json"),
+      JSON.stringify({
+        projectId: "fixture",
+        slug: "fixture",
+        projectDir: root,
+        workspaceDir: root,
+        tracker: { adapter: "file", bindingId: "fixture" },
+      })
+    );
+    const path = join(dir, "lifecycle", "stop-intent.json");
+    const stop = () =>
+      stopCommand(["--force"], {
+        configDir: root,
+        projectId: "fixture",
+        invocation: "project",
+        verbose: false,
+        json: false,
+        noColor: true,
+      });
+    let before;
+    vi.mocked(process.kill).mockImplementation((_, signal) => {
+      if (signal === "SIGKILL") {
+        before = JSON.parse(fs.readFileSync(path, "utf8"));
+        throw Object.assign(new Error("denied"), { code: "EPERM" });
+      }
+      return true;
+    });
+    await stop();
+    expect(before).toMatchObject({ force: true, requestedBy: "local-cli" });
+    expect(before).not.toHaveProperty("signaledAt");
+    expect(fs.existsSync(path)).toBe(false);
+    vi.mocked(process.kill).mockReturnValue(true);
+    probes.identity
+      .mockReturnValueOnce(target.processIdentity)
+      .mockReturnValueOnce("replacement");
+    vi.mocked(process.kill).mockClear();
+    await stop();
+    expect(process.kill).not.toHaveBeenCalledWith(target.pid, "SIGKILL");
+    expect(fs.existsSync(path)).toBe(false);
+    await stop();
+    expect(JSON.parse(await readFile(path, "utf8")).signaledAt).toEqual(
+      expect.any(String)
+    );
+  });
+
   it("delivers graceful self-signal through a verified socket and retains all records", async () => {
     server = await startExpectedStopServer(context);
     expect(await stopExpectedTarget(context, target)).toBe("signal_sent");

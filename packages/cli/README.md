@@ -443,6 +443,20 @@ A missing file produces `workflow_not_found`. Other filesystem errors produce
 `workflow_read_error`. Invalid content produces a validation code. A later
 successful start leaves that historical failure in place.
 
+`project status` and `--watch` show the start cause and last recorded exit
+reason when available. In JSON these fields are `startCause` and
+`lastExitReason`. The last exit can belong to a previous instance. A successful
+one-shot run records `completed`. Signal shutdown records `operator_stop` for
+a matching stop request and `signal` otherwise. Other reasons include
+`lease_lost`, `fatal_startup` and `fatal_runtime`.
+
+`project stop` writes `lifecycle/stop-intent.json` before signaling and removes
+it if delivery fails. A confirmed signal has a `signaledAt` timestamp and remains
+valid across reboot, including after a forced stop with no exit record. An
+unconfirmed request expires after 60 seconds. The next successful start clears
+the old intent. Lifecycle records use a fingerprint of the OS process identity
+to keep command arguments off disk in these files.
+
 Automation can stop a persisted, verified target with:
 
 ```bash

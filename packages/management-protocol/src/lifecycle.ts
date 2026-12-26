@@ -25,7 +25,8 @@ export interface ExitRecord {
     | "signal"
     | "lease_lost"
     | "fatal_startup"
-    | "fatal_runtime";
+    | "fatal_runtime"
+    | "completed";
   signal?: string;
   diagnostic?: { code: string };
 }

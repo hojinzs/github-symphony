@@ -140,6 +140,11 @@ the tracker adapter:
 - The supervised lifecycle extension uses `packages/management-protocol/src/lifecycle.ts`
   to classify local exits from start, stop and exit records at a supplied observation
   time. This shared function owns no I/O and leaves upstream scheduling unchanged.
+  The CLI owns atomic lifecycle files in `project-lifecycle.ts`. It records
+  intent immediately before delivery and writes best-effort exits before
+  releasing locks. The local management driver forwards the journal command
+  UUID to the expected-stop socket. Status exposes only recognized reasons and
+  start causes. A normal one-shot completion uses the local `completed` reason.
 
 - Repository extension to dispatch eligibility (§8) for the GitHub transition contract (§11.5).
   The CLI checks local instructions in `tracker-payload-diagnostics.ts` and reports authenticated

@@ -59,6 +59,9 @@ gh-symphony project start --project-dir <path>
 Each start that acquires the project locks records its cause and process ID in
 `lifecycle/start.json` under the project runtime. If workflow validation fails,
 check `lifecycle/last-exit.json` for the diagnostic code.
+Run `gh-symphony project status` to see the start cause and last recorded exit
+reason. `project stop` records the intended target before sending a signal,
+including when `--force` prevents the daemon from writing an exit record.
 
 ## Shared CLI command tree
 
