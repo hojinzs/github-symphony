@@ -4,6 +4,8 @@ import { TrackerRateLimitError } from "@gh-symphony/core";
 const DEFAULT_SOFT_THRESHOLD = 100;
 const DEFAULT_HARD_THRESHOLD = 0;
 const DEFAULT_MAX_WAIT_MS = 60_000;
+// Bound deferred retries separately from the shorter inline wait budget.
+const MAX_RETRY_AFTER_MS = 60 * 60 * 1_000;
 const DEFAULT_RETRY_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_MS = 1_000;
 
@@ -416,11 +418,10 @@ export function parseGitHubRetryAfterMs(
     return null;
   }
   const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return seconds * 1_000;
-  }
-  const retryAtMs = Date.parse(value);
-  return Number.isFinite(retryAtMs) ? Math.max(0, retryAtMs - now) : null;
+  const delayMs =
+    seconds >= 0 ? seconds * 1_000 : Math.max(0, Date.parse(value) - now);
+  // Positive overflow also saturates at the cap.
+  return Number.isNaN(delayMs) ? null : Math.min(delayMs, MAX_RETRY_AFTER_MS);
 }
 
 function resolveResetAtMs(
