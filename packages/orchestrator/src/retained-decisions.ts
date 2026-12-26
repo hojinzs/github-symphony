@@ -79,12 +79,24 @@ export type CompletedRunRetryPlan =
 
 export function planCompletedRunRetry(input: {
   retryKind: RetryKind;
+  usageLimited?: boolean;
   countFailure?: boolean;
   recoveryPresent: boolean;
   currentAttempt: number;
   durableFailureCount: number;
   maxFailureRetries: number;
 }): CompletedRunRetryPlan {
+  // The account gate owns the wait. Preserve prior issue failures and
+  // attempt numbering, including when dirty-workspace recovery is needed.
+  if (input.usageLimited) {
+    return {
+      action: "retry",
+      attempt: input.currentAttempt,
+      failureRetryCount: input.durableFailureCount,
+      persistedRetryKind: input.recoveryPresent ? "recovery" : "failure",
+      delayClass: "continuation",
+    };
+  }
   const failureRetryCount =
     input.durableFailureCount +
     (input.retryKind === "failure" && input.countFailure !== false ? 1 : 0);

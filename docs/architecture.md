@@ -200,7 +200,19 @@ the tracker adapter:
 - This reservation behavior is an intentional repository-local scheduler
   divergence. After a confirmed transition out of an active state, the worker
   also receives a fixed 30-second clean-exit grace before reconciliation acts.
-- Failed runs with dirty-workspace recovery consume the same durable
+- The Codex usage pause is a repository-local extension to §8 dispatch
+  eligibility and retry timing. Execution preserves the structured error code
+  on the worker channel. Coordination records it on the run before final
+  publication diagnostics can replace the error. `orchestrator/src/usage-limit.ts`
+  stores a pause per login under the shared configuration root and uses an
+  OS-backed SQLite lock to serialize pause replacement, probe claims and
+  cleanup. Only eligible workers claim a check. Any successful check since
+  the latest exhaustion can clear the pause. This gate covers fresh
+  and queued workers while reconciliation continues. The interrupted issue
+  retains its attempt, failure budget and dirty-workspace recovery context.
+  Project snapshot warnings report the reset and next check independently
+  of tracker rate limits.
+- Other failed runs with dirty-workspace recovery consume the same durable
   `max_failure_retries` budget as other worker failures. Exhaustion preserves
   the recovery context, releases the claim, and suppresses redispatch until an
   explicit tracker state change re-arms the issue; fresh polls and same-state
