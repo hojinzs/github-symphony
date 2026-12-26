@@ -172,6 +172,22 @@ try {
   reached("invalid reload");
   assert.equal(invalid.workflow.usedLastKnownGood, true);
   assert.deepEqual(invalid.telemetry, pending.telemetry);
+  await service.runOnce();
+  const repeated = await readStatus();
+  if (probe === "duplicate-reload")
+    warnings.push("failed to reload WORKFLOW.md");
+  reached("bounded reload diagnostics");
+  assert.equal(
+    warnings.filter(
+      (line) =>
+        typeof line === "string" &&
+        line.includes("failed to reload WORKFLOW.md")
+    ).length,
+    1
+  );
+  assert.ok(invalid.lastError);
+  assert.equal(repeated.lastError, invalid.lastError);
+  assert.doesNotMatch(repeated.lastError, /[\r\n]/);
   await update(true);
   await service.runOnce();
   if (probe === "secret-diagnostic") {

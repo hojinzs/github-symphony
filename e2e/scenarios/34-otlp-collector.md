@@ -75,6 +75,6 @@ this scenario supplies no production-reachability or dogfood claim.
 4. Verify the worker has none of the three credential variables and the applied
    exporter remains unchanged. Stop the daemon gracefully.
 
-The deterministic service regression `OT-09 dispatches with LKG after enabled
-exporter auth disappears` covers this sequence and its dispatch mutation.
+The deterministic service regression `OT-09 %s dispatches with LKG after enabled
+exporter auth disappears` covers this sequence in normal and verbose modes.
 The Collector runner remains the independent Docker transport/dispatch check.

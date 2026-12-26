@@ -559,6 +559,9 @@ failures report once and exit with code 1, releasing locks and stopping the serv
 If an exporter auth reference stops resolving after startup, reload diagnostics
 report the invalid policy while dispatch continues with the last-known-good
 workflow and exporter credentials remain stripped from child environments.
+The first failure and reminders at least a minute apart appear on stderr.
+`--verbose` includes available validation stacks. Project `lastError` stays on
+one line. The OTLP `timeout` drop count includes exhausted connection retries.
 Valid OTLP edits require
 restart; additive JSON status reports applied versus pending settings and safe
 exporter health separately from coordination errors. See the
