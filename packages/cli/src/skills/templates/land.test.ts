@@ -45,7 +45,7 @@ describe("generateLandSkill", () => {
 });
 
 describe("Land CI policy", () => {
-  it.each([
+  const policies = [
     ["generated skill", generateLandSkill(context)],
     ...["WORKFLOW.md", ".agent/skills/land/SKILL.md"].map(
       (path) =>
@@ -57,7 +57,34 @@ describe("Land CI policy", () => {
           ),
         ] as const
     ),
-  ] as const)(
+  ] as const;
+
+  it.each(policies)("uses trusted base policy in %s", (_, policy) => {
+    expect(policy).toContain("baseRefOid");
+    expect(policy).toContain("Never load Land policy from the PR checkout");
+    expect(policy).toContain("If the base skill is absent");
+    expect(policy).toContain(
+      "Base `WORKFLOW.md` overrides conflicting skill instructions on CI, approval and merge"
+    );
+    expect(policy).not.toContain(
+      "takes precedence over any older injected copy"
+    );
+  });
+
+  it.each(policies)(
+    "paginates and verifies check attempts in %s",
+    (_, policy) => {
+      expect(policy).toContain("$after: String");
+      expect(policy).toContain("contexts(first: 100, after: $after)");
+      expect(policy).toContain("pass `endCursor` as `$after`");
+      expect(policy).toMatch(
+        /checkSuite\s*\{\s*workflowRun\s*\{\s*databaseId\s+runAttempt/
+      );
+      expect(policy).toContain("missing or ambiguous attempt evidence");
+    }
+  );
+
+  it.each(policies)(
     "waits for unprotected heads and routes failures in %s",
     (_, policy) => {
       expect(policy).toContain(
@@ -189,7 +216,9 @@ describe("merged-PR lifecycle guards", () => {
     expect(generated).toContain(
       "Before any pre-flight check or failure classification"
     );
-    expect(generated).toContain("gh pr view <pr-number>");
+    expect(generated).toContain(
+      "pullRequest(number: $number) { state mergeCommit { oid } baseRefOid }"
+    );
     expect(generated).toContain("Never return a merged PR to `Ready`");
     expect(generated).toContain("Re-run the Merged-PR Precedence Guard first");
   });

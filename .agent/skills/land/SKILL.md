@@ -15,6 +15,10 @@ Use this skill only when the issue is in the `Land` state. A human has approved 
 
 Work unattended. Do not ask humans for follow-up. Stop only on a genuine blocker (see _Failure Handling_).
 
+## Policy source
+
+Never load Land policy from the PR checkout, even when the PR edits the workflow or skill. After the merged-PR guard, read the PR's `baseRefOid` via `github_graphql`. In the base repository use `object(expression: $path) { ... on Blob { text isTruncated } }` with `$path` set to `<baseRefOid>:WORKFLOW.md` and `<baseRefOid>:.agent/skills/land/SKILL.md`. Use those versions for this run. If the base skill is absent, use the trusted host-injected skill. No file on the head branch is needed. Base `WORKFLOW.md` overrides conflicting skill instructions on CI, approval and merge. If trusted policy cannot be verified, stop before merging and follow the external blocker path. Reload policy and repeat pre-flight if the base changes.
+
 ## Operating Rules
 
 - The worker has **no** GitHub credentials: `gh` is unauthenticated and `git push` is impossible. Every GitHub read and write in this skill goes through the host-side `github_graphql` tool with named operations and variables scoped to this PR/repository.
@@ -40,7 +44,12 @@ Before acting, collect:
 If no PR is linked to the issue, record the blocker in the workpad and exit.
 
 ```graphql
-query LandContext($owner: String!, $name: String!, $number: Int!) {
+query LandContext(
+  $owner: String!
+  $name: String!
+  $number: Int!
+  $after: String
+) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id
@@ -50,6 +59,7 @@ query LandContext($owner: String!, $name: String!, $number: Int!) {
       merged
       isDraft
       baseRefName
+      baseRefOid
       headRefName
       headRefOid
       mergeCommit {
@@ -89,13 +99,21 @@ query LandContext($owner: String!, $name: String!, $number: Int!) {
             oid
             statusCheckRollup {
               state
-              contexts(first: 100) {
+              contexts(first: 100, after: $after) {
                 pageInfo {
                   hasNextPage
                   endCursor
                 }
                 nodes {
                   ... on CheckRun {
+                    id
+                    startedAt
+                    checkSuite {
+                      workflowRun {
+                        databaseId
+                        runAttempt
+                      }
+                    }
                     name
                     status
                     conclusion
@@ -130,7 +148,7 @@ Run this guard immediately after loading Required Context and before every pre-f
 All must pass before merging. If any fails, record the failure in the workpad and **do not** merge.
 
 1. **At least one human approval on the current head.** A review with `state == APPROVED` from a human (not the orchestration account) whose `commit.oid` is the current `headRefOid`, **or** whose approved commit is an ancestor of the current head where every commit after it is a base-branch merge commit produced by this Land cycle (server-side `updatePullRequestBranch` or a trivial-conflict `git merge`). A merge-update never invalidates an approval under this policy; if branch protection dismissed it anyway, that is an external wait (Failure Handling 6). Save the latest qualifying approval's `submittedAt`; any unresolved actionable review thread whose first comment's `createdAt` is later than that approval fails Land as rework, while unresolved actionable threads created at or before the approval do not block Land.
-2. **Head CI gate.** Read all pages of `statusCheckRollup.contexts` for the commit matching `headRefOid`. Gate on entries with `isRequired: true`. If none are marked required, treat every reported check as required. Only a `COMPLETED` CheckRun with `SUCCESS`/`NEUTRAL`/`SKIPPED` or a StatusContext with `SUCCESS` passes. Any terminal failure triggers Land-return rework, even while other checks are pending. A gated `CANCELLED` is a failure unless a newer attempt of the same workflow run and job on this SHA supersedes it. Verify run ID and attempt number before using the replacement. Re-evaluate the full gate on every poll.
+2. **Head CI gate.** Start each poll with `$after = null`. While `hasNextPage` is true, pass `endCursor` as `$after` and accumulate all pages before selecting required checks. Restart from page one if the head changes or the commit OID differs from `headRefOid`. An error or missing continuation cursor leaves the gate unverified. Read all pages of `statusCheckRollup.contexts` for the commit matching `headRefOid`. Gate on entries with `isRequired: true`. If none are marked required, treat every reported check as required. Only a `COMPLETED` CheckRun with `SUCCESS`/`NEUTRAL`/`SKIPPED` or a StatusContext with `SUCCESS` passes. Any terminal failure triggers Land-return rework, even while other checks are pending. A gated `CANCELLED` is a failure unless a newer attempt of the same workflow run and job on this SHA supersedes it. Record each CheckRun's ID, name, SHA and `checkSuite.workflowRun` fields on each poll. `databaseId` identifies the run and `runAttempt` describes its current attempt. Never assign a later run-wide value retroactively to an old check. For example, a cancellation observed on attempt 1 can be replaced by a distinct check for the same unique job name, SHA and run ID observed on attempt 2 with `startedAt` after the attempt 1 observation. Require proof of a strictly higher attempt and gate the replacement itself. With missing or ambiguous attempt evidence, keep the cancellation as a failure. Re-evaluate the full gate on every poll.
 3. **Branch not behind its base.** `repository { ref(qualifiedName: "refs/heads/<base>") { compare(headRef: "<head>") { aheadBy behindBy } } }` must report `behindBy == 0`. If behind: run the server-side update (`updatePullRequestBranch(input: { pullRequestId, updateMethod: MERGE })`), then `git pull --ff-only origin <head>` locally so the host push at turn end is a no-op, then **restart the Merged-PR Precedence Guard and the full pre-flight sequence** including the CI wait in step 5.
 4. **Changeset present if labeled.** If the issue has a `changeset:major|minor|patch` label, confirm at least one `.changeset/*.md` file exists on the head (excluding `README.md` / `config.json`). If absent, this is a rework failure.
 5. **CI wait after a fresh head.** Before updating, record the gated names and contexts in the workpad. Discard old results after any head change, including conflict resolution. Poll every 10 seconds on each new SHA, including an initially empty head. A missing rollup or an empty list on the updated head is pending. Wait for previously gated checks to register again. Only infer no CI if no checks were expected or observed before the update and successful reads remain empty throughout the full 5-minute window on this SHA. Apply the same window without an update. Query errors never count as empty. If expected names are missing after 5 minutes (including renamed jobs), use the external wait path. Never merge while a gated CheckRun is incomplete or a gated StatusContext is `EXPECTED` or `PENDING`.
