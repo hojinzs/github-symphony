@@ -21,6 +21,11 @@ Expected-target stop uses the paired CLI options `--expected-pid` and
 are required. The identity is the exact recorded OS process identity, not a
 command name. Linux/macOS process verification requires `ps`; macOS CWD
 verification also requires `lsof`. Missing evidence fails closed.
+The management agent passes its command UUID as the internal `--command-id`
+option with the expected target. The socket owner records that UUID and
+`requestedBy: agent` in the stop intent. Local requests use `local-cli`.
+A separate local request UUID identifies which provisional record a failed
+stop can remove. This metadata grants no authority to bypass identity checks.
 New project processes include a random lifetime token in their OS-visible
 process title before recording lock/PID identities. This distinguishes rapid
 same-command PID reuse even when `ps` start-time timestamps share a second.

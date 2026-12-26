@@ -39,12 +39,14 @@ export interface RuntimeDriver {
   stop(
     project: RegisteredProject,
     target: StopTarget,
-    deadline: number
+    deadline: number,
+    commandId?: string
   ): Promise<{ exitCode: number | null; outcome?: string }>;
   targetExited(target: StopTarget): Promise<boolean>;
 }
 /** The consumer must durably commit this target before acknowledging persistence. */
 export interface StopTargetJournal {
+  commandId?: string;
   persistStopTarget(target: StopTarget): Promise<void>;
 }
 export interface LifecycleResult {
@@ -163,7 +165,12 @@ export class LocalLifecycleAdapter {
       await journal.persistStopTarget(target);
       // The journal consumer owns command claims/replay. Never select a fresh
       // target on recovery or fall back to folder-only shutdown.
-      const invocation = await this.driver.stop(project, target, deadline);
+      const invocation = await this.driver.stop(
+        project,
+        target,
+        deadline,
+        journal.commandId
+      );
       if (invocation.outcome === "superseded_target")
         return failure(
           await this.driver.inspect(project),

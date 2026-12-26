@@ -141,6 +141,20 @@ the tracker adapter:
 
 ### 3. Coordination — the orchestrator
 
+- The supervised lifecycle extension uses `packages/management-protocol/src/lifecycle.ts`
+  to classify local exits from start, stop and exit records at a supplied observation
+  time. This shared function owns no I/O and leaves upstream scheduling unchanged.
+  The CLI owns atomic lifecycle files in `project-lifecycle.ts`. It records
+  intent on a best-effort basis before delivery. A failed signal only removes
+  the caller's request. A short-lived PID symlink serializes intent replacement
+  and cleanup across processes. Signal delivery runs outside this lock.
+  A failed preflight leaves a verified live owner's
+  history intact. A later matching stop takes precedence over an earlier
+  preflight failure. The CLI writes best-effort exits before
+  releasing locks. The local management driver forwards the journal command
+  UUID to the expected-stop socket. Status exposes only recognized reasons and
+  start causes. A normal one-shot completion uses the local `completed` reason.
+
 - Repository extension to dispatch eligibility (§8) for the GitHub transition contract (§11.5).
   The CLI checks local instructions in `tracker-payload-diagnostics.ts` and reports authenticated
   retired-field requests to `OrchestratorService`. The service verifies current run ownership

@@ -162,6 +162,7 @@ export class CommandExecutor {
                 : await this.lifecycle.stop(
                     entry.command.localProjectId,
                     {
+                      commandId: id,
                       persistStopTarget: (target) =>
                         this.journal.persistStopTarget(id, target),
                     },

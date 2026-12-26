@@ -1,3 +1,4 @@
+import { lifecycleStatus, renderLifecycle } from "../project-lifecycle.js";
 import { renderOtlpStatus } from "../otlp-diagnostics.js";
 import type { GlobalOptions } from "../index.js";
 import {
@@ -394,6 +395,7 @@ const handler = async (
 
   const runtimeRoot = resolveRuntimeRoot(options.configDir);
   const projectId = projectConfig.projectId;
+  const directory = join(runtimeRoot, "projects", projectId, "lifecycle");
   if (parsed.watch) {
     const isTTY = process.stdout.isTTY === true;
     let terminalWidth = process.stdout.columns ?? 115;
@@ -401,6 +403,7 @@ const handler = async (
 
     const run = async () => {
       const snapshot = await readStatusSnapshot(runtimeRoot, projectId);
+      const lifecycle = lifecycleStatus(directory);
       const runtimeStatus = await resolveRuntimeStatus({
         configDir: options.configDir,
         projectId,
@@ -411,8 +414,11 @@ const handler = async (
         process.stdout.write(
           JSON.stringify(
             snapshot
-              ? withDaemonRunning(snapshot, runtimeStatus.daemonRunning)
-              : { daemonRunning: runtimeStatus.daemonRunning },
+              ? {
+                  ...withDaemonRunning(snapshot, runtimeStatus.daemonRunning),
+                  ...lifecycle,
+                }
+              : { daemonRunning: runtimeStatus.daemonRunning, ...lifecycle },
             null,
             2
           ) + "\n"
@@ -420,12 +426,15 @@ const handler = async (
       } else {
         if (!snapshot) {
           process.stdout.write(
-            clearScreen() + "Unable to read status snapshot.\n"
+            clearScreen() +
+              renderLifecycle(lifecycle) +
+              "Unable to read status snapshot.\n"
           );
           return;
         }
         process.stdout.write(
           clearScreen() +
+            renderLifecycle(lifecycle) +
             renderDashboard([snapshot], {
               terminalWidth,
               noColor: options.noColor,
@@ -480,6 +489,7 @@ const handler = async (
 
   // Single status query
   const snapshot = await readStatusSnapshot(runtimeRoot, projectId);
+  const lifecycle = lifecycleStatus(directory);
   if (snapshot) {
     const runtimeStatus = await resolveRuntimeStatus({
       configDir: options.configDir,
@@ -490,21 +500,26 @@ const handler = async (
     if (options.json) {
       process.stdout.write(
         JSON.stringify(
-          withDaemonRunning(snapshot, runtimeStatus.daemonRunning),
+          {
+            ...withDaemonRunning(snapshot, runtimeStatus.daemonRunning),
+            ...lifecycle,
+          },
           null,
           2
         ) + "\n"
       );
     } else {
       process.stdout.write(
-        renderLegacyStatus(
-          snapshot,
-          options.noColor,
-          runtimeStatus,
-          options.invocation === "project"
-            ? "gh-symphony project start"
-            : "gh-symphony project start --project-dir <path>"
-        ) + "\n"
+        renderLifecycle(lifecycle) +
+          renderLegacyStatus(
+            snapshot,
+            options.noColor,
+            runtimeStatus,
+            options.invocation === "project"
+              ? "gh-symphony project start"
+              : "gh-symphony project start --project-dir <path>"
+          ) +
+          "\n"
       );
     }
   } else {
@@ -518,6 +533,7 @@ const handler = async (
       process.stdout.write(
         JSON.stringify(
           {
+            ...lifecycle,
             daemonRunning: runtimeStatus.daemonRunning,
             error: {
               code: "status_snapshot_unavailable",
@@ -530,6 +546,8 @@ const handler = async (
       );
       process.exitCode = 1;
     } else {
+      if (renderLifecycle(lifecycle))
+        process.stdout.write(renderLifecycle(lifecycle));
       writeCliError({
         code: "status_snapshot_unavailable",
         message: "Unable to read status snapshot.",
