@@ -25,11 +25,9 @@
    pnpm format
    ```
    Use `pnpm format:write` only when you need Prettier to rewrite files locally.
-5. Add a Changeset for user-visible package changes:
-   ```bash
-   pnpm changeset
-   ```
-   Documentation-only changes usually do not need a Changeset unless they describe released package behavior.
+5. If the PR changes published CLI behavior, including bundled packages or generated templates, add a Changeset in `.changeset/*.md` for `@gh-symphony/cli` only. Run `pnpm changeset` to create it.
+   - Use the highest issue label (`changeset:major` > `changeset:minor` > `changeset:patch`). Without a changeset label, use `patch` and flag any likely minor or major impact in the PR.
+   - If published behavior is unchanged (for example, docs, tests or CI only), skip the Changeset and explain why in the PR.
 6. Document operational or self-hosting impact when it changes deployment behavior.
 7. Open a pull request.
 
@@ -38,7 +36,7 @@
 - Explain the user-visible behavior change and any operational impact.
 - Link the related issue. Link an ADR when the change adds or updates a design decision.
 - Include screenshots or terminal output when changing UX or deployment flows.
-- Include a Changeset when the change affects released package behavior.
+- Include the required Changeset or explain why published CLI behavior is unchanged.
 - Call out follow-up work explicitly instead of leaving hidden gaps.
 
 ## Code style

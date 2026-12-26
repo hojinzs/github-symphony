@@ -86,7 +86,9 @@ Filesystem state lives under `.runtime/orchestrator/`:
 
 ## Releases
 
-The single publish unit is `@gh-symphony/cli`. Behavior-changing PRs must add a changeset (`.changeset/*.md`, package `"@gh-symphony/cli"`); the changeset-release bot PR publishes to npm on merge. Docs-only changes need no changeset.
+If the PR changes published CLI behavior, including bundled packages or generated templates, add a Changeset in `.changeset/*.md` for `@gh-symphony/cli` only. Use the highest issue label (`changeset:major` > `changeset:minor` > `changeset:patch`). Without a changeset label, use `patch` and flag any likely minor or major impact in the PR. If published behavior is unchanged (for example, docs, tests or CI only), skip the Changeset and explain why in the PR.
+
+Merging the changeset-release bot PR publishes the CLI to npm.
 
 ## Code Conventions
 
