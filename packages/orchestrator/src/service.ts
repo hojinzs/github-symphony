@@ -443,6 +443,8 @@ function assertIssueWorkspaceRootIsOutsideRepository(
   );
 }
 
+const SUPERSEDED_RETRY = "Superseded by recovered run.";
+
 class RestartRunFailure extends Error {
   constructor(
     readonly originalError: unknown,
@@ -1516,6 +1518,46 @@ export class OrchestratorService {
     const activeRuns = allRuns.filter((run) =>
       isActiveRunRecordStatus(run.status)
     );
+    // Older daemons could stop after retiring the retry but before writing
+    // its successor. Only the outstanding reservation can authorize replay.
+    const activeIssues = new Set(activeRuns.map((run) => run.issueId));
+    const reservations = new Map(
+      issueRecords
+        .filter(
+          (record) =>
+            record.state === "retry_queued" &&
+            record.currentRunId &&
+            record.retryEntry
+        )
+        .map((record) => [record.currentRunId, record])
+    );
+    for (const run of allRuns) {
+      const reservation = reservations.get(run.runId);
+      if (
+        run.status !== "failed" ||
+        run.lastError !== SUPERSEDED_RETRY ||
+        !reservation?.retryEntry ||
+        reservation.issueId !== run.issueId ||
+        activeIssues.has(run.issueId)
+      ) {
+        continue;
+      }
+      const { dueAt, error } = reservation.retryEntry;
+      const restored: OrchestratorRunRecord = {
+        ...run,
+        status: "retrying",
+        nextRetryAt: dueAt,
+        retryKind: run.recovery
+          ? "recovery"
+          : error
+            ? "failure"
+            : "continuation",
+        lastError: error,
+      };
+      await this.saveLifecycleRun(restored);
+      activeRuns.push(restored);
+      activeIssues.add(run.issueId);
+    }
     issueRecords = await this.selectCurrentRunsForReconciliation(
       tenant,
       issueRecords,
@@ -4802,10 +4844,33 @@ export class OrchestratorService {
       const issueRecord = selectedIssueRecords.find(
         (candidate) => candidate.issueId === issueId
       );
-      if (
-        issueRecord?.currentRunId &&
-        matchingRuns.some((run) => run.runId === issueRecord.currentRunId)
-      ) {
+      const current = matchingRuns.find(
+        (run) => run.runId === issueRecord?.currentRunId
+      );
+      if (current && issueRecord) {
+        // A prepared retry may already own the lease fence when the daemon
+        // stops before spawn. Restore its reservation before another handoff.
+        if (
+          current.status === "retrying" &&
+          current.nextRetryAt &&
+          current.runPhase === "preparing_workspace" &&
+          issueRecord.state === "running"
+        ) {
+          selectedIssueRecords = upsertIssueOrchestration(
+            selectedIssueRecords,
+            {
+              ...issueRecord,
+              state: "retry_queued",
+              retryEntry: {
+                attempt: current.attempt,
+                dueAt: current.nextRetryAt,
+                error: current.lastError,
+              },
+              updatedAt: now.toISOString(),
+            }
+          );
+          changed = true;
+        }
         continue;
       }
 
@@ -6019,10 +6084,6 @@ export class OrchestratorService {
     lastError?: string | null;
     dispatchWarnings?: string[];
   }> {
-    // Mark the old retrying record as terminal BEFORE creating a new run.
-    // Without this, the old record stays in the store with status "retrying"
-    // and isActiveRunRecordStatus() picks it up on every tick, calling restartRun()
-    // again each time → exponential run multiplication.
     const supersededRecord: OrchestratorRunRecord = {
       ...run,
       status: "failed",
@@ -6031,13 +6092,17 @@ export class OrchestratorService {
       updatedAt: now.toISOString(),
       nextRetryAt: null,
       retryKind: null,
-      lastError: "Superseded by recovered run.",
+      lastError: SUPERSEDED_RETRY,
+    };
+    const checkShutdown = () => {
+      if (this.shuttingDown) {
+        throw new Error("Retry interrupted by shutdown");
+      }
     };
     let nextIssueRecords = issueRecords;
     let preparedRun: OrchestratorRunRecord | null = null;
     let restarted: OrchestratorRunRecord;
     try {
-      await this.saveLifecycleRun(supersededRecord);
       const issue =
         refreshedIssue ??
         resolveTrackerAdapter(tenant.tracker).reviveIssue(tenant, run);
@@ -6048,6 +6113,21 @@ export class OrchestratorService {
         runtimeLifecycleId: run.runtimeLifecycleId ?? run.createdAt,
         recovery,
         onPrepared: async (candidate) => {
+          // Keep the original reservation through before_run. Retire it
+          // before writing the replacement so there is never a second
+          // active run. Until spawn commits a PID, the replacement itself
+          // must remain eligible for retry without a worker failure.
+          checkShutdown();
+          await this.saveLifecycleRun(supersededRecord);
+          checkShutdown();
+          await this.saveLifecycleRun({
+            ...candidate,
+            status: "retrying",
+            nextRetryAt: run.nextRetryAt ?? now.toISOString(),
+            retryKind: run.retryKind,
+            cumulativeTurnCount: resolvePersistedCumulativeTurnCount(run),
+            lastTurnSummary: run.lastTurnSummary ?? null,
+          });
           preparedRun = candidate;
           nextIssueRecords = upsertIssueOrchestration(nextIssueRecords, {
             issueId: candidate.issueId,
@@ -6066,14 +6146,17 @@ export class OrchestratorService {
             retryEntry: null,
             updatedAt: now.toISOString(),
           });
-          await this.saveLifecycleRun(candidate);
           await this.store.saveProjectIssueOrchestrations(
             tenant.projectId,
             nextIssueRecords
           );
+          checkShutdown();
         },
       });
     } catch (error) {
+      if (this.shuttingDown) {
+        return { issueRecords: nextIssueRecords, recovered: false };
+      }
       if (error instanceof WorkerCredentialMissingError) {
         const requeued = await this.requeueRetryingRun(
           tenant,

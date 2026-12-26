@@ -11628,6 +11628,7 @@ Prefer focused changes.
       store,
       service,
       projectConfig,
+      fetchImpl,
       fetchIssueStatesByIds,
       resolveWorkerCredentials,
       spawnImpl,
@@ -12105,6 +12106,108 @@ Prefer focused changes.
       },
     ]);
   });
+
+  it.each(["before_run", "between saves", "prepared"])(
+    "recovers an interrupted retry at %s on the next start",
+    async (boundary) => {
+      const {
+        store,
+        service,
+        projectConfig,
+        spawnImpl,
+        fetchImpl,
+        fetchIssueStatesByIds,
+        advanceToRetryDue,
+      } = await createSuccessfulFinalizationFixture("Todo");
+      await service.runOnce();
+      advanceToRetryDue();
+      const queued = (await store.loadRun("run-1"))!;
+      fetchIssueStatesByIds.mockResolvedValue([
+        {
+          id: queued.issueSubjectId,
+          identifier: queued.issueIdentifier,
+          number: 1,
+          title: "Retry",
+          description: null,
+          state: "Todo",
+          labels: [],
+          blockedBy: [],
+          dispatchable: true,
+          repository: queued.repository,
+          tracker: {
+            adapter: "github-project",
+            itemId: "item-1",
+            bindingId: "project-123",
+          },
+          metadata: {},
+        },
+      ]);
+      const hook = coreModule.executeWorkspaceHook;
+      vi.spyOn(coreModule, "executeWorkspaceHook").mockImplementation(
+        async (input) => {
+          if (boundary === "before_run" && input.kind === "before_run") {
+            await service.shutdown();
+          }
+          return hook(input);
+        }
+      );
+      const save = store.saveRun.bind(store);
+      const writes = vi
+        .spyOn(store, "saveRun")
+        .mockImplementation(async (run) => {
+          await save(run);
+          if (
+            (boundary === "between saves" &&
+              run.runId === "run-1" &&
+              run.status === "failed") ||
+            (boundary === "prepared" && run.runId !== "run-1")
+          ) {
+            await service.shutdown();
+          }
+        });
+      await service.runOnce();
+      writes.mockRestore();
+      expect(spawnImpl).not.toHaveBeenCalled();
+      const runs = () => store.loadRuns({ projectId: "tenant-1" });
+      const active = async () =>
+        (await runs()).filter(
+          (run) => run.status === "running" || run.status === "retrying"
+        );
+      expect(await active()).toHaveLength(boundary === "between saves" ? 0 : 1);
+      if (boundary === "between saves") {
+        expect(await store.loadRun("run-1")).toMatchObject({
+          status: "failed",
+          lastError: "Superseded by recovered run.",
+          retryKind: null,
+          nextRetryAt: null,
+        });
+      }
+      const restarted = new OrchestratorService(store, projectConfig, {
+        spawnImpl: spawnImpl as never,
+        fetchImpl,
+        now: () => new Date("2026-03-08T00:00:08.000Z"),
+      });
+      expect((await restarted.recover()).summary.recovered).toBe(1);
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      expect(await active()).toMatchObject([
+        {
+          status: "running",
+          attempt: 1,
+          retryKind: "continuation",
+          processId: 4105,
+        },
+      ]);
+      expect(
+        await store.loadProjectIssueOrchestrations("tenant-1")
+      ).toMatchObject([
+        {
+          state: "running",
+          currentRunId: (await active())[0]?.runId,
+          failureRetryCount: 0,
+        },
+      ]);
+    }
+  );
 
   it("keeps a due retry queued when the post-hook credential is missing", async () => {
     const {
