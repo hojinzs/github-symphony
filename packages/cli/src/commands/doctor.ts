@@ -2157,6 +2157,16 @@ export async function runDoctorDiagnostics(
     );
   }
 
+  if (auth && resolvedProjectConfig.kind === "resolved") {
+    const repository = resolvedProjectConfig.projectConfig.repository;
+    if (repository) {
+      const client = deps.createClient(auth.token, {
+        apiUrl: githubGraphqlEndpoint?.resolvedEndpoint,
+      });
+      checks.push(await checkRequiredChecks(client, repository));
+    }
+  }
+
   if (
     resolvedProjectConfig.kind === "resolved" &&
     resolvedProjectConfig.projectConfig.tracker.adapter === "linear"
@@ -2226,10 +2236,6 @@ export async function runDoctorDiagnostics(
       });
       const detail = await deps.getProjectDetail(client, bindingId);
       resolvedGithubProjectDetail = detail;
-      const repository = resolvedProjectConfig.projectConfig.repository;
-      if (repository) {
-        checks.push(await checkRequiredChecks(client, repository));
-      }
       checks.push(
         passCheck(
           "github_project_resolution",

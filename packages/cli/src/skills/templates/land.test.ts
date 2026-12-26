@@ -68,7 +68,12 @@ describe("Land CI policy", () => {
         "Never merge while a gated CheckRun is incomplete"
       );
       expect(policy).toContain("an empty list on the updated head is pending");
-      expect(policy).toContain("stay in `Land` and resume on a later run");
+      expect(policy).toContain("including an initially empty head");
+      expect(policy).toContain("empty throughout the full 5-minute window");
+      expect(policy).toContain("stay in `Land` for one continuation");
+      expect(policy).toContain("30 minutes total or before ending turn two");
+      expect(policy).toContain("send `Land` → `In review`");
+      expect(policy).toContain("`CANCELLED` is a failure");
       expect(policy).toContain(
         "Any terminal failure triggers Land-return rework"
       );

@@ -1085,10 +1085,11 @@ describe("runDoctorDiagnostics", () => {
   });
 
   it.each([
+    ["linear", null, [], "warn", "no required checks"],
     ["unprotected", null, [], "warn", "no required checks"],
     [
       "classic protection",
-      { requiresStatusChecks: true, requiredStatusCheckContexts: ["build"] },
+      { requiredStatusCheckContexts: ["build"] },
       [],
       "pass",
       "requires",
@@ -1097,7 +1098,7 @@ describe("runDoctorDiagnostics", () => {
     ["unavailable", null, null, "warn", "Could not verify"],
   ] as const)(
     "checks default branch CI for %s",
-    async (_, branchProtectionRule, nodes, status, message) => {
+    async (scenario, refUpdateRule, nodes, status, message) => {
       const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
       const workspaceDir = join(configDir, "workspaces");
       await prepareDoctorPaths(configDir, workspaceDir);
@@ -1109,11 +1110,14 @@ describe("runDoctorDiagnostics", () => {
           inspectManagedProjectSelection: async () => ({
             kind: "resolved",
             projectId: "tenant-a",
-            projectConfig: createProjectConfig(
-              workspaceDir,
-              detail.id,
-              detail.linkedRepositories
-            ),
+            projectConfig:
+              scenario === "linear"
+                ? createLinearProjectConfig(workspaceDir)
+                : createProjectConfig(
+                    workspaceDir,
+                    detail.id,
+                    detail.linkedRepositories
+                  ),
           }),
           getProjectDetail: async () => detail,
           createClient: (token) => ({
@@ -1126,7 +1130,7 @@ describe("runDoctorDiagnostics", () => {
                       repository: {
                         defaultBranchRef: {
                           name: "trunk",
-                          branchProtectionRule,
+                          refUpdateRule,
                           rules: { nodes, pageInfo: { hasNextPage: false } },
                         },
                       },

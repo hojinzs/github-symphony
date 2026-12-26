@@ -153,8 +153,7 @@ export async function getDefaultBranchChecks(
     repository: {
       defaultBranchRef: {
         name: string;
-        branchProtectionRule: {
-          requiresStatusChecks: boolean;
+        refUpdateRule: {
           requiredStatusCheckContexts: string[] | null;
         } | null;
         rules: {
@@ -170,8 +169,7 @@ export async function getDefaultBranchChecks(
         repository(owner: $owner, name: $name) {
           defaultBranchRef {
             name
-            branchProtectionRule {
-              requiresStatusChecks
+            refUpdateRule {
               requiredStatusCheckContexts
             }
             rules(first: 100) {
@@ -190,10 +188,8 @@ export async function getDefaultBranchChecks(
   );
   const ref = data.repository?.defaultBranchRef;
   if (!ref) return null;
-  const protection = ref.branchProtectionRule;
   const required = Boolean(
-    (protection?.requiresStatusChecks &&
-      protection.requiredStatusCheckContexts?.length) ||
+    ref.refUpdateRule?.requiredStatusCheckContexts?.length ||
     ref.rules.nodes.some((rule) => rule.type === "REQUIRED_STATUS_CHECKS")
   );
   // A partial rule list cannot establish the absence of required checks.
