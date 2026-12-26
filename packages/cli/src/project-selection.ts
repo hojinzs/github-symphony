@@ -1,6 +1,9 @@
 import * as p from "@clack/prompts";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
+  projectConfigDir,
+  projectConfigPath,
   loadGlobalConfig,
   loadProjectConfig,
   type CliProjectConfig,
@@ -41,11 +44,11 @@ function explicitProjectRequiredMessage(): string {
 }
 
 function diagnosticProjectRequiredMessage(): string {
-  return "Multiple managed projects are configured, cwd has no cached standalone runtime config, and no active project is set. Run 'gh-symphony project start' from the standalone project folder to refresh its runtime config, run the diagnostic from that folder, or pass '--project-id <project-id>' to select one. Run 'gh-symphony project list' to see configured project ids. For doctor, you can also pass '--project-dir <path>'.";
+  return "Multiple managed projects are configured, cwd has no cached standalone runtime config, and no active project is set. Choose a configured project folder and run the diagnostic from that folder, or pass '--project-id <project-id>' to select one. Run 'gh-symphony project list' to see configured project ids. For doctor, you can also pass '--project-dir <path>'.";
 }
 
 function projectConfigRemediation(): string {
-  return "Run 'gh-symphony project start --project-dir <path>' to refresh the standalone project config, then run diagnostics from that folder or select it explicitly.";
+  return "Check the project id with 'gh-symphony project list' or select an existing project folder.";
 }
 
 function missingProjectConfigMessage(projectId: string): string {
@@ -55,7 +58,7 @@ function missingProjectConfigMessage(projectId: string): string {
 async function loadStandaloneProjectFromCwd(
   configDir: string,
   cwd: string
-): Promise<{ projectId: string; projectConfig: CliProjectConfig } | null> {
+): Promise<ManagedProjectResolution | null> {
   const resolvedCwd = resolve(cwd);
   const projectId = standaloneProjectId(resolvedCwd);
   const projectConfig = await loadProjectConfig(configDir, projectId);
@@ -63,7 +66,19 @@ async function loadStandaloneProjectFromCwd(
     projectConfig?.projectDir &&
     resolve(projectConfig.projectDir) === resolvedCwd
   ) {
-    return { projectId, projectConfig };
+    return { kind: "resolved", projectId, projectConfig };
+  }
+  // A failed first start can leave an empty directory. A status snapshot
+  // survives a lost project.json even without a global project registration.
+  if (
+    existsSync(join(projectConfigDir(configDir, projectId), "status.json")) ||
+    existsSync(projectConfigPath(configDir, projectId))
+  ) {
+    return {
+      kind: "configured_project_missing",
+      projectId,
+      message: `Cached configuration for "${projectId}" is missing or invalid for this folder.`,
+    };
   }
   return null;
 }
@@ -96,7 +111,7 @@ export async function inspectManagedProjectSelection(
     input.cwd ?? process.cwd()
   );
   if (cwdProject) {
-    return { kind: "resolved", ...cwdProject };
+    return cwdProject;
   }
 
   const global = await loadGlobalConfig(input.configDir);
@@ -104,7 +119,7 @@ export async function inspectManagedProjectSelection(
     return {
       kind: "missing_global_config",
       message:
-        "No standalone project config found. Run 'gh-symphony project start --project-dir <path>' first.",
+        "No standalone project config found. Run 'gh-symphony setup' in a new project folder.",
     };
   }
 
@@ -113,7 +128,7 @@ export async function inspectManagedProjectSelection(
     return {
       kind: "no_projects",
       message:
-        "No standalone project config is configured. Run 'gh-symphony project start --project-dir <path>' first.",
+        "No standalone project config is configured. Run 'gh-symphony setup' in a new project folder.",
     };
   }
 

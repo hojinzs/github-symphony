@@ -32,30 +32,37 @@ export function generateLandSkill(_ctx: SkillTemplateContext): string {
   lines.push(
     "   Read the pull request through `github_graphql` with `headRefOid reviews(last:30){nodes{state body author{login __typename} submittedAt commit{oid}}}`. A qualifying human approval has `state == APPROVED`, `author.__typename != Bot`, and `commit.oid == headRefOid`; save the latest such review and its `submittedAt`. Read review threads with `comments(first: 1) { nodes { createdAt } }`. An unresolved actionable thread created after the approval fails Land as rework; a thread created at or before that approval is absorbed by the approval and does not block Land."
   );
-  lines.push("2. **All CI checks are green**:");
-  lines.push("   ```bash");
-  lines.push("   gh pr checks");
-  lines.push("   ```");
+  lines.push("2. **Head CI gate**");
+  lines.push(
+    "   Use `github_graphql` to read the PR head and `commits(last:1)`. Request `isRequired(pullRequestNumber: $number)` on both CheckRun and StatusContext, along with name/status/conclusion or context/state."
+  );
+  lines.push(
+    "   Read all pages of `statusCheckRollup.contexts` for the commit matching `headRefOid`. Gate on entries with `isRequired: true`. If none are marked required, treat every reported check as required. Only a `COMPLETED` CheckRun with `SUCCESS`/`NEUTRAL`/`SKIPPED` or a StatusContext with `SUCCESS` passes. Any terminal failure triggers Land-return rework, even while other checks are pending. A gated `CANCELLED` is a failure unless a newer attempt of the same workflow run and job on this SHA supersedes it. Verify run ID and attempt number before using the replacement. Re-evaluate the full gate on every poll."
+  );
+  lines.push(
+    "   Before updating, record the gated names and contexts in the workpad. Discard old results after any head change, including conflict resolution. Poll every 10 seconds on each new SHA, including an initially empty head. A missing rollup or an empty list on the updated head is pending. Wait for previously gated checks to register again. Only infer no CI if no checks were expected or observed before the update and successful reads remain empty throughout the full 5-minute window on this SHA. Apply the same window without an update. Query errors never count as empty. If expected names are missing after 5 minutes (including renamed jobs), use the external wait path. Never merge while a gated CheckRun is incomplete or a gated StatusContext is `EXPECTED` or `PENDING`."
+  );
+  lines.push(
+    "   Record the first poll time, registration start per SHA, outstanding checks and turn number in the Land workpad. After 15 minutes or sooner if turn one runs low, stay in `Land` for one continuation without a transition. Resume the same cycle and deadlines. Head changes restart registration only. If still pending at 30 minutes total or before ending turn two, whichever comes first, use the external wait path. For either external wait, repeat the merged guard and send `Land` → `In review` transition intent with the SHA, missing or pending checks and reason to retry Land after verification. Never start a third polling turn. When CI passes, repeat the merged guard and full pre-flight using the recorded window."
+  );
   lines.push("3. **Branch is up-to-date with base**:");
   lines.push("   ```bash");
   lines.push(
     "   git fetch origin && git merge-base --is-ancestor origin/main HEAD"
   );
   lines.push("   ```");
-  lines.push("   If not up-to-date, run the `/pull` skill first.");
+  lines.push(
+    "   If not up-to-date, run the `/pull` skill, publish the updated branch and restart pre-flight with the CI wait in step 2."
+  );
   lines.push("");
   lines.push("## Flow");
   lines.push("");
   lines.push(
     "1. Run the Merged-PR Precedence Guard, then run pre-flight checks only if the PR remains open. The human-owned `In review` → `Land` transition is already confirmed before this skill runs; do not replay it or post a duplicate status comment."
   );
-  lines.push("2. If all checks pass, merge the PR:");
-  lines.push("   ```bash");
-  lines.push("   gh pr merge --squash    # squash merge (default)");
-  lines.push("   # or: gh pr merge --merge   # merge commit");
-  lines.push("   # or: gh pr merge --rebase  # rebase merge");
-  lines.push("   ```");
-  lines.push("   Use squash merge per project policy.");
+  lines.push(
+    "2. If all checks pass, use `mergePullRequest` through `github_graphql` with `mergeMethod: SQUASH` and `expectedHeadOid` set to the verified SHA. Restart pre-flight if the head changed."
+  );
   lines.push("3. On merge success:");
   lines.push(
     "   - Prepare the policy-authored `Land → Done` body, then send transition intent through the **gh-project skill**"
@@ -76,7 +83,7 @@ export function generateLandSkill(_ctx: SkillTemplateContext): string {
     "1. **Merged-PR precedence is always first.** Re-read the linked PR's `state` before classifying a failure. If it is `MERGED`, discard the pending failure classification, record the merge commit SHA, transition `Land` → `Done` through the gh-project skill, and exit. A deleted head branch is not rework after merge."
   );
   lines.push(
-    "2. **Required CI pending or registering** — keep `Land` and wait inside the current turn. When checks complete, restart the merged guard and all pre-flight checks. A failed required check is a rework failure; a green result proceeds to merge."
+    "2. **Required CI pending or registering** — follow the registration and deadline rules in Pre-flight step 2. When checks complete, restart the merged guard and all pre-flight checks. A failed required check is a rework failure; a green result proceeds to merge."
   );
   lines.push(
     "3. **Approval or other external wait-only failure** — no valid human `APPROVED` review on the current head, a dismissed approval, or a protection-rule block the worker cannot satisfy: prepare a status body naming the concrete gate that failed, the head SHA it was evaluated against, and what a human must do; send `Land` → `In review` transition intent through the gh-project skill, then publish the body through `github_graphql` after confirmed readback. This is not a `⛔ Blocker` and is not rework."

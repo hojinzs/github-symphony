@@ -76,7 +76,9 @@ work through the authenticated run-scoped host action documented by the
 generated `/push` skill; the same transport runs again at worker exit as a
 backstop.
 
-Validate the machine and repo prerequisites before first use:
+Run `gh-symphony doctor` in an empty project folder to check machine prerequisites and GitHub access. With no registered project, missing project directories and a missing workflow are expected. Run `gh-symphony setup` to create `WORKFLOW.md`. If a valid workflow already exists, run `gh-symphony project start --once` from that folder.
+
+Before the first start, `doctor --json` includes the suggested subcommand in `nextStep`. Failed prerequisites, invalid workflows, and missing explicitly selected projects still return a nonzero exit code. Before suggesting a first start, doctor checks the runtime executable and hook paths. After starting, rerun `doctor` for full diagnostics. If the project status remains but its `project.json` is missing, doctor reports a failure. Use `gh-symphony project list` to locate projects configured elsewhere. Smoke checks and support bundles require a configured project.
 
 ```bash
 gh-symphony doctor
@@ -86,6 +88,8 @@ gh-symphony doctor --smoke
 gh-symphony doctor --bundle
 GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token gh-symphony doctor --json
 ```
+
+For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
 Enable shell completion:
 
