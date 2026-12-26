@@ -4276,13 +4276,7 @@ export class OrchestratorService {
       }
 
       const pause = this.dispatchPause(retryWorkflow);
-      if (
-        pause &&
-        !(await pause.allow(
-          now.getTime(),
-          tenant.projectId + "/" + run.issueId
-        ))
-      ) {
+      if (await pause?.waiting(now.getTime())) {
         return { issueRecords, recovered: false };
       }
       const retryAction = await this.resolveRetryRestartAction(
@@ -4344,6 +4338,16 @@ export class OrchestratorService {
           "no available orchestrator slots",
           { countFailure: false, advanceAttempt: false }
         );
+      }
+
+      if (
+        pause &&
+        !(await pause.allow(
+          now.getTime(),
+          tenant.projectId + "/" + run.issueId
+        ))
+      ) {
+        return { issueRecords, recovered: false };
       }
 
       return this.restartRun(
@@ -4454,7 +4458,8 @@ export class OrchestratorService {
     }
 
     const limit =
-      runWithTokens.usageLimit ?? usageLimit(runWithTokens.lastError);
+      runWithTokens.usageLimit ??
+      usageLimit(runWithTokens.lastError, now.getTime());
     if (limit && !runWithTokens.usageLimit) {
       await this.codexPause().pause(now.getTime(), limit.reset);
     } else if (runWithTokens.runPhase === "succeeded") {
@@ -4873,7 +4878,10 @@ export class OrchestratorService {
               ? {}
               : { tokenUsageMeasured: event.tokenUsageMeasured }),
           };
-    const limit = event.type === "turn_failed" ? usageLimit(event.error) : null;
+    const limit =
+      event.type === "turn_failed"
+        ? usageLimit(event.error, this.now().getTime())
+        : null;
     if (
       (event.type === "turn_completed" || event.type === "turn_failed") &&
       (limit || Object.keys(provenance).length > 0)

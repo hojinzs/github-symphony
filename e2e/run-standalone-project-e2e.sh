@@ -218,7 +218,7 @@ grep -q "Dispatch paused for Codex usage limit until" /tmp/limited-status
 echo "reached: account pause, no second worker or failure charge"
 test "$(find "$CONFIG_DIR-limit" -name worker.log | wc -l)" -eq 1
 jq -e "length == 1 and .[0].failureRetryCount == 0 and .[0].state == \"retry_queued\"" "$CONFIG_DIR-limit"/projects/*/issues.json
-for _ in $(seq 1 40); do
+for _ in $(seq 1 90); do
   test -f /tmp/usage-resumed && break
   sleep 1
 done

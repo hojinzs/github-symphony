@@ -144,7 +144,9 @@ Codex `usageLimitExceeded` preserves the issue failure count. Daemons using
 the same configuration directory share a pause by effective `CODEX_HOME`
 (default `~/.codex`) or API key when supplied. Separate login directories
 and distinct keys are treated as separate accounts. Dispatch resumes on
-the first poll at or after the reported reset. Every 15 minutes, one eligible
+the first poll at or after the reported reset. A clock-only time such as
+`11:24 AM` means the next occurrence in the daemon’s local time zone.
+Every 15 minutes, one eligible
 worker can check for early recovery or a reset with no known time. A successful
 turn clears the pause. `project status` shows these deadlines in UTC.
 

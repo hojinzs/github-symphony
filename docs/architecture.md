@@ -196,7 +196,9 @@ the tracker adapter:
   on the worker channel. Coordination records it on the run before final
   publication diagnostics can replace the error. `orchestrator/src/usage-limit.ts`
   stores a pause per login under the shared configuration root and uses an
-  exclusive file claim for a periodic recovery attempt. This gate covers fresh
+  OS-backed SQLite lock to serialize pause replacement, probe claims and
+  cleanup. Only eligible workers claim a check. Any successful check since
+  the latest exhaustion can clear the pause. This gate covers fresh
   and queued workers while reconciliation continues. The interrupted issue
   retains its attempt, failure budget and dirty-workspace recovery context.
   Project snapshot warnings report the reset and next check independently

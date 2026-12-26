@@ -226,7 +226,7 @@ Control worker behavior with the `STUB_SCENARIO` environment variable:
 | Scenario               | Behavior                                                                                                                  |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `happy` (default)      | starting(2s) → running(5s) → completed, exit 0                                                                            |
-| `usage-limit`          | Standalone Docker checks one worker, zero failures, a status deadline and dirty-workspace resumption after reset.         |
+| `usage-limit`          | Docker checks a clock-only reset, one worker, zero failures, status and dirty-workspace recovery.                         |
 | `fail`                 | starting(2s) → running(3s) → failed, exit 1                                                                               |
 | `stall`                | starting(2s) → running(forever), waits for SIGTERM                                                                        |
 | `slow`                 | starting(2s) → running(30s) → completed, exit 0                                                                           |

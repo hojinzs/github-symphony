@@ -1,3 +1,4 @@
+import { UsagePause } from "./usage-limit.js";
 import { execSync, spawn as spawnChild } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -10142,13 +10143,19 @@ Prefer focused changes.
       runtimeSession: null,
       lastError: null,
     });
-    const spawnImpl = vi.fn();
+    let state = "Todo";
+    const spawnImpl = vi.fn().mockReturnValue({
+      pid: 4100,
+      stderr: null,
+      on: vi.fn(),
+      unref: vi.fn(),
+    });
     const service = new OrchestratorService(store, config, {
       now: () => new Date(now),
       spawnImpl: spawnImpl as never,
       fetchImpl: vi.fn(async () =>
         createTrackerResponseWithItems(repository, [
-          { id: "issue-1", identifier: "acme/platform#1", state: "Todo" },
+          { id: "issue-1", identifier: "acme/platform#1", state },
           { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
         ])
       ) as unknown as typeof fetch,
@@ -10180,6 +10187,14 @@ Prefer focused changes.
     expect(
       await store.loadProjectIssueOrchestrations("tenant-1")
     ).toMatchObject([{ state: "retry_queued", failureRetryCount: 2 }]);
+
+    now += 15 * 60_000;
+    state = "Done";
+    const claim = vi.spyOn(UsagePause.prototype, "allow");
+    await service.runOnce();
+    expect(claim).not.toHaveBeenCalledWith(now, "tenant-1/issue-1");
+    expect(claim).toHaveBeenCalledWith(now, "tenant-1/issue-2");
+    expect(spawnImpl).toHaveBeenCalledTimes(1);
   });
 
   it("releases the issue when failure retry count reaches the configured limit", async () => {
