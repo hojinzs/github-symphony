@@ -157,6 +157,12 @@ the tracker adapter:
   calculations to the pure, explicitly typed decisions in
   `packages/orchestrator/src/retained-decisions.ts`; queue ownership,
   persistence, events, metrics, and provider access remain in the façade.
+- Before spawn, the orchestrator commits the running issue and its run ID.
+  Turn leases and tracker authorization read that snapshot outside the reconcile
+  queue. Dispatch and tracker diagnostic writes remain serialized.
+  The worker reports exhausted first-lease transport retries through the
+  `first-lease-unavailable` session exit classification. This repository's
+  failure budget excludes that exit while retaining failure backoff.
 - Worker spawn isolation: each worker process uses its persisted run directory
   as cwd while `WORKING_DIRECTORY` continues to identify the issue repository.
 - Run records pair the spawning orchestrator's owner token with its project-lock

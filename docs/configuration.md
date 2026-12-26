@@ -131,7 +131,11 @@ Rate-limited retry and worker-exit reads preserve the attempt and failure
 count. The next read waits for the later of the provider's retry and reset
 times. Without a valid future deadline it waits one project poll interval.
 Healthy continuation retries do not
-consume this failure budget. `agent.retry_base_delay_ms` is the initial retry
+consume this failure budget. The worker retries lease transport failures after
+250 ms and 500 ms, with a fresh five-second deadline per attempt. Exhaustion
+on the first lease preserves the counter and uses normal failure backoff,
+even when the next run must recover uncommitted workspace changes.
+Later lease failures still count. `agent.retry_base_delay_ms` is the initial retry
 delay; later delays use exponential backoff bounded by
 `agent.max_retry_backoff_ms`.
 

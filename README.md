@@ -1121,7 +1121,10 @@ each exhausted issue with its state and recovery hint. After fixing the cause,
 move the issue to Backlog and wait for a poll to observe it before returning
 it to Ready. Observing any different state resets the budget durably, even
 when that state is inactive. A round trip between polls can go unnoticed.
-Healthy continuation retries do not consume the failure budget.
+Healthy continuations and runs that exhaust connection or timeout retries
+before acquiring their first turn lease leave the failure budget unchanged.
+Workers retry a lease twice on transport failure. A denial ends the run immediately.
+
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes
 the read automatically without advancing the attempt or failure count.

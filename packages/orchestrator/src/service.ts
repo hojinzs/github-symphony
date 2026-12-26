@@ -727,31 +727,31 @@ export class OrchestratorService {
   }): Promise<
     { acquired: true; expiresAt: string } | { acquired: false; reason: string }
   > {
-    return this.runSerialized(async () => {
-      const issueRecords = await this.store.loadProjectIssueOrchestrations(
-        this.projectConfig.projectId
-      );
-      const record = issueRecords.find(
-        (candidate) => candidate.issueId === input.issueId
-      );
+    // onPrepared commits ownership atomically before spawn. Reading that
+    // snapshot need not wait for unrelated workspace hooks in this tick.
+    const issueRecords = await this.store.loadProjectIssueOrchestrations(
+      this.projectConfig.projectId
+    );
+    const record = issueRecords.find(
+      (candidate) => candidate.issueId === input.issueId
+    );
 
-      if (!record || record.state !== "running") {
-        return { acquired: false, reason: "issue_not_running" };
-      }
-      if (record.currentRunId !== input.runId) {
-        return { acquired: false, reason: "run_not_current" };
-      }
-      if (!Number.isSafeInteger(input.turn) || input.turn < 1) {
-        return { acquired: false, reason: "invalid_turn" };
-      }
+    if (!record || record.state !== "running") {
+      return { acquired: false, reason: "issue_not_running" };
+    }
+    if (record.currentRunId !== input.runId) {
+      return { acquired: false, reason: "run_not_current" };
+    }
+    if (!Number.isSafeInteger(input.turn) || input.turn < 1) {
+      return { acquired: false, reason: "invalid_turn" };
+    }
 
-      return {
-        acquired: true,
-        expiresAt: new Date(
-          this.now().getTime() + WORKER_TURN_LEASE_TTL_MS
-        ).toISOString(),
-      };
-    });
+    return {
+      acquired: true,
+      expiresAt: new Date(
+        this.now().getTime() + WORKER_TURN_LEASE_TTL_MS
+      ).toISOString(),
+    };
   }
 
   // A daemon restart after repairing repository instructions clears the pause.
@@ -824,11 +824,13 @@ export class OrchestratorService {
         rateLimits: null,
         error,
       });
-      const authorization: {
+      // Keep provider requests ordered with each other. Only diagnostic
+      // writes below need to join the reconcile queue.
+      const authorize = async (): Promise<{
         run?: OrchestratorRunRecord;
         trackerAdapter?: OrchestratorTrackerAdapter;
         result?: TrackerStateResult;
-      } = await this.runSerialized(async () => {
+      }> => {
         const run = await this.store.loadRun(
           input.runId,
           this.projectConfig.projectId
@@ -858,7 +860,8 @@ export class OrchestratorService {
           };
         }
         return { run, trackerAdapter };
-      });
+      };
+      const authorization = await authorize();
       if (authorization.result !== undefined) {
         if (authorization.run) {
           await this.runSerialized(() =>
@@ -4456,6 +4459,7 @@ export class OrchestratorService {
     );
     const retryPlan = planCompletedRunRetry({
       retryKind,
+      countFailure: workerInfo.exitClassification !== "first-lease-unavailable",
       recoveryPresent: recovery !== null,
       currentAttempt: runWithTokens.attempt,
       durableFailureCount:
