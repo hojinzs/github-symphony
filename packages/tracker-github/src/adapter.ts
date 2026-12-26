@@ -300,6 +300,7 @@ type GraphQLResponse<TData> = {
   errors?: Array<{
     message: string;
     type?: string;
+    code?: string;
     extensions?: { code?: string };
   }>;
 };
@@ -2319,8 +2320,10 @@ async function executeGraphQLQueryWithMetadata<TData>(
       const quotaError = payload?.errors?.find(
         (error) =>
           error.type === "RATE_LIMITED" ||
+          error.type === "RATE_LIMIT" ||
+          error.code === "graphql_rate_limit" ||
           error.extensions?.code === "RATE_LIMITED" ||
-          /\b(?:secondary rate limit|rate limit exceeded|abuse detection)\b/i.test(
+          /\b(?:secondary rate limit|rate limit (?:already )?exceeded|abuse detection)\b/i.test(
             error.message
           )
       );

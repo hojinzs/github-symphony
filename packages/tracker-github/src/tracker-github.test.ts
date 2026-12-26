@@ -4965,6 +4965,30 @@ Prompt`,
       error: { type: "RATE_LIMITED", message: "Quota exhausted" },
     },
     {
+      kind: "primary (GitHub payload)",
+      remaining: "0",
+      error: {
+        type: "RATE_LIMIT",
+        code: "graphql_rate_limit",
+        message: "API rate limit already exceeded for user ID 1.",
+      },
+    },
+    {
+      kind: "primary (type only)",
+      remaining: "0",
+      error: { type: "RATE_LIMIT", message: "Quota exhausted" },
+    },
+    {
+      kind: "primary (code only)",
+      remaining: "0",
+      error: { code: "graphql_rate_limit", message: "Quota exhausted" },
+    },
+    {
+      kind: "primary (message only)",
+      remaining: "0",
+      error: { message: "API rate limit already exceeded for user ID 1." },
+    },
+    {
       kind: "secondary",
       remaining: "4000",
       error: { message: "You have exceeded a secondary rate limit." },
