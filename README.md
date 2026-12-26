@@ -40,12 +40,13 @@ Prerequisites: Node.js 24+, Git, GitHub auth with `repo`, `read:org`, and `proje
 
 ```bash
 npm install -g @gh-symphony/cli
-gh-symphony doctor
-
 mkdir my-symphony-project && cd my-symphony-project
+gh-symphony doctor
 gh-symphony setup
 gh-symphony project start --project-dir "$PWD" --once
 ```
+
+Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. If the workflow references a missing runtime or hook, fix it before starting. Run `doctor` again after starting for full project checks.
 
 For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
