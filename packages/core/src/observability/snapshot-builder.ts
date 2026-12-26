@@ -129,15 +129,21 @@ export function buildProjectSnapshot(
       unpublishedWorktree: workspace.unpublishedWorktree ?? null,
     })),
     retryQueue: activeRuns
-      .filter((run) => run.status === "retrying" && run.retryKind)
+      .filter(
+        (run) =>
+          run.trackerRateLimited || (run.status === "retrying" && run.retryKind)
+      )
       .map((run) => ({
         runId: run.runId,
         issueId: run.issueId,
         issueIdentifier: run.issueIdentifier,
         issueUrl: run.issueUrl ?? null,
         attempt: run.attempt,
-        error: run.lastError,
-        retryKind: run.retryKind ?? "failure",
+        ...(run.trackerRateLimited ? { trackerRateLimited: true } : {}),
+        error: run.trackerRateLimited
+          ? "Waiting for tracker rate limit reset"
+          : run.lastError,
+        retryKind: run.retryKind ?? "continuation",
         nextRetryAt: run.nextRetryAt,
       })),
     recovery: findLatestRecovery(

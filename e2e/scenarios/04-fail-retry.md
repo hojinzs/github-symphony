@@ -88,3 +88,22 @@ step starts a fresh process.
 4. Restore Ready and poll once. Expect a running issue with the same cleared
    budget. Confirm the checks reject a missing hint and copies of both records
    with the exhausted budget restored. Remove the isolated project.
+
+## TC-04 quota wait
+
+Use the isolated Compose project and cleanup procedure in `AGENT_TEST.md`.
+Run the built orchestrator with a simulated GitHub HTTP 200 GraphQL quota error and two failures
+already charged against a three-failure limit.
+
+```bash
+source e2e/lib/compose-project.sh
+configure_e2e_compose_project "$PWD"
+assert_docker_runtime_is_available
+assert_e2e_project_is_available docker-compose.e2e.yml
+docker compose -f docker-compose.e2e.yml build symphony-e2e
+docker run -i --rm --network none -w /app/e2e --entrypoint node \
+  "$SYMPHONY_E2E_IMAGE" --input-type=module < e2e/tracker-rate-limit.mjs
+```
+
+Expect `Reached quota reservation check` and exit code zero. The persisted
+count stays at two, and status shows attempt three waiting until reset.

@@ -273,6 +273,42 @@ describe("DashboardFsReader", () => {
     });
   });
 
+  it("shows a quota wait in the retry details while retaining the worker error", async () => {
+    const root = await mkdtemp(join(tmpdir(), "quota-wait-"));
+    const runDir = join(root, "runs", "r");
+    await mkdir(runDir, { recursive: true });
+    const dueAt = new Date().toISOString();
+    await writeFile(
+      join(root, "issues.json"),
+      JSON.stringify([
+        {
+          issueId: "i",
+          identifier: "o/r#1",
+          currentRunId: "r",
+          state: "retry_queued",
+        },
+      ])
+    );
+    await writeFile(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        runId: "r",
+        issueId: "i",
+        issueIdentifier: "o/r#1",
+        status: "retrying",
+        trackerRateLimited: true,
+        nextRetryAt: dueAt,
+        lastError: "worker failed",
+      })
+    );
+    await expect(
+      statusForIssue(new DashboardFsReader(root), "o/r#1")
+    ).resolves.toMatchObject({
+      retry: { due_at: dueAt, error: "Waiting for tracker rate limit reset" },
+      last_error: "worker failed",
+    });
+  });
+
   it("falls back to the latest matching run when currentRunId is stale", async () => {
     const runtimeRoot = await mkdtemp(join(tmpdir(), "dashboard-store-"));
     const projectDir = runtimeRoot;
