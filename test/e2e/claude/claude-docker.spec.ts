@@ -300,6 +300,7 @@ tracker:
 runtime:
   kind: claude-print
   command: claude
+  model: worker-model
 ---
 Worker prompt.
 `,
@@ -451,6 +452,10 @@ global.fetch = async (url, options) => {
     // produce exactly two worker turns and no third continuation turn.
     expect(invocations.length).toBe(3);
     const workerInvocations = invocations.slice(-2);
+    for (const { argv } of workerInvocations) {
+      const index = argv.indexOf("--model");
+      expect(argv.slice(index, index + 2)).toEqual(["--model", "worker-model"]);
+    }
     expect(workerInvocations[1]?.argv).toContain("--resume");
     expect(workerInvocations[1]?.argv).not.toContain("--fork-session");
     expect(workerInvocations[1]?.stdin.join("\n")).toContain(

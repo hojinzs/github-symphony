@@ -50,6 +50,7 @@ export type ClaudeRuntimeConfig = {
   runtimeDirectory?: string;
   command?: string;
   args?: readonly string[];
+  model?: string;
   env?: NodeJS.ProcessEnv;
   extraArgs?: readonly string[];
   isolation?: ClaudeRuntimeIsolationOptions;
@@ -215,6 +216,7 @@ export class ClaudePrintRuntimeAdapter implements AgentRuntimeAdapter<
     if (this.preparedMcpConfig) {
       return {
         baseArgs: this.config.args,
+        model: this.config.model,
         session,
         // prepare() owns MCP argv injection through extraArgv; suppress the
         // isolation flag here so buildClaudePrintArgv does not add it twice.
@@ -240,6 +242,7 @@ export class ClaudePrintRuntimeAdapter implements AgentRuntimeAdapter<
 
     return {
       baseArgs: this.config.args,
+      model: this.config.model,
       session,
       isolation,
       extraArgs: configuredExtraArgs,
