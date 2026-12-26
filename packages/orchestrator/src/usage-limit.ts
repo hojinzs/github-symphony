@@ -5,8 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeFileAtomically } from "./durable-file.js";
 
-const CHECK_INTERVAL = 15 * 60_000;
-const CLOCK_GRACE = 5 * 60_000;
+const MINUTE = 60_000;
+const CHECK_INTERVAL = 15 * MINUTE;
+const CLOCK_GRACE = 5 * MINUTE;
 type Pause = { reset: number | null; check: number; probes: string[] };
 
 export function usageLimit(
@@ -35,14 +36,17 @@ export function usageLimit(
         (Number(clock[1]) % 12) + (clock[3].toUpperCase() === "PM" ? 12 : 0);
       local.setHours(hour, Number(clock[2]), 0, 0);
       if (local.getTime() < earliest) local.setDate(local.getDate() + 1);
-      return { reset: local.getTime() + 60_000 };
+      return { reset: local.getTime() + MINUTE };
     }
+    // Dated Codex messages also omit seconds. Structured resets are exact.
+    const minuteOnly =
+      detail.resetsAt == null && /\s\d{1,2}:\d{2}\s*(AM|PM)\s*$/i.test(date);
     const reset =
       typeof date === "number"
         ? date < 1e12
           ? date * 1000
           : date
-        : Date.parse(date);
+        : Date.parse(date) + (minuteOnly ? MINUTE : 0);
     return {
       reset:
         Number.isFinite(reset) && Number.isFinite(new Date(reset).getTime())
@@ -57,6 +61,8 @@ export function usageLimit(
 // Project daemons are separate processes. Share only timing and probe identity
 // under the config root, keyed by the daemon login directory, never credentials.
 export class UsagePause {
+  // The service constructs a new gate each poll.
+  private static readonly warned = new Set<string>();
   private readonly path: string;
   constructor(root: string, home?: string, apiKey?: string) {
     const account = createHash("sha256")
@@ -80,10 +86,17 @@ export class UsagePause {
         !pause.probes.every((probe: unknown) => typeof probe === "string")
       )
         throw new Error("Invalid pause");
+      UsagePause.warned.delete(this.path);
       return pause;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      console.warn("[codex-usage] pause=ignored reason=unreadable_pause_file");
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        UsagePause.warned.delete(this.path);
+      } else if (!UsagePause.warned.has(this.path)) {
+        UsagePause.warned.add(this.path);
+        console.warn(
+          `${new Date().toISOString()} [codex-usage] pause=ignored reason=unreadable_pause_file`
+        );
+      }
       return null;
     }
   }
@@ -116,23 +129,30 @@ export class UsagePause {
   }
 
   async pause(now: number, reset: number | null) {
-    if (reset !== null && reset <= now) return;
+    // The account is still limited despite the reported reset. Let one
+    // worker check again soon instead of releasing every slot on each poll.
+    const elapsed = reset !== null && reset <= now;
+    if (elapsed) reset = null;
     const pause: Pause = {
       reset,
-      check: now + CHECK_INTERVAL,
+      check: now + (elapsed ? MINUTE : CHECK_INTERVAL),
       probes: [],
     };
     await this.locked(async () => {
+      const previous = await this.read();
       await writeFileAtomically(this.path, JSON.stringify(pause));
+      if (previous?.reset === reset) return;
       console.info(
-        `[codex-usage] pause=started reset=${reset === null ? "unknown" : new Date(reset).toISOString()}`
+        `${new Date(now).toISOString()} [codex-usage] pause=started reset=${reset === null ? "unknown" : new Date(reset).toISOString()}`
       );
     });
   }
 
-  private async clear(reason: "reset" | "probe") {
+  private async clear(reason: "reset" | "probe", now = Date.now()) {
     await rm(this.path, { force: true });
-    console.info(`[codex-usage] pause=ended reason=${reason}`);
+    console.info(
+      `${new Date(now).toISOString()} [codex-usage] pause=ended reason=${reason}`
+    );
   }
 
   private async active(now: number) {
@@ -143,7 +163,7 @@ export class UsagePause {
       const current = await this.read();
       if (!current || current.reset === null || now < current.reset)
         return current;
-      await this.clear("reset");
+      await this.clear("reset", now);
       return null;
     });
   }

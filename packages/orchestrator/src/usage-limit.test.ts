@@ -11,7 +11,7 @@ it("uses the reported local reset and ignores ordinary turn failures", async () 
     message: "try again at Dec 27th, 2026 11:24 AM.",
   };
   expect(usageLimit(JSON.stringify({ error, willRetry: false }))).toEqual({
-    reset,
+    reset: reset + 60_000,
   });
   expect(
     usageLimit(JSON.stringify({ ...error, codexErrorInfo: "other" }))
@@ -117,6 +117,7 @@ it("holds dispatch through the printed minute and logs one reset across daemons"
   const info = vi.spyOn(console, "info").mockImplementation(() => {});
   try {
     await a.pause(now, clockReset("11:24 AM", now));
+    await b.pause(now + 1, end);
     expect(await b.warning(now)).toEqual([
       expect.stringContaining(new Date(end).toISOString()),
     ]);
@@ -126,8 +127,10 @@ it("holds dispatch through the printed minute and logs one reset across daemons"
       true,
     ]);
     expect(info.mock.calls).toEqual([
-      [`[codex-usage] pause=started reset=${new Date(end).toISOString()}`],
-      ["[codex-usage] pause=ended reason=reset"],
+      [
+        `${new Date(now).toISOString()} [codex-usage] pause=started reset=${new Date(end).toISOString()}`,
+      ],
+      [`${new Date(end).toISOString()} [codex-usage] pause=ended reason=reset`],
     ]);
   } finally {
     info.mockRestore();
@@ -141,10 +144,38 @@ it("keeps just-passed resets elapsed even across midnight", async () => {
   expect(clockReset("11:24 AM", new Date(2026, 11, 27, 11, 27).getTime())).toBe(
     new Date(2026, 11, 27, 11, 25).getTime()
   );
-  const pause = new UsagePause(await mkdtemp(join(tmpdir(), "elapsed-")));
-  await pause.pause(now, reset);
-  expect(await pause.waiting(now)).toBe(false);
-  expect(await pause.warning(now)).toEqual([]);
+});
+
+it("rolls a clock over to tomorrow just outside the five-minute grace", () => {
+  const now = new Date(2026, 11, 27, 11, 29, 1).getTime();
+  expect(clockReset("11:24 AM", now)).toBe(
+    new Date(2026, 11, 28, 11, 25).getTime()
+  );
+});
+
+it("shares one probe a minute after an elapsed report and logs recovery", async () => {
+  const root = await mkdtemp(join(tmpdir(), "elapsed-"));
+  const a = new UsagePause(root);
+  const b = new UsagePause(root);
+  const now = Date.now();
+  const check = now + 60_000;
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    await a.pause(now, now - 1000);
+    expect(await b.waiting(check - 1)).toBe(true);
+    expect(await b.warning(now)).toEqual([
+      expect.stringContaining(new Date(check).toISOString()),
+    ]);
+    expect(await a.allow(check, "first")).toBe(true);
+    expect(await b.allow(check, "second")).toBe(false);
+    await a.succeeded("first");
+    expect(await b.warning(check)).toEqual([]);
+    expect(info).toHaveBeenCalledWith(
+      expect.stringContaining("pause=ended reason=probe")
+    );
+  } finally {
+    info.mockRestore();
+  }
 });
 
 it.each(["", "{", '{"reset":null,"check":1e30,"probes":[]}'])(
@@ -162,7 +193,8 @@ it.each(["", "{", '{"reset":null,"check":1e30,"probes":[]}'])(
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining("pause=ignored")
       );
-      expect(await pause.warning(1)).toEqual([]);
+      expect(await new UsagePause(root).warning(1)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
     }
