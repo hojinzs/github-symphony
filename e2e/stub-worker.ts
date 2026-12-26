@@ -624,6 +624,13 @@ async function run() {
     const { acquireTurnLease } = await import(resolveWorkerModuleUrl());
     const lease = await acquireTurnLease(process.env, 1);
     if (lease.status !== "acquired") throw new Error(lease.reason);
+    const started = performance.now();
+    await requestAndConfirmApiProgress("In progress");
+    const elapsed = performance.now() - started;
+    console.error(
+      `[stub-worker] tracker transition and read took ${elapsed}ms`
+    );
+    if (elapsed >= 5000) throw new Error("tracker_state_deadline_exceeded");
   }
 
   // Running phase
