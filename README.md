@@ -457,6 +457,8 @@ exit repeats the same fast-forward-only transport as a backstop.
 
 You can further customize the agent's behavior by editing `WORKFLOW.md` or by adding repository-specific reference markdown under the `/gh-symphony` skill's `references/` directory. `WORKFLOW.md` remains the policy layer that controls what the agent does at each workflow phase.
 
+For Codex, set `runtime.model` in the project’s `WORKFLOW.md` to select the model at launch. Omit it to keep the existing command arguments. See [runtime configuration](docs/configuration.md#runtime-profile-validation).
+
 > Currently supported runtimes: **[Codex CLI](https://developers.openai.com/codex/cli/)** and **[Claude Code](https://code.claude.com/docs/en/quickstart)**. The selected runtime command must be installed and authenticated before `gh-symphony project start --project-dir <path>` can dispatch worker runs.
 
 ### Explicit GitHub Priority Mapping
