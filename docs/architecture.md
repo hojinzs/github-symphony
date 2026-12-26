@@ -78,7 +78,9 @@ the tracker adapter:
   coverage for this attribution boundary.
 - **Configuration, execution and observability** — `packages/cli/src/runtime-readiness.ts`
   checks local commands and credentials for workflow validation and multi-profile
-  doctor reports. These checks leave parsing and dispatch unchanged.
+  doctor reports. `packages/cli/src/commands/repo-explain.ts` uses the core
+  `resolveRuntimeForState` resolver to display local policy without probing
+  runtimes. These checks leave parsing and dispatch unchanged.
 - **Configuration and execution** — CLI `doctor --fix` reuses the managed project
   check’s recovery choice. A lost local cache with valid policy goes through
   `project start --once`. Doctor leaves invalid policy for manual repair. Setup requires

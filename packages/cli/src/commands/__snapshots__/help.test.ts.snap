@@ -8,6 +8,7 @@ exports[`help output > renders the colored grouped help snapshot 1`] = `
   [36mworkflow init[0m               Generate WORKFLOW.md and workflow support files
   [36mworkflow validate[0m           Strictly validate WORKFLOW.md
   [36mworkflow preview[0m            Render the worker prompt from a sample or live issue
+  [36mrepo explain[0m                Show runtime profiles and limits by active state
   [36mdoctor[0m                      Run diagnostics and optional remediation
   [36mconfig show[0m                 Show current configuration
   [36mconfig set[0m                  Set a configuration value
@@ -54,6 +55,7 @@ Setup:
   workflow init               Generate WORKFLOW.md and workflow support files
   workflow validate           Strictly validate WORKFLOW.md
   workflow preview            Render the worker prompt from a sample or live issue
+  repo explain                Show runtime profiles and limits by active state
   doctor                      Run diagnostics and optional remediation
   config show                 Show current configuration
   config set                  Set a configuration value

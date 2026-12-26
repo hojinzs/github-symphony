@@ -2,7 +2,7 @@
 
 ## Repository command migration
 
-The CLI prints this migration instruction exactly:
+For retired repository commands, including the old issue-based form of `repo explain`, the CLI prints this migration instruction exactly:
 
 ```text
 The 'repo' command has been removed. Use 'gh-symphony project start --project-dir <path>'.
@@ -300,6 +300,8 @@ All removed flat `tracker.*` provider settings produce a typed
 prints the normalized provider block for migration.
 
 Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
+
+Use `gh-symphony repo explain [--file <path>] [--json]` to inspect the profile, kind, model and concurrency limit for each active state in `WORKFLOW.md`. This local command works before installing the runtimes. The old issue argument and other retired `repo` commands still show the migration message.
 
 `workflow validate` checks local runtime binaries and credentials. With named profiles, `doctor` and `workflow validate` check the default and every profile, even unused ones. A missing prerequisite fails the command. Ignored mappings and limits only produce warnings.
 

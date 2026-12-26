@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -144,6 +144,89 @@ describe("Commander CLI entrypoint", () => {
         "The 'repo' command has been removed. Use 'gh-symphony project start --project-dir <path>'.\n" +
           "Migration: packages/cli/README.md#repository-command-migration\n"
       );
+    }
+  );
+
+  it.each([false, true])(
+    "explains active state profiles without running readiness checks (json=%s)",
+    async (json) => {
+      const root = await mkdtemp(join(tmpdir(), "repo-explain-"));
+      const file = join(root, "policy.md");
+      await writeFile(
+        file,
+        `---
+tracker:
+  kind: github-project
+  active_states: [Ready, In progress, Land]
+runtime:
+  kind: codex-app-server
+  model: main
+runtimes:
+  plan:
+    kind: claude-print
+    model: small
+  ship:
+    kind: custom
+    command: unavailable
+agent:
+  runtime_by_state:
+    " READY ": plan
+    Land: ship
+  max_concurrent_agents_by_runtime:
+    default: 3
+    plan: 1
+---
+Prompt
+`
+      );
+      const stdout = captureWrites(process.stdout);
+      try {
+        await runCli([
+          "repo",
+          "explain",
+          "--file",
+          file,
+          ...(json ? ["--json"] : []),
+        ]);
+      } finally {
+        stdout.restore();
+      }
+      expect(process.exitCode ?? 0).toBe(0);
+      if (json) {
+        expect(JSON.parse(stdout.output()).states).toEqual([
+          {
+            state: "Ready",
+            profile: "plan",
+            kind: "claude-print",
+            model: "small",
+            limit: 1,
+          },
+          {
+            state: "In progress",
+            profile: "default",
+            kind: "codex-app-server",
+            model: "main",
+            limit: 3,
+          },
+          {
+            state: "Land",
+            profile: "ship",
+            kind: "custom",
+            model: null,
+            limit: null,
+          },
+        ]);
+      } else {
+        expect(stdout.output()).toContain(
+          "Ready: profile=plan kind=claude-print model=small max_concurrent_agents_by_runtime=1"
+        );
+        expect(stdout.output()).toContain(
+          "In progress: profile=default kind=codex-app-server model=main max_concurrent_agents_by_runtime=3"
+        );
+        expect(stdout.output()).toContain(
+          "Land: profile=ship kind=custom model=unset max_concurrent_agents_by_runtime=unset"
+        );
+      }
     }
   );
 

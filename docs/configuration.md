@@ -251,6 +251,13 @@ and are discarded. Both `doctor` and `workflow validate` report these warnings
 with the ignored entry path and reason. In JSON, look for `details.code` and
 `details.path` in doctor checks or validation warnings.
 
+`gh-symphony repo explain` reads `WORKFLOW.md` in the current directory or
+the path supplied with `--file`. It lists the resolved profile, kind, model
+and `max_concurrent_agents_by_runtime` limit for each active state.
+An unset limit means there is no profile-specific cap. The global and
+per-state limits still apply. With `--json`, the `states` array uses
+`null` for an unset model or limit.
+
 `workflow validate` checks local binary and credential availability. With
 named profiles, both `doctor` and `workflow validate` check every profile,
 including `default` and unused profiles. Look for `details.profile` in

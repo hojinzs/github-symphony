@@ -26,9 +26,12 @@ runtimes:
   ship:
     kind: custom
     command: absent-runtime
+    model: small
 agent:
   runtime_by_state:
     Land: ship
+  max_concurrent_agents_by_runtime:
+    ship: 1
 ---
 Prompt
 `);
@@ -43,4 +46,13 @@ for (const args of [["workflow", "validate"], ["doctor"]]) {
   assert.deepEqual(binaries, [["default", "pass"], ["ship", "fail"]]);
   assert.equal(result.status, 1);
 }
+const explain = spawnSync(process.execPath,
+  ["/app/packages/cli/dist/index.js", "repo", "explain", "--json"], {cwd, encoding: "utf8"});
+assert.equal(explain.status, 0, explain.stderr);
+const { states } = JSON.parse(explain.stdout);
+console.log("repo explain", states);
+assert.deepEqual(states, [
+  {state: "Ready", profile: "default", kind: "custom", model: null, limit: null},
+  {state: "Land", profile: "ship", kind: "custom", model: "small", limit: 1},
+]);
 JS
