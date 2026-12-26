@@ -1,4 +1,7 @@
-import type { WorkflowDefinition } from "../workflow/config.js";
+import type {
+  WorkflowDefinition,
+  WorkflowRuntimeConfig,
+} from "../workflow/config.js";
 
 const CODEX_ENV_KEYS = [
   "OPENAI_API_KEY",
@@ -31,29 +34,56 @@ function pickRuntimeEnv(
   return resolved;
 }
 
+const CLAUDE_ENV_KEYS = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "AWS_PROFILE",
+  "AWS_SHARED_CREDENTIALS_FILE",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "ANTHROPIC_FOUNDRY_API_KEY",
+  "AZURE_CLIENT_ID",
+  "AZURE_TENANT_ID",
+  "AZURE_CLIENT_SECRET",
+  "AZURE_FEDERATED_TOKEN_FILE",
+] as const;
+
+export function runtimeAuthEnvironmentNames(
+  runtime: WorkflowRuntimeConfig
+): string[] {
+  const names = runtime.auth.env ? [runtime.auth.env] : [];
+  if (runtime.kind === "codex-app-server") names.push(...CODEX_ENV_KEYS);
+  if (runtime.kind === "claude-print") names.push(...CLAUDE_ENV_KEYS);
+  return names;
+}
+
 export function profileAuthEnvironmentNames(
   workflow: WorkflowDefinition
 ): string[] {
-  return Object.values(workflow.runtimeProfiles).flatMap(({ auth }) =>
-    auth.env ? [auth.env] : []
-  );
+  const names = new Set(workflow.defaultRuntimeAuthNames);
+  for (const runtime of [
+    workflow.runtime,
+    ...Object.values(workflow.runtimeProfiles),
+  ]) {
+    if (!runtime) continue;
+    for (const name of runtimeAuthEnvironmentNames(runtime)) names.add(name);
+  }
+  return [...names];
 }
 
-/** Keep provider settings intact unless a different profile owns the name. */
 export function foreignRuntimeEnvironmentNames(
   kind: "claude-print" | "custom",
   profileNames: readonly string[] = [],
   authEnvKey?: string
 ): Set<string> {
-  const excluded = new Set<string>([...CODEX_ENV_KEYS, ...profileNames]);
-  const claudeCredentials = [
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-  ];
-  for (const name of claudeCredentials) {
-    if (kind === "custom") excluded.add(name);
-    else excluded.delete(name);
+  const excluded = new Set(profileNames);
+  if (kind === "claude-print") {
+    for (const name of CODEX_ENV_KEYS) excluded.add(name);
+    for (const name of CLAUDE_ENV_KEYS) excluded.delete(name);
   }
   if (authEnvKey) excluded.delete(authEnvKey);
   return excluded;

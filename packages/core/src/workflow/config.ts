@@ -181,6 +181,8 @@ export type WorkflowDefinition = {
   hooks: WorkflowHooksConfig;
   agent: WorkflowAgentConfig;
   runtime: WorkflowRuntimeConfig | null;
+  /** Keep default ownership when a selected profile replaces runtime. */
+  defaultRuntimeAuthNames?: readonly string[];
   runtimeProfiles: Record<string, WorkflowRuntimeConfig>;
   codex: WorkflowCodexConfig;
   lifecycle: WorkflowLifecycleConfig;

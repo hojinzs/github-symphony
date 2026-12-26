@@ -1227,12 +1227,14 @@ the provider login into this private home. It stages sanitized Codex `auth.json`
 `claudeAiOauth` entry without `mcpOAuth`. Host agent configuration and GitHub
 CLI credentials remain outside the child boundary.
 
-Claude excludes OpenAI variables and credentials declared by other profiles.
+Claude excludes OpenAI variables and credentials declared by the default
+runtime or named profiles, except for Claude provider sign-in variables.
 Custom commands receive only their declared provider key by default. To share
 one key explicitly, set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
 on the Claude or custom profile. Custom `runtime.isolation.inherit_environment: true`
-still exposes other worker variables, so use it only during migration. Tracker,
-broker and other profiles’ credentials remain filtered.
+can expose undeclared secrets. It filters declared credentials from other
+profiles and built-in credentials for configured providers. Standalone custom
+commands retain inherited provider settings. Tracker and broker filters still apply.
 
 Codex supports only `approval_policy: never` and uses the
 `danger-full-access` thread sandbox; Claude uses `bypassPermissions`.
