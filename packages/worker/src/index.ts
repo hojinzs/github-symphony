@@ -806,18 +806,7 @@ async function runNonCodexRuntimeAdapterLifecycle(
         }
       }
 
-      const lease = await acquireTurnLease(env, turnCount);
-      if (lease.status !== "acquired") {
-        const event =
-          lease.status === "denied"
-            ? "worker_lease_lost"
-            : "orchestrator_unavailable";
-        failWorkerTurnGate(event, lease.reason);
-        throw new Error(`${event}: ${lease.reason}`);
-      }
-      process.stderr.write(
-        `[worker] acquired turn lease ${turnCount}/${maxTurns} (expires=${lease.expiresAt})\n`
-      );
+      await requireTurnLease(env, turnCount, maxTurns);
       turnTelemetry = {
         startedAt: new Date().toISOString(),
         threadId: null,
@@ -909,13 +898,7 @@ async function runNonCodexRuntimeAdapterLifecycle(
     if (runtimeState.run) {
       runtimeState.run.lastError = message;
     }
-    runtimeState.sessionInfo.exitClassification = classifySessionExit({
-      runPhase: runtimeState.runPhase,
-      userInputRequired: false,
-      budgetExceeded: false,
-      convergenceDetected: false,
-      maxTurnsReached: false,
-    });
+    classifyWorkerFailure();
     recordGitTransportAttempt(
       await trySynchronizeAssignedBranch({
         cwd: env.WORKING_DIRECTORY!,
@@ -1785,7 +1768,6 @@ async function runCodexClientProtocol(
 
     for (let turn = 0; turn < maxTurns; turn++) {
       turnCount = turn + 1;
-      runtimeState.sessionInfo.turnCount = turnCount;
       runtimeState.runPhase = "streaming_turn";
       const isFirstTurn = turn === 0;
 
@@ -1829,18 +1811,8 @@ async function runCodexClientProtocol(
         }
       }
 
-      const lease = await acquireTurnLease(env, turnCount);
-      if (lease.status !== "acquired") {
-        const event =
-          lease.status === "denied"
-            ? "worker_lease_lost"
-            : "orchestrator_unavailable";
-        failWorkerTurnGate(event, lease.reason);
-        throw new Error(`${event}: ${lease.reason}`);
-      }
-      process.stderr.write(
-        `[worker] acquired turn lease ${turnCount}/${maxTurns} (expires=${lease.expiresAt})\n`
-      );
+      await requireTurnLease(env, turnCount, maxTurns);
+      runtimeState.sessionInfo.turnCount = turnCount;
 
       // #507: continuation turns carry the engine-owned identity header so
       // the agent never loses its issue binding after the initial prompt.
@@ -2116,13 +2088,7 @@ async function runCodexClientProtocol(
         runtimeState.run.lastError = errMsg;
       }
     }
-    runtimeState.sessionInfo.exitClassification = classifySessionExit({
-      runPhase: runtimeState.runPhase,
-      userInputRequired: false,
-      budgetExceeded: false,
-      convergenceDetected: false,
-      maxTurnsReached: false,
-    });
+    classifyWorkerFailure();
     if (activeTurnTelemetry) {
       emitTurnFailedEvent(
         activeTurnTelemetry,
@@ -2280,6 +2246,40 @@ function parseRateLimitRecord(value: unknown): Record<string, unknown> | null {
   }
 
   return { ...record };
+}
+
+function classifyWorkerFailure(): void {
+  if (runtimeState.sessionInfo.exitClassification === "first-lease-unavailable")
+    return;
+  runtimeState.sessionInfo.exitClassification = classifySessionExit({
+    runPhase: runtimeState.runPhase,
+    userInputRequired: false,
+    budgetExceeded: false,
+    convergenceDetected: false,
+    maxTurnsReached: false,
+  });
+}
+
+async function requireTurnLease(
+  env: NodeJS.ProcessEnv,
+  turnCount: number,
+  maxTurns: number
+): Promise<void> {
+  const lease = await acquireTurnLease(env, turnCount);
+  if (lease.status !== "acquired") {
+    const event =
+      lease.status === "denied"
+        ? "worker_lease_lost"
+        : "orchestrator_unavailable";
+    if (lease.status === "unavailable" && lease.exitClassification) {
+      runtimeState.sessionInfo.exitClassification = lease.exitClassification;
+    }
+    failWorkerTurnGate(event, lease.reason);
+    throw new Error(`${event}: ${lease.reason}`);
+  }
+  process.stderr.write(
+    `[worker] acquired turn lease ${turnCount}/${maxTurns} (expires=${lease.expiresAt})\n`
+  );
 }
 
 function failWorkerTurnGate(event: string, reason: string): void {

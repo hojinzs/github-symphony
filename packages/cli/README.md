@@ -493,6 +493,11 @@ surface repository-relative run/remove hooks as deferred until an issue
 workspace exists. Invalid hook configuration stops the project before issue
 retry accounting begins.
 
+A worker can acquire its turn lease while another issue's workspace hook runs.
+It retries timeouts and connection failures twice. If all three attempts fail
+before the first turn, the orchestrator backs off without charging the issue's
+failure budget. A superseded worker stops on the first denial.
+
 Only one orchestrator may own an accessible canonical project folder, even when
 separate `--config` runtime roots, temporary directories, users, or mount
 namespaces are used. Startup retains the project lock in each runtime root and

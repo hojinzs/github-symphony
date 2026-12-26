@@ -47,6 +47,30 @@ describe("worker turn lease", () => {
     );
   });
 
+  it("retries a timed-out first lease with a fresh deadline", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"))
+      .mockResolvedValueOnce(
+        Response.json({ acquired: true, expiresAt: "later" })
+      );
+    const result = await acquireTurnLease(
+      {
+        SYMPHONY_ORCHESTRATOR_URL: "http://localhost:4680",
+        SYMPHONY_ORCHESTRATOR_TOKEN: "worker-api-token",
+        SYMPHONY_ISSUE_ID: "issue-1",
+        SYMPHONY_RUN_ID: "run-1",
+      },
+      1,
+      fetchImpl
+    );
+    expect(result.status).toBe("acquired");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl.mock.calls[1][1].signal).not.toBe(
+      fetchImpl.mock.calls[0][1].signal
+    );
+  });
+
   it("fails closed when a superseded worker is denied", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ reason: "run_not_current" }), {
@@ -66,27 +90,35 @@ describe("worker turn lease", () => {
         fetchImpl
       )
     ).resolves.toEqual({ status: "denied", reason: "run_not_current" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("classifies an unreachable orchestrator as unavailable", async () => {
-    const fetchImpl = vi.fn().mockRejectedValue(new Error("ECONNREFUSED"));
+  it.each([1, 2])(
+    "classifies an unreachable orchestrator as unavailable on turn %i",
+    async (turn) => {
+      const fetchImpl = vi.fn().mockRejectedValue(new Error("ECONNREFUSED"));
 
-    await expect(
-      acquireTurnLease(
-        {
-          SYMPHONY_ORCHESTRATOR_URL: "http://localhost:4680",
-          SYMPHONY_ORCHESTRATOR_TOKEN: "worker-api-token",
-          SYMPHONY_ISSUE_ID: "issue-1",
-          SYMPHONY_RUN_ID: "run-1",
-        },
-        1,
-        fetchImpl
-      )
-    ).resolves.toEqual({
-      status: "unavailable",
-      reason: "ECONNREFUSED",
-    });
-  });
+      await expect(
+        acquireTurnLease(
+          {
+            SYMPHONY_ORCHESTRATOR_URL: "http://localhost:4680",
+            SYMPHONY_ORCHESTRATOR_TOKEN: "worker-api-token",
+            SYMPHONY_ISSUE_ID: "issue-1",
+            SYMPHONY_RUN_ID: "run-1",
+          },
+          turn,
+          fetchImpl
+        )
+      ).resolves.toEqual({
+        status: "unavailable",
+        reason: "ECONNREFUSED",
+        ...(turn === 1
+          ? { exitClassification: "first-lease-unavailable" }
+          : {}),
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    }
+  );
 
   it("reports a missing worker API token", async () => {
     await expect(

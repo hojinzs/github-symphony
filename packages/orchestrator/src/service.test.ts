@@ -1895,7 +1895,13 @@ Retry hook validation.
     });
     const loadWorkflowSpy = vi.spyOn(service as never, "loadProjectWorkflow");
 
-    const result = await service.requestTrackerState({
+    // Simulate a hook holding the reconcile queue. Only diagnostics must wait.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const blocked = service["runSerialized"](() => gate);
+    const pending = service.requestTrackerState({
       runId: "run-1",
       request: {
         type: "transition-request",
@@ -1905,6 +1911,13 @@ Retry hook validation.
       },
     });
 
+    try {
+      await vi.waitFor(() => expect(requestState).toHaveBeenCalledOnce());
+    } finally {
+      release();
+      await blocked;
+    }
+    const result = await pending;
     expect(result.outcome).toBe("expected_state_mismatch");
     expect(requestState).toHaveBeenCalledWith(
       projectConfig,
@@ -11549,6 +11562,39 @@ Prefer focused changes.
     expect(
       await store.loadProjectIssueOrchestrations("tenant-1")
     ).toMatchObject([{ failureRetryCount: 0 }]);
+  });
+
+  it("backs off without charging an exhausted first lease to the failure budget", async () => {
+    const { store, service } =
+      await createSuccessfulFinalizationFixture("Todo");
+    const run = (await store.loadRun("run-1"))!;
+    const records = await store.loadProjectIssueOrchestrations("tenant-1");
+    await store.saveProjectIssueOrchestrations(
+      "tenant-1",
+      records.map((record) => ({ ...record, failureRetryCount: 1 }))
+    );
+    await store.saveRun({
+      ...run,
+      runPhase: "failed",
+      workerExitCode: 1,
+      runtimeSession: {
+        sessionId: null,
+        threadId: null,
+        status: "failed",
+        startedAt: run.startedAt,
+        updatedAt: run.updatedAt,
+        exitClassification: "first-lease-unavailable",
+      },
+    });
+    await service.runOnce();
+    expect(await store.loadRun("run-1")).toMatchObject({
+      status: "retrying",
+      retryKind: "failure",
+      nextRetryAt: "2026-03-08T00:00:07.000Z",
+    });
+    expect(
+      await store.loadProjectIssueOrchestrations("tenant-1")
+    ).toMatchObject([{ failureRetryCount: 1 }]);
   });
 
   it("classifies a persisted non-zero worker exit as a failure without a failed turn phase", async () => {
