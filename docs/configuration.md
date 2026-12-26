@@ -452,6 +452,11 @@ retained in plaintext cache metadata. An explicit `--config <dir>` is exported
 to `GH_SYMPHONY_CONFIG_DIR` for the process so spawned workers use the same
 directory as the rest of the CLI state.
 
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
+
 `gh-symphony workflow init` creates the referenced
 `hooks/after_create.sh` as an executable file. A manually assembled standalone
 folder must copy it, provide its own executable file, or symlink the configured
@@ -936,6 +941,20 @@ values from leaking into new runs.
 <a id="otlp-workflow-policy-exporter-support-pending"></a>
 
 ### OTLP workflow policy
+
+Enabled CLI sessions emit `symphony.orchestrator.started` with `start.cause`
+(`operator`, `control_plane`, `agent_cli`, `boot_recovery` or `crash_recovery`)
+and, when available, `previous_instance.id` and `previous_exit.reason`.
+An ID without a reason means no matching exit or signaled stop was found.
+This can happen after a crash or when a later workflow check overwrites the
+exit record before an instance starts.
+
+On shutdown, `symphony.orchestrator.stopping` carries `stop.reason` and
+`stop.requested_by` for a matched operator stop (`local-cli` or `agent`).
+Both reason fields use `operator_stop`, `signal`, `lease_lost`, `fatal_startup`,
+`fatal_runtime` or `completed` (one-shot success). Each restart gets a fresh
+`service.instance.id`. A hard kill can prevent the stopping record from
+reaching the collector.
 
 Release decision: [accepted ADR](adr/2026-10-19_workflow-owned-otlp-export.md).
 Independent delivery, Collector and performance evidence is indexed in the

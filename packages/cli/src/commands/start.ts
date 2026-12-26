@@ -1,5 +1,6 @@
 import {
   fingerprint,
+  previousLifecycle,
   recordExit,
   type StartRecord,
 } from "../project-lifecycle.js";
@@ -42,6 +43,7 @@ import type {
 } from "@gh-symphony/core";
 import {
   WorkflowValidationError,
+  isOtlpEnabled,
   formatDeferredWorkflowHookPaths,
   formatWorkflowHookPathProblems,
   parseWorkflowMarkdown,
@@ -258,10 +260,13 @@ async function resolveConfiguredLinearToken(
 async function preflightWorkflowStart(
   projectConfig: OrchestratorProjectConfig,
   runtimeRoot: string
-): Promise<{ ok: true; workflow: ParsedWorkflow | null } | { ok: false }> {
+): Promise<
+  | { ok: true; workflow: ParsedWorkflow | null; otlpEnabled: boolean }
+  | { ok: false }
+> {
   const configuredPath = projectConfig.workflowSource?.path;
   const workflowPath = configuredPath;
-  if (!workflowPath) return { ok: true, workflow: null };
+  if (!workflowPath) return { ok: true, workflow: null, otlpEnabled: false };
 
   try {
     const environment = resolveManagedProjectEnvironment(
@@ -294,7 +299,11 @@ async function preflightWorkflowStart(
         `Workflow preflight warning: ${formatDeferredWorkflowHookPaths(hookValidation.deferred)}\n`
       );
     }
-    return { ok: true, workflow };
+    return {
+      ok: true,
+      workflow,
+      otlpEnabled: isOtlpEnabled(workflow.observability?.otlp, environment),
+    };
   } catch (error) {
     await recordWorkflowFailure(
       runtimeRoot,
@@ -1200,9 +1209,23 @@ const handler = async (
     let isFirst = true;
     let requestShutdown: (() => void) | null = null;
     let authShutdownRequested = false;
+    lifecycle = await resolveLifecycleDirectory(
+      runtimeRoot,
+      projectId,
+      projectConfig.projectDir
+    );
+    const previous = workflowPreflight.otlpEnabled
+      ? previousLifecycle(lifecycle)
+      : undefined;
+    let exit: Awaited<ReturnType<typeof recordExit>>;
     const service = new OrchestratorService(store, projectConfig, {
       // Slice I clean-install/performance gates audit this complete owned pipeline.
-      telemetry: { productionCapability: true, version: __CLI_VERSION__ },
+      telemetry: {
+        productionCapability: true,
+        version: __CLI_VERSION__,
+        startDetails: () => ({ cause: parsed.startCause, ...previous }),
+        stopDetails: () => exit,
+      },
       logLevel,
       assignedOnly: parsed.assignedOnly,
       ownerToken: projectLock.ownerToken,
@@ -1251,11 +1274,6 @@ const handler = async (
         }
       },
     });
-    lifecycle = await resolveLifecycleDirectory(
-      runtimeRoot,
-      projectId,
-      projectConfig.projectDir
-    );
     start = {
       version: 1,
       instanceId: service.instanceId,
@@ -1296,16 +1314,17 @@ const handler = async (
         reason,
         signal,
         error
-      ).then(() =>
-        shutdownForegroundOrchestrator({
+      ).then((details) => {
+        exit = details;
+        return shutdownForegroundOrchestrator({
           configDir: options.configDir,
           projectId,
           httpServer: httpServer?.server,
           workerHttpServer: workerHttpServer?.server,
           projectLocks: heldLocks,
           service,
-        })
-      );
+        });
+      });
       return shutdownPromise;
     };
     const handleSigint = () => {
@@ -1470,7 +1489,7 @@ const handler = async (
             return;
           }
           process.exitCode = 1;
-          await recordExit(
+          exit = await recordExit(
             lifecycle,
             start,
             error instanceof WorkflowValidationError
@@ -1479,6 +1498,7 @@ const handler = async (
             undefined,
             error
           );
+          if (workflowPreflight.otlpEnabled) await service.shutdownTelemetry();
           await Promise.all(
             [...new Set([httpServer?.server, workerHttpServer?.server])]
               .filter((server): server is Server => Boolean(server))

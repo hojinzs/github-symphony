@@ -337,6 +337,10 @@ restart; additive JSON status reports applied versus pending settings and safe
 exporter health separately from coordination errors. See the
 [OTLP configuration contract](docs/configuration.md#otlp-workflow-policy).
 
+With OTLP enabled, filter logs by `symphony.orchestrator.started` and
+`symphony.orchestrator.stopping` to see why a process started or stopped.
+Match `service.instance.id` to the UUID in `lifecycle/start.json`.
+
 OTLP release references: [accepted extension ADR](docs/adr/2026-10-19_workflow-owned-otlp-export.md) · [release checklist and independent evidence](docs/reports/2026-10-19-otlp-release-verification.md) · [token support, cardinality and loss expectations](docs/configuration.md#otlp-token-support-and-cardinality).
 
 Use `gh-symphony project start --project-dir <path> --web` when you want the browser-based
@@ -424,6 +428,11 @@ The interactive wizard will:
 | `.codex/skills/` (or `.claude/skills/`) | Agent skill definitions, including `/gh-symphony` references      |
 
 Project discovery is pagination-aware for larger GitHub accounts, so personal projects, organization pages, and organization-owned projects are fetched across multiple API pages before selection. If the CLI hits a discovery safety cap, it keeps the partial list and prints a warning before you choose a board.
+
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
 
 `gh-symphony workflow init --dry-run` resolves the same generated outputs, shows whether each path would be created, updated, or left unchanged, and prints the detected environment inputs that shaped the preview.
 
@@ -1103,6 +1112,13 @@ tracker credentials. After population, Symphony requires the checkout to be on
 Running `gh-symphony workflow init` again automatically replaces only the exact
 legacy generated no-op `hooks/after_create.sh`. Customized hook files remain
 untouched.
+
+If you customized `WORKFLOW.md`, run `gh-symphony workflow init` from the
+project root with your usual options and `--output WORKFLOW.new.md`. Choose
+an unused filename. This lets init upgrade the legacy hook and install missing
+skills while keeping your workflow intact. Compare the new file with
+`WORKFLOW.md`, then remove it when you're done. Refusing replacement stops
+init before it updates hooks or skills.
 
 Existing workspaces created as linked worktrees remain reusable, but their Git
 metadata still depends on the legacy bare cache. Keep that cache in place until

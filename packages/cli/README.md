@@ -120,6 +120,11 @@ gh-symphony workflow preview --issue owner/repo#123
 gh-symphony doctor --smoke --issue owner/repo#123
 ```
 
+If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
+it asks before replacing it and defaults to **No**. With `--non-interactive`,
+it exits with code 1 before writing any files. Use `--dry-run` to preview
+changes or choose a new `--output` path. Identical files are left in place.
+
 The interactive wizard will:
 
 1. Authenticate via `GITHUB_GRAPHQL_TOKEN` or fall back to `gh` CLI
@@ -552,6 +557,13 @@ for private clones, and dispatch verifies that it leaves
 exact legacy generated no-op hook to the population script while preserving any
 customized hook.
 
+If you customized `WORKFLOW.md`, run `gh-symphony workflow init` from the
+project root with your usual options and `--output WORKFLOW.new.md`. Choose
+an unused filename. This lets init upgrade the legacy hook and install missing
+skills while keeping your workflow intact. Compare the new file with
+`WORKFLOW.md`, then remove it when you're done. Refusing replacement stops
+init before it updates hooks or skills.
+
 A running daemon defensively re-reads and resolves `WORKFLOW.md` at every
 reconciliation tick, so valid edits need no restart and apply at the next tick.
 The polling delay is capped at five minutes; lowering the interval waits for the
@@ -605,6 +617,10 @@ Valid OTLP edits require
 restart; additive JSON status reports applied versus pending settings and safe
 exporter health separately from coordination errors. See the
 [OTLP configuration contract](../../docs/configuration.md#otlp-workflow-policy).
+
+With OTLP enabled, filter logs by `symphony.orchestrator.started` and
+`symphony.orchestrator.stopping` to see why a process started or stopped.
+Match `service.instance.id` to the UUID in `lifecycle/start.json`.
 
 OTLP release references: [accepted extension ADR](../../docs/adr/2026-10-19_workflow-owned-otlp-export.md) · [release checklist and independent evidence](../../docs/reports/2026-10-19-otlp-release-verification.md) · [token support, cardinality and loss expectations](../../docs/configuration.md#otlp-token-support-and-cardinality).
 

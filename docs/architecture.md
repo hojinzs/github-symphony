@@ -17,6 +17,10 @@ and `OrchestratorService.instanceId` before daemon readiness. The service uses
 that same UUID for publication and OTLP resources. CLI `local-project-runtime.ts`
 resolves the canonical lifecycle directory for starts and preflight failures,
 including workflow errors during standalone project derivation.
+For enabled OTLP, CLI `project-lifecycle.ts` reads the prior instance before
+replacement and supplies the classified stop reason. Orchestrator
+`observability/lifecycle.ts` offers the records after provider creation and
+before shutdown through the bounded queue in `observability/log-pipeline.ts`.
 
 ## Spec components → implementation (spec §3.1)
 
@@ -104,6 +108,7 @@ the tracker adapter:
 - Local management allowlist and enrollment persistence: `packages/management-agent` (C03, #1007), with canonical folder IDs and a user-only registry; the CLI remains responsible for workflow validation.
 - Management v1 identity, capacity, wire contracts and strict runtime schemas: `packages/management-protocol`, a dependency-free repository-local extension (C01, #1005; Epic #983). It preserves upstream workflow configuration ownership.
 
+- Direct workflow creation and overwrite confirmation for both tracker types live in `packages/cli/src/commands/workflow-init.ts`.
 - `WORKFLOW.md` front matter parsing and validation: `packages/core/src/workflow/`
 - Runtime kinds and their shared validation guard: `packages/core/src/workflow/config.ts`; the workflow parser and worker-channel provenance validator reuse the same catalog.
 - CLI workflow validation: `packages/cli/src/commands/workflow.ts` reuses the

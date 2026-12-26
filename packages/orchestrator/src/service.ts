@@ -1404,16 +1404,19 @@ export class OrchestratorService {
     this.cancelPendingSleep();
   }
 
+  /** A failed one-shot tick closes its exporters without draining workers. */
+  async shutdownTelemetry(): Promise<void> {
+    await this.telemetryInitialization?.catch(() => {});
+    await this.telemetry?.shutdown();
+  }
+
   async shutdown(): Promise<void> {
     if (this.shutdownPromise) {
       return this.shutdownPromise;
     }
 
     this.shuttingDown = true;
-    const telemetryShutdown = (async () => {
-      await this.telemetryInitialization?.catch(() => {});
-      await this.telemetry?.shutdown();
-    })();
+    const telemetryShutdown = this.shutdownTelemetry();
     this.shutdownPromise = (async () => {
       this.running = false;
       this.cancelPendingSleep();
