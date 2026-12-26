@@ -497,6 +497,7 @@ export class OrchestratorService {
   // Provider calls can wait for GraphQL rate limits. Their ordering is kept
   // separate from reconciliation so polling and dispatch are not blocked.
   private trackerStatePromise: Promise<void> = Promise.resolve();
+  private readonly runWrites = new Map<string, Promise<void>>();
   private reconcileRequested = false;
   private workerOrchestratorUrl: string | null = null;
   private workerOrchestratorToken: string | null = null;
@@ -712,7 +713,7 @@ export class OrchestratorService {
       (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
       run;
     const now = this.now().toISOString();
-    await this.store.saveRun({
+    await this.saveLifecycleRun({
       ...latest,
       ...result,
       updatedAt: now,
@@ -824,8 +825,7 @@ export class OrchestratorService {
         rateLimits: null,
         error,
       });
-      // Keep provider requests ordered with each other. Only diagnostic
-      // writes below need to join the reconcile queue.
+      // Keep provider requests ordered independently of workspace preparation.
       const authorize = async (): Promise<{
         run?: OrchestratorRunRecord;
         trackerAdapter?: OrchestratorTrackerAdapter;
@@ -864,12 +864,10 @@ export class OrchestratorService {
       const authorization = await authorize();
       if (authorization.result !== undefined) {
         if (authorization.run) {
-          await this.runSerialized(() =>
-            this.appendTrackerStateEvent(
-              authorization.run!,
-              input.request,
-              authorization.result!
-            )
+          await this.appendTrackerStateEvent(
+            authorization.run,
+            input.request,
+            authorization.result
           );
         }
         return authorization.result;
@@ -895,9 +893,7 @@ export class OrchestratorService {
             : "";
           if (!canonicalItemId) {
             const result = rejected("canonical_tracker_item_missing");
-            await this.runSerialized(() =>
-              this.appendTrackerStateEvent(run, input.request, result)
-            );
+            await this.appendTrackerStateEvent(run, input.request, result);
             return result;
           }
         }
@@ -945,21 +941,21 @@ export class OrchestratorService {
             );
           }
         }
-        let recordConfirmedTrackerProgress = false;
-        if (input.request.type === "transition-request") {
-          const workflowResolution = await this.loadProjectWorkflow(
-            this.projectConfig,
-            run.repository
-          );
-          recordConfirmedTrackerProgress =
-            isUsableWorkflowResolution(workflowResolution) &&
-            shouldRecordConfirmedTrackerProgress(
-              input.request,
-              result,
-              workflowResolution.lifecycle.activeStates
+        await this.withRunWrite(run.runId, async () => {
+          let recordConfirmedTrackerProgress = false;
+          if (input.request.type === "transition-request") {
+            const workflowResolution = await this.loadProjectWorkflow(
+              this.projectConfig,
+              run.repository
             );
-        }
-        await this.runSerialized(async () => {
+            recordConfirmedTrackerProgress =
+              isUsableWorkflowResolution(workflowResolution) &&
+              shouldRecordConfirmedTrackerProgress(
+                input.request,
+                result,
+                workflowResolution.lifecycle.activeStates
+              );
+          }
           // Reconciliation may have updated this run while the provider call
           // waited for GitHub. Preserve that newer lifecycle state and merge
           // only the diagnostics produced by this tracker-state request.
@@ -995,7 +991,6 @@ export class OrchestratorService {
             input.request,
             result
           );
-          return diagnosticRun;
         });
         this.rememberTrackerRateLimits(
           this.projectConfig.projectId,
@@ -1009,7 +1004,7 @@ export class OrchestratorService {
           outcome: "failed",
           rateLimits,
         };
-        await this.runSerialized(async () => {
+        await this.withRunWrite(run.runId, async () => {
           const latestRun =
             (await this.store.loadRun(
               run.runId,
@@ -1748,7 +1743,7 @@ export class OrchestratorService {
           issueState: currentIssue.state,
           updatedAt: now.toISOString(),
         };
-        await this.store.saveRun(updatedRun);
+        await this.saveLifecycleRun(updatedRun);
         syncedActiveRuns.push(updatedRun);
       }
       const {
@@ -1994,7 +1989,7 @@ export class OrchestratorService {
                 retryEntry: null,
                 updatedAt: now.toISOString(),
               });
-              await this.store.saveRun(candidate);
+              await this.saveLifecycleRun(candidate);
               await this.store.saveProjectIssueOrchestrations(
                 tenant.projectId,
                 issueRecords
@@ -2050,7 +2045,7 @@ export class OrchestratorService {
             errorMessage
           );
           if (failedPreparedRun) {
-            await this.store.saveRun({
+            await this.saveLifecycleRun({
               ...failedPreparedRun,
               status: retrySuppressed ? "suppressed" : "failed",
               completedAt: now.toISOString(),
@@ -2110,7 +2105,7 @@ export class OrchestratorService {
           retryEntry: null,
           updatedAt: now.toISOString(),
         });
-        await this.store.saveRun(run);
+        await this.saveLifecycleRun(run);
         await this.store.saveProjectIssueOrchestrations(
           tenant.projectId,
           issueRecords
@@ -2178,13 +2173,17 @@ export class OrchestratorService {
           continue;
         }
 
+        if (issueRecord.currentRunId) {
+          await this.runWrites.get(issueRecord.currentRunId);
+        }
         const persistedRun = issueRecord.currentRunId
           ? await this.store.loadRun(issueRecord.currentRunId, tenant.projectId)
           : null;
         const activeRun =
+          persistedRun ??
           syncedActiveRuns.find((run) =>
             isMatchingIssueRun(run, issueRecord.issueId, issueRecord.identifier)
-          ) ?? persistedRun;
+          );
         const issue = trackedIssuesByIdentifier.get(issueRecord.identifier);
         if (!issue) {
           if (
@@ -2239,7 +2238,7 @@ export class OrchestratorService {
                 ? "Run suppressed with recoverable incomplete-turn dirty workspace."
                 : "Run suppressed because the tracker issue is no longer tracked."),
           };
-          await this.store.saveRun(suppressedRun);
+          await this.saveLifecycleRun(suppressedRun);
           this.logVerbose(
             `[run-completed] ${suppressedRun.runId} status=${suppressedRun.status}`
           );
@@ -2321,7 +2320,7 @@ export class OrchestratorService {
             retryKind: null,
             lastError: null,
           };
-          await this.store.saveRun(completedRun);
+          await this.saveLifecycleRun(completedRun);
           this.logVerbose(
             `[run-completed] ${completedRun.runId} status=${completedRun.status}`
           );
@@ -2378,7 +2377,7 @@ export class OrchestratorService {
                   ? "Run suppressed because the tracker issue moved to a terminal state."
                   : "Run suppressed because the tracker state is no longer actionable."),
         };
-        await this.store.saveRun(suppressedRun);
+        await this.saveLifecycleRun(suppressedRun);
         this.logVerbose(
           `[run-completed] ${suppressedRun.runId} status=${suppressedRun.status}`
         );
@@ -2815,6 +2814,48 @@ export class OrchestratorService {
     );
     workflowCache.set(cacheKey, resolutionPromise);
     return resolutionPromise;
+  }
+
+  // Serialize the diagnostic read/merge/write with lifecycle saves for this
+  // run only. Never hold this queue across provider requests or hooks.
+  private async withRunWrite(
+    runId: string,
+    write: () => Promise<void>
+  ): Promise<void> {
+    const previous = this.runWrites.get(runId);
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.runWrites.set(runId, current);
+    await previous;
+    try {
+      await write();
+    } finally {
+      if (this.runWrites.get(runId) === current) this.runWrites.delete(runId);
+      release();
+    }
+  }
+
+  private async saveLifecycleRun(run: OrchestratorRunRecord): Promise<void> {
+    await this.withRunWrite(run.runId, async () => {
+      await this.store.saveRun(await this.withLatestProgress(run));
+    });
+  }
+
+  // A tick can retain its snapshot across a long hook. Only tracker
+  // diagnostics advance confirmed progress, even when timestamps tie.
+  private async withLatestProgress(
+    run: OrchestratorRunRecord
+  ): Promise<OrchestratorRunRecord> {
+    const latest = await this.store.loadRun(run.runId, run.projectId);
+    return latest?.trackerProgressConfirmedAt
+      ? {
+          ...run,
+          trackerProgressConfirmedAt: latest.trackerProgressConfirmedAt,
+          trackerProgressConfirmedState: latest.trackerProgressConfirmedState,
+        }
+      : run;
   }
 
   private async runSerialized<T>(operation: () => Promise<T>): Promise<T> {
@@ -4000,7 +4041,7 @@ export class OrchestratorService {
         retryKind: null,
         lastError: `worker_lease_lost: run_not_current; superseded by current run ${issueRecord.currentRunId}.`,
       };
-      await this.store.saveRun(supersededRun);
+      await this.saveLifecycleRun(supersededRun);
       await this.store.appendRunEvent(run.runId, {
         at: now.toISOString(),
         event: "run-suppressed",
@@ -4060,7 +4101,7 @@ export class OrchestratorService {
           status: "running",
           updatedAt: now.toISOString(),
         };
-        await this.store.saveRun(runningRecord);
+        await this.saveLifecycleRun(runningRecord);
         issueRecords = upsertIssueOrchestration(issueRecords, {
           issueId: run.issueId,
           identifier: run.issueIdentifier,
@@ -4089,7 +4130,7 @@ export class OrchestratorService {
     }
 
     const workerInfo = await this.fetchWorkerRunInfo(run);
-    const runWithTokens: OrchestratorRunRecord = {
+    let runWithTokens: OrchestratorRunRecord = {
       ...run,
       // The pid was retired above; the process is confirmed dead past this point.
       processId: null,
@@ -4262,9 +4303,16 @@ export class OrchestratorService {
 
     const gitTransportFailed = isGitTransportFailure(runWithTokens);
     await this.recordGitTransportWorkspaceState(tenant, runWithTokens, now);
+    const canConfirmCompletion =
+      runWithTokens.runPhase === "succeeded" || gitTransportFailed;
+    if (canConfirmCompletion) {
+      // The worker may have exited immediately after a transition, after
+      // this tick read its run. Drain just the already-started writes.
+      await this.runWrites.get(run.runId);
+      runWithTokens = await this.withLatestProgress(runWithTokens);
+    }
     const classifiedTrackerProgress =
-      (runWithTokens.runPhase === "succeeded" || gitTransportFailed) &&
-      runWithTokens.trackerProgressConfirmedAt
+      canConfirmCompletion && runWithTokens.trackerProgressConfirmedAt
         ? await this.classifyCurrentTrackerProgress(
             tenant,
             runWithTokens,
@@ -4293,7 +4341,7 @@ export class OrchestratorService {
         finalizationDeferralCount: consecutiveDeferrals,
         updatedAt: now.toISOString(),
       };
-      await this.store.saveRun(deferredRun);
+      await this.saveLifecycleRun(deferredRun);
       await this.store.appendRunEvent(run.runId, {
         at: now.toISOString(),
         event: "run-finalization-deferred",
@@ -4329,7 +4377,7 @@ export class OrchestratorService {
         lastError: null,
         unpublishedWorktree: runWithTokens.unpublishedWorktree ?? null,
       };
-      await this.store.saveRun(completedRun);
+      await this.saveLifecycleRun(completedRun);
       this.logVerbose(
         `[run-completed] ${completedRun.runId} status=${completedRun.status}`
       );
@@ -4374,7 +4422,7 @@ export class OrchestratorService {
           lastError: runWithTokens.lastError,
           runPhase: runWithTokens.runPhase ?? "failed",
         };
-        await this.store.saveRun(completedRun);
+        await this.saveLifecycleRun(completedRun);
         this.logVerbose(
           `[run-completed] ${completedRun.runId} status=${completedRun.status}`
         );
@@ -4450,7 +4498,7 @@ export class OrchestratorService {
         lastError,
         recovery,
       };
-      await this.store.saveRun(suppressedRun);
+      await this.saveLifecycleRun(suppressedRun);
       await this.store.appendRunEvent(run.runId, {
         at: now.toISOString(),
         event: "run-suppressed",
@@ -4527,7 +4575,7 @@ export class OrchestratorService {
               "Worker process exited unexpectedly."),
       recovery,
     };
-    await this.store.saveRun(retryRecord);
+    await this.saveLifecycleRun(retryRecord);
     await this.store.appendRunEvent(run.runId, {
       at: now.toISOString(),
       event: "run-retried",
@@ -4749,7 +4797,7 @@ export class OrchestratorService {
       (event.type === "turn_completed" || event.type === "turn_failed") &&
       Object.keys(provenance).length > 0
     ) {
-      await this.store.saveRun({
+      await this.saveLifecycleRun({
         ...run,
         ...provenance,
         // Turn events carry deltas; cumulative usage comes from session updates.
@@ -4761,7 +4809,7 @@ export class OrchestratorService {
       const nowIso = this.now().toISOString();
       const persistedLastEventAt = event.lastEventAt ?? run.lastEventAt ?? null;
 
-      await this.store.saveRun({
+      await this.saveLifecycleRun({
         ...run,
         updatedAt: nowIso,
         lastEvent: "heartbeat",
@@ -4863,7 +4911,7 @@ export class OrchestratorService {
     }
 
     const nowIso = this.now().toISOString();
-    await this.store.saveRun({
+    await this.saveLifecycleRun({
       ...run,
       updatedAt: nowIso,
       lastEvent: event.event ?? run.lastEvent ?? null,
@@ -5381,7 +5429,7 @@ export class OrchestratorService {
       this.workerExitResults.delete(runId);
       return;
     }
-    await this.store.saveRun({
+    await this.saveLifecycleRun({
       ...run,
       workerExitCode,
       workerExitSignal,
@@ -5775,7 +5823,7 @@ export class OrchestratorService {
     let preparedRun: OrchestratorRunRecord | null = null;
     let restarted: OrchestratorRunRecord;
     try {
-      await this.store.saveRun(supersededRecord);
+      await this.saveLifecycleRun(supersededRecord);
       const issue =
         refreshedIssue ??
         resolveTrackerAdapter(tenant.tracker).reviveIssue(tenant, run);
@@ -5804,7 +5852,7 @@ export class OrchestratorService {
             retryEntry: null,
             updatedAt: now.toISOString(),
           });
-          await this.store.saveRun(candidate);
+          await this.saveLifecycleRun(candidate);
           await this.store.saveProjectIssueOrchestrations(
             tenant.projectId,
             nextIssueRecords
@@ -5841,7 +5889,7 @@ export class OrchestratorService {
       lastTurnSummary: run.lastTurnSummary ?? null,
       turnCount: 0,
     };
-    await this.store.saveRun(recoveredRecord);
+    await this.saveLifecycleRun(recoveredRecord);
     await this.store.saveProjectIssueOrchestrations(
       tenant.projectId,
       nextIssueRecords
@@ -5914,7 +5962,7 @@ export class OrchestratorService {
       errorMessage
     );
     if (preparedRun) {
-      await this.store.saveRun({
+      await this.saveLifecycleRun({
         ...preparedRun,
         status: retrySuppressed ? "suppressed" : "failed",
         completedAt: now.toISOString(),
@@ -5924,14 +5972,14 @@ export class OrchestratorService {
         lastError: retrySuppressed ? suppressionError : errorMessage,
       });
       if (retrySuppressed) {
-        await this.store.saveRun({
+        await this.saveLifecycleRun({
           ...supersededRun,
           status: "suppressed",
           lastError: suppressionError,
         });
       }
     } else {
-      await this.store.saveRun({
+      await this.saveLifecycleRun({
         ...supersededRun,
         status: retrySuppressed ? "suppressed" : "failed",
         lastError: retrySuppressed ? suppressionError : errorMessage,
@@ -6021,7 +6069,7 @@ export class OrchestratorService {
         : (reason ??
           "Retry canceled because the tracker issue is no longer actionable."),
     };
-    await this.store.saveRun(suppressedRun);
+    await this.saveLifecycleRun(suppressedRun);
     this.logVerbose(
       `[run-completed] ${suppressedRun.runId} status=${suppressedRun.status}`
     );
@@ -6159,7 +6207,7 @@ export class OrchestratorService {
         ? run.retryPostponed
         : postponedRetry,
     } satisfies OrchestratorRunRecord;
-    await this.store.saveRun(updatedRun);
+    await this.saveLifecycleRun(updatedRun);
     if (shouldEmitRetryPostponed) {
       // Persist the new marker only after the event append succeeds so an
       // append failure retries the operator signal on the next poll.
@@ -6174,7 +6222,7 @@ export class OrchestratorService {
         dueAt: postponedRetry.dueAt,
         reason: error,
       });
-      await this.store.saveRun({
+      await this.saveLifecycleRun({
         ...updatedRun,
         retryPostponed: postponedRetry,
       });
