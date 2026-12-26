@@ -1225,12 +1225,14 @@ skipped when the orchestrator can determine the credential is missing, and
 When no direct provider API key is configured, a non-bare runtime stages only
 the provider login into this private home. It stages sanitized Codex `auth.json` or Claude's
 `claudeAiOauth` entry without `mcpOAuth`. Host agent configuration and GitHub
-CLI credentials remain outside the child boundary. A custom command can receive
-only the provider key named by `runtime.auth.env`. The documented
-`runtime.isolation.inherit_environment: true` migration escape hatch instead
-forwards the full worker environment (including raw credentials), so it is an
-intentional repository-local divergence from the upstream child-isolation
-requirements and should be removed after compatibility work.
+CLI credentials remain outside the child boundary.
+
+Claude excludes OpenAI variables and credentials declared by other profiles.
+Custom commands receive only their declared provider key by default. To share
+one key explicitly, set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
+on the Claude or custom profile. Custom `runtime.isolation.inherit_environment: true`
+still exposes other worker variables, so use it only during migration. Tracker,
+broker and other profiles’ credentials remain filtered.
 
 Codex supports only `approval_policy: never` and uses the
 `danger-full-access` thread sandbox; Claude uses `bypassPermissions`.

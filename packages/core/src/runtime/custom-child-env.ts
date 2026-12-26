@@ -1,5 +1,7 @@
 import { join } from "node:path";
 
+import { foreignRuntimeEnvironmentNames } from "./credentials.js";
+
 const PORTABLE_ENVIRONMENT_NAMES = [
   "COLORTERM",
   "LANG",
@@ -132,6 +134,7 @@ export function buildCustomRuntimeChildEnvironment(options: {
   source?: NodeJS.ProcessEnv;
   input?: NodeJS.ProcessEnv;
   authEnvKey?: string;
+  profileAuthNames?: readonly string[];
   inheritEnvironment?: boolean;
 }): NodeJS.ProcessEnv {
   const source = options.source ?? {};
@@ -163,6 +166,13 @@ export function buildCustomRuntimeChildEnvironment(options: {
 
   Object.assign(env, readAgentVisibleSymphonyContext(...decisionSources));
 
+  for (const name of foreignRuntimeEnvironmentNames(
+    "custom",
+    options.profileAuthNames,
+    options.authEnvKey
+  )) {
+    delete env[name];
+  }
   env.HOME = options.childHome;
   env.USERPROFILE = options.childHome;
   env.GH_CONFIG_DIR = join(options.childHome, "gh");

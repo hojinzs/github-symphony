@@ -573,12 +573,12 @@ worker environment. Every built-in runtime and, by default, every custom runtime
 constructs its child environment separately, according to the following
 contract. The custom compatibility-mode exception is documented below.
 
-| Source                             | Agent-child result                                                                                                                                                                                                                                                      |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Portable runtime variables         | Codex copies its runtime-safe process allowlist, including `LC_*` locale variables. Claude and default custom runtimes copy fixed portable allowlists that include `LANG` but not `LC_*`.                                                                               |
-| Symphony run context               | Only the non-secret names in the [agent-visible Symphony context](#agent-visible-symphony-context) are copied.                                                                                                                                                          |
-| Runtime-managed values             | `HOME`, `USERPROFILE`, and `GH_CONFIG_DIR` point into the private child home. Codex and Claude also receive a private `DOCKER_CONFIG`; runtime authentication is added only through the selected built-in provider contract or `runtime.auth.env` for a custom runtime. |
-| Credentials and host configuration | Tracker-declared secrets, broker controls, Git/SSH credential plumbing, operator `gh` configuration, and Docker registry configuration are always stripped or replaced with private runtime paths.                                                                      |
+| Source                             | Agent-child result                                                                                                                                                                                                                |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Portable runtime variables         | Codex copies its runtime-safe process allowlist, including `LC_*` locale variables. Claude and default custom runtimes copy fixed portable allowlists that include `LANG` but not `LC_*`.                                         |
+| Symphony run context               | Only the non-secret names in the [agent-visible Symphony context](#agent-visible-symphony-context) are copied.                                                                                                                    |
+| Runtime-managed values             | `HOME`, `USERPROFILE`, and `GH_CONFIG_DIR` point into the private child home. Codex and Claude also receive a private `DOCKER_CONFIG`; provider access follows the [runtime authentication rules](#agent-runtime-authentication). |
+| Credentials and host configuration | Tracker-declared secrets, broker controls, Git/SSH credential plumbing, operator `gh` configuration, and Docker registry configuration are always stripped or replaced with private runtime paths.                                |
 
 A value placed in the project `.env` therefore reaches the worker host and can
 reach an approved hook only when the hook rules above allow it, but it does
@@ -667,6 +667,34 @@ allowlist.
 | `OPENAI_PROJECT`    | unset   | Codex runtime                              | User-facing/advanced | Optional OpenAI project value passed to Codex.                                                                                           |
 | `ANTHROPIC_API_KEY` | unset   | CLI setup/doctor, Claude preflight/runtime | User-facing          | Direct Claude credential. Required for bare Claude runtimes.                                                                             |
 | `CODEX_HOME`        | unset   | Codex runtime launcher                     | User-facing/advanced | Host-side source for Codex `auth.json`. The child always receives a workspace-contained `CODEX_HOME`; host configuration is not exposed. |
+
+The worker applies these rules to the selected runtime on every turn.
+
+- Codex receives only the four OpenAI variables above for direct provider access.
+- Claude keeps its Anthropic login and provider settings, including
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL` and
+  Bedrock or Vertex settings. It drops the four OpenAI variables and names
+  declared in other profiles' `auth.env`. The three built-in Claude login
+  variables remain available even when another profile also names one.
+- Custom commands receive only their declared `auth.env` credential by default.
+  Even with environment inheritance enabled, they lose the four OpenAI variables,
+  the three Claude login variables and other profiles' declared credentials.
+
+To share one otherwise excluded variable, name it in the selected Claude or
+custom profile. For example, a Claude tool that calls OpenAI can use this
+configuration when the worker already has the key.
+
+```yaml
+runtime:
+  kind: claude-print
+  auth:
+    env: OPENAI_API_KEY
+```
+
+Use the variable name, never its value. This does not bypass tracker, broker
+or host credential restrictions. Claude and custom compatibility mode can
+still inherit unrelated worker variables. Declare each custom credential on
+its owning profile so the worker can identify it.
 
 When a direct provider API key is absent, the non-bare Codex and Claude
 runtimes copy only the provider login needed by the selected agent into a

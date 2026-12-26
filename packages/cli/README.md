@@ -234,13 +234,12 @@ authentication and tracker/project resolution. Without usable host credentials,
 startup fails before the agent launches; known-empty dispatches are skipped and
 surfaced in status snapshot warnings.
 
-Custom commands are isolated by default: they receive portable process values,
-a private `HOME`/`GH_CONFIG_DIR`, the rendered prompt, and only the dedicated
-provider credential named in `runtime.auth.env`. Existing custom commands that
-relied on inherited variables must declare that one credential explicitly. The
-temporary `runtime.isolation.inherit_environment: true` migration escape hatch
-restores the raw worker environment, including tracker and broker credentials;
-it is custom-only, security-sensitive, and should be removed after migration.
+Claude excludes OpenAI variables and credentials declared by other profiles.
+Custom commands receive only their declared provider key by default. To share
+one key explicitly, set [`runtime.auth.env`](../../docs/configuration.md#agent-runtime-authentication)
+on the Claude or custom profile. Custom `runtime.isolation.inherit_environment: true`
+still exposes other worker variables, so use it only during migration. Tracker,
+broker and other profiles’ credentials remain filtered.
 
 Before dispatch, GitHub candidates are checked against the source issue and linked closing PR state. A closed issue or merged linked PR left in an active Project status is reconciled to the first configured terminal status, suppressed from worker startup, and reported as `tracker-terminal-candidate-reconciled`.
 

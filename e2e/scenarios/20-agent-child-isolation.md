@@ -9,7 +9,10 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
 ## Steps
 
 1. Start the Codex lifecycle regression container and Claude black-box container.
-2. Dispatch the Claude worker through two turns with host-side tracker tools.
+2. Dispatch the Claude worker through two turns with host-side tracker tools,
+   Codex and custom profiles, and synthetic credentials for all three runtimes.
+   Check both child environments for the expected `ANTHROPIC_API_KEY` and the
+   absence of `OPENAI_API_KEY` and the custom profile’s `TOOL_SECRET`.
 3. Spawn the real custom-child fixture once in default mode and once with the
    documented compatibility escape hatch.
 4. Dump the Claude and Codex stub invocations' complete child environments,
