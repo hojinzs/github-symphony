@@ -5046,6 +5046,67 @@ Prompt`,
     ).rejects.toThrow("Unknown field");
   });
 
+  it("isolates unreadable nodes only for cleanup and rejects mixed request errors", async () => {
+    const node = (number: number) =>
+      makeIssueStateLookupNode({
+        projectId: "project-123",
+        itemId: "item-" + number,
+        issueId: "issue-" + number,
+        number,
+        title: "Issue",
+        state: "Done",
+      });
+    const missing = node(3);
+    missing.projectItems.nodes[0]!.fieldValues.nodes = [];
+    const deleted = {
+      type: "NOT_FOUND",
+      message: "deleted issue",
+      path: ["nodes", 0],
+    };
+    const read = (
+      ids: string[],
+      nodes: unknown[],
+      errors: unknown[],
+      allowPartialStateRefresh = false
+    ) =>
+      githubProjectTrackerAdapter.fetchIssueStatesByIds(
+        makeProjectConfig(),
+        ids,
+        {
+          token: "test-token",
+          allowPartialStateRefresh,
+          fetchImpl: async () => Response.json({ data: { nodes }, errors }),
+        }
+      );
+    await expect(read(["issue-1"], [null], [deleted])).rejects.toThrow(
+      "deleted issue"
+    );
+    const ids = ["issue-1", "issue-2", "issue-3"];
+    const nodes = [null, node(2), missing];
+    await expect(read(ids, nodes, [deleted])).rejects.toThrow("deleted issue");
+    const result = await read(ids, nodes, [deleted], true);
+    expect(result.map((issue) => issue.id)).toEqual(["issue-2"]);
+    expect(result.skippedItems).toEqual([
+      { id: "issue-1", identifier: "issue-1", reason: "NOT_FOUND" },
+      {
+        id: "issue-3",
+        identifier: "acme/platform#3",
+        reason: "missing Status",
+      },
+    ]);
+    await expect(
+      read(
+        ids,
+        nodes,
+        [deleted, { type: "NOT_FOUND", message: "unknown project" }],
+        true
+      )
+    ).rejects.toThrow("unknown project");
+    await expect(
+      read(ids, nodes, [{ ...deleted, type: "UNAUTHENTICATED" }], true)
+    ).rejects.toThrow("deleted issue");
+  });
+
   it("fails loudly when a refreshed Project item omits the state field", async () => {
     const adapter = resolveTrackerAdapter({
       adapter: "github-project",

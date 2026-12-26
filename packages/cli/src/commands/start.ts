@@ -1,3 +1,9 @@
+import {
+  fingerprint,
+  recordExit,
+  type StartRecord,
+} from "../project-lifecycle.js";
+import type { ExitRecord } from "@gh-symphony/management-protocol";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
@@ -35,6 +41,7 @@ import type {
   UnpublishedWorktree,
 } from "@gh-symphony/core";
 import {
+  WorkflowValidationError,
   formatDeferredWorkflowHookPaths,
   formatWorkflowHookPathProblems,
   parseWorkflowMarkdown,
@@ -397,16 +404,6 @@ const DAEMON_LOCK_WAIT_MS = 10_000;
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 
 type StartCause = (typeof START_CAUSES)[number];
-
-interface StartRecord {
-  version: 1;
-  instanceId: string;
-  pid: number;
-  processIdentity: string | null;
-  startedAt: string;
-  startCause: StartCause;
-  cliVersion: string;
-}
 
 interface StartArgs {
   startCause: StartCause;
@@ -1176,6 +1173,10 @@ const handler = async (
   }
 
   // ── 5.1: Foreground mode with live logging ────────────────────────────────
+  let lifecycle = join(runtimeRoot, "projects", projectId, "lifecycle");
+  let start: StartRecord | null = null;
+  let leaseLost = false;
+  let ticked = false;
   let projectLocks: ProjectStartLocks | null = null;
   let expectedStopServer: LocalStopServer | null = null;
   const restoreProcessIdentity = projectConfig.projectDir
@@ -1183,6 +1184,11 @@ const handler = async (
     : () => {};
   try {
     projectLocks = await acquireProjectStartLocks({
+      onLeaseLost: () => {
+        leaseLost = true;
+        process.exitCode = 1;
+        process.kill(process.pid, "SIGTERM");
+      },
       runtimeRoot,
       projectId,
       projectDir: projectConfig.projectDir,
@@ -1202,6 +1208,7 @@ const handler = async (
       ownerToken: projectLock.ownerToken,
       ownerProcessIdentity: getProcessStartIdentity(projectLock.pid),
       onTick: async (snapshot) => {
+        ticked = true;
         try {
           if (authShutdownRequested) {
             return;
@@ -1244,20 +1251,21 @@ const handler = async (
         }
       },
     });
-    const lifecycle = await resolveLifecycleDirectory(
+    lifecycle = await resolveLifecycleDirectory(
       runtimeRoot,
       projectId,
       projectConfig.projectDir
     );
-    await writeJsonFile(join(lifecycle, "start.json"), {
+    start = {
       version: 1,
       instanceId: service.instanceId,
       pid: projectLock.pid,
-      processIdentity: projectLock.processIdentity,
+      processIdentity: fingerprint(projectLock.processIdentity),
       startedAt: projectLock.startedAt,
       startCause: parsed.startCause,
       cliVersion: __CLI_VERSION__,
-    } satisfies StartRecord);
+    };
+    await writeJsonFile(join(lifecycle, "start.json"), start);
     let shuttingDown = false;
     let shutdownPromise: Promise<never> | null = null;
     let keepHttpAliveResolve: (() => void) | null = null;
@@ -1267,7 +1275,11 @@ const handler = async (
       | null = null;
     let workerHttpServer: Awaited<ReturnType<typeof startHttpServer>> | null =
       null;
-    const shutdown = async () => {
+    const shutdown = async (
+      reason: ExitRecord["reason"],
+      signal?: NodeJS.Signals,
+      error?: unknown
+    ) => {
       if (shuttingDown) {
         return shutdownPromise;
       }
@@ -1278,29 +1290,71 @@ const handler = async (
       keepHttpAliveResolve = null;
       const heldLocks = projectLocks;
       projectLocks = null;
-      shutdownPromise = shutdownForegroundOrchestrator({
-        configDir: options.configDir,
-        projectId,
-        httpServer: httpServer?.server,
-        workerHttpServer: workerHttpServer?.server,
-        projectLocks: heldLocks,
-        service,
-      });
+      shutdownPromise = recordExit(
+        lifecycle,
+        start,
+        reason,
+        signal,
+        error
+      ).then(() =>
+        shutdownForegroundOrchestrator({
+          configDir: options.configDir,
+          projectId,
+          httpServer: httpServer?.server,
+          workerHttpServer: workerHttpServer?.server,
+          projectLocks: heldLocks,
+          service,
+        })
+      );
       return shutdownPromise;
     };
     const handleSigint = () => {
-      void shutdown();
+      void shutdown("signal", "SIGINT");
     };
     const handleSigterm = () => {
-      void shutdown();
+      void shutdown(leaseLost ? "lease_lost" : "signal", "SIGTERM");
     };
     requestShutdown = () => {
-      void shutdown();
+      void shutdown("fatal_runtime");
     };
     process.on("SIGINT", handleSigint);
     process.on("SIGTERM", handleSigterm);
 
     try {
+      const trackerStateToken = randomBytes(32).toString("hex");
+      workerHttpServer = await startHttpServer({
+        runtimeRoot,
+        projectId,
+        initialPort: requestedHttpPort ?? 0,
+        explicitPort: explicitHttpPort,
+        host: requestedHttpPort !== undefined ? httpHost : DEFAULT_HTTP_HOST,
+        apiToken: httpApiToken,
+        service,
+        trackerStateToken,
+      });
+      service.setWorkerOrchestratorUrl(workerHttpServer.url);
+      service.setWorkerOrchestratorToken(trackerStateToken);
+      httpServer =
+        parsed.webPort !== undefined
+          ? await startControlPlaneServer({
+              host: httpHost,
+              port: parsed.webPort,
+              runtimeRoot: join(
+                runtimeRoot,
+                "projects",
+                encodeURIComponent(projectId)
+              ),
+              apiToken: httpApiToken,
+              onRefreshRequest: () => service.requestReconcile(),
+            })
+          : requestedHttpPort !== undefined
+            ? workerHttpServer
+            : null;
+      await rm(join(lifecycle, "stop-intent.json"), { force: true }).catch(
+        () => {
+          process.stderr.write("Unable to remove consumed stop intent.\n");
+        }
+      );
       if (
         projectConfig.projectDir &&
         (process.platform === "linux" || process.platform === "darwin")
@@ -1321,40 +1375,11 @@ const handler = async (
           );
         }
       }
-      const trackerStateToken = randomBytes(32).toString("hex");
-      workerHttpServer = await startHttpServer({
-        runtimeRoot,
-        projectId,
-        initialPort: requestedHttpPort ?? 0,
-        explicitPort: explicitHttpPort,
-        host: requestedHttpPort !== undefined ? httpHost : DEFAULT_HTTP_HOST,
-        apiToken: httpApiToken,
-        service,
-        trackerStateToken,
-      });
-      service.setWorkerOrchestratorUrl(workerHttpServer.url);
-      service.setWorkerOrchestratorToken(trackerStateToken);
       const readyPath = process.env[DAEMON_READY_PATH_ENV];
       if (readyPath) {
         await writeFile(readyPath, `${projectLock.pid}\n`, { mode: 0o600 });
       }
 
-      httpServer =
-        parsed.webPort !== undefined
-          ? await startControlPlaneServer({
-              host: httpHost,
-              port: parsed.webPort,
-              runtimeRoot: join(
-                runtimeRoot,
-                "projects",
-                encodeURIComponent(projectId)
-              ),
-              apiToken: httpApiToken,
-              onRefreshRequest: () => service.requestReconcile(),
-            })
-          : requestedHttpPort !== undefined
-            ? workerHttpServer
-            : null;
       logLine(
         green("\u25B2"),
         `Starting orchestrator for project: ${bold(projectId)}`
@@ -1405,7 +1430,7 @@ const handler = async (
                 keepHttpAliveResolve = resolve;
               });
             } else {
-              await shutdown();
+              await shutdown("completed");
             }
           }
           break;
@@ -1418,7 +1443,7 @@ const handler = async (
             authShutdownRequested = true;
             displayRuntimeAuthShutdown(error, authPreflight.githubAuthSource);
             process.exitCode = 1;
-            await shutdown();
+            await shutdown("fatal_runtime");
             return;
           }
 
@@ -1435,10 +1460,25 @@ const handler = async (
           // hot-spin on an unsupported capability or failed construction.
           if (!parsed.once) {
             process.exitCode = 1;
-            await shutdown();
+            await shutdown(
+              ticked && !(error instanceof WorkflowValidationError)
+                ? "fatal_runtime"
+                : "fatal_startup",
+              undefined,
+              error
+            );
             return;
           }
           process.exitCode = 1;
+          await recordExit(
+            lifecycle,
+            start,
+            error instanceof WorkflowValidationError
+              ? "fatal_startup"
+              : "fatal_runtime",
+            undefined,
+            error
+          );
           await Promise.all(
             [...new Set([httpServer?.server, workerHttpServer?.server])]
               .filter((server): server is Server => Boolean(server))
@@ -1464,6 +1504,10 @@ const handler = async (
         await shutdownPromise;
       }
     }
+  } catch (error) {
+    if (projectLocks)
+      await recordExit(lifecycle, start, "fatal_startup", undefined, error);
+    throw error;
   } finally {
     try {
       await releaseProjectStartLocks(projectLocks);

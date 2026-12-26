@@ -416,6 +416,8 @@ Run `gh-symphony project status --project-dir <path>` to list issues that
 exhausted their failure retries. After fixing the cause, move the issue to
 Backlog and wait for its warning to clear before returning it to Ready.
 
+A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
+
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
 If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports only a clock time such as `11:24 AM`, dispatch resumes at the first poll at or after 11:25 AM. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. Every 15 minutes, one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
@@ -446,6 +448,23 @@ diagnostic code to `lifecycle/last-exit.json` without an instance ID.
 A missing file produces `workflow_not_found`. Other filesystem errors produce
 `workflow_read_error`. Invalid content produces a validation code. A later
 successful start leaves that historical failure in place.
+
+`project status` and `--watch` show the start cause and last recorded exit
+reason when available. In JSON these fields are `startCause` and
+`lastExitReason`. The last exit can belong to a previous instance. A successful
+one-shot run records `completed`. Signal shutdown records `operator_stop` for
+a matching stop request and `signal` otherwise. Other reasons include
+`lease_lost`, `fatal_startup` and `fatal_runtime`.
+
+`project stop` writes `lifecycle/stop-intent.json` before signaling and removes
+its own request if delivery fails. If storage is full or read-only, the CLI
+warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
+valid across reboot, including after a forced stop with no exit record. An
+unconfirmed request expires after 60 seconds. The next successful start clears
+the old intent. Status uses a confirmed matching intent for forced stops and
+omits exits tied to a different instance. Failed start attempts while the
+project is running leave its exit history intact. Lifecycle records use a fingerprint of the OS process identity
+to keep command arguments off disk in these files.
 
 Automation can stop a persisted, verified target with:
 
@@ -606,8 +625,9 @@ selection. Diagnostics do not use the removed instance registry or a legacy
 
 - creates missing config/runtime/workspace directories
 - launches `gh auth login` or `gh auth refresh` when a TTY is available, otherwise prints the exact command to run
-- launches `gh-symphony workflow init` when `WORKFLOW.md` is missing or invalid
-- launches `gh-symphony setup` when project setup or GitHub Project binding must be repaired
+- launches `gh-symphony workflow init` only for a missing local `WORKFLOW.md`. If validation fails, doctor reports the error and leaves the file unchanged.
+- recovers a lost `project.json` from the project folder with `gh-symphony project start --once` when `WORKFLOW.md` is valid. Interactive recovery in the current folder runs one orchestration cycle and may start workers on ready issues. JSON, non-interactive mode and recovery from another folder print the command for manual use. An explicit `--project-dir` stays in the recovery command.
+- offers `gh-symphony setup` for a new project or missing GitHub Project binding. Setup asks before replacing a workflow and defaults to keeping it. `setup --non-interactive` stops if `WORKFLOW.md` exists.
 - prints concrete runtime install guidance when the configured command is missing on `PATH`
 
 `gh-symphony doctor --bundle` creates a redacted support bundle for bug reports:

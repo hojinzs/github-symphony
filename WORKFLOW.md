@@ -231,14 +231,14 @@ Entered from one of:
    - [ ] All review threads answered and resolved (rework cycles only).
 
 8. **Changeset policy — mandatory immediately before marking the PR ready (or before re-handoff after rework).**
-   - If the issue has one of `changeset:major`, `changeset:minor`, `changeset:patch`, create a Changeset.
-   - The release package must be `@gh-symphony/cli` only. Do not add private/internal workspace packages.
-   - Bump type follows the label; with multiple labels, use the highest impact (`major` > `minor` > `patch`) and note the ambiguity in the workpad.
+   - If the PR changes published CLI behavior, including bundled packages or generated templates, add a Changeset in `.changeset/*.md` for `@gh-symphony/cli` only.
+   - Use the highest issue label (`changeset:major` > `changeset:minor` > `changeset:patch`). Without a changeset label, use `patch` and flag any likely minor or major impact in the PR. Record conflicting labels in the workpad.
+   - If published behavior is unchanged (for example, docs, tests or CI only), skip the Changeset and explain why in the PR.
    - The Changeset summary describes the user-visible CLI/runtime behavior change and references the issue identifier when practical.
-   - Record the Changeset file path in the workpad `### Validation` section.
+   - Record the Changeset file path or the reason for skipping it in the workpad `### Validation` section.
 
 9. **Mandatory handoff gate.** The moment Steps 6–8 are satisfied, in **this same turn**:
-   1. Commit everything (the changeset included), invoke `/push`, and require the expected branch/HEAD response. The PR body you write now must describe that published state.
+   1. Commit everything (including any required Changeset), invoke `/push`, and require the expected branch/HEAD response. The PR body you write now must describe that published state.
    2. Run `/gh-pr-writeup` in refresh mode (`updatePullRequest`) so TL;DR · change-point diagram · start-here guide · risks & rollback · changed files · `## Issues — Closed #{{issue.number}}` · post-merge/human validation sections are current.
    3. Complete the current workpad's Completion Bar, final Validation results, and Progress Log entry, including the exact handoff reason.
    4. Mark the Draft PR ready: `markPullRequestReadyForReview`. On rework cycles, additionally request re-review from the reviewers who requested changes (`requestReviews`).
@@ -294,7 +294,7 @@ Rework feedback is initiated by a human moving the issue back to `Ready` — the
 
    Apply the selected rules to the following steps.
    - Running the **merged-PR precedence guard before any pre-flight check**: if the linked PR is already `MERGED`, skip everything else, record the merged commit SHA, and transition `Land` → `Done` through `/gh-project`, then exit.
-   - Pre-flight checks through `github_graphql`: ≥1 human `APPROVED` review, head CI gate below satisfied on the exact commit to merge, branch not behind base, changeset present if labeled, `mergeStateStatus` mergeable.
+   - Pre-flight checks through `github_graphql`: ≥1 human `APPROVED` review, head CI gate below satisfied on the exact commit to merge, branch not behind base, Changeset verified against Step 2.8, `mergeStateStatus` mergeable.
    - **Freshness without rebase.** If the head is behind its base, update it server-side with `updatePullRequestBranch` (`updateMethod: MERGE`), then `git pull --ff-only origin <head>` locally so the host push at turn end is a no-op, apply the fresh-head CI wait below, and re-run pre-flight. A merge-update never rewrites approved commits: a prior human approval remains valid when the only commits after the approved commit are base-branch merge commits produced by this Land cycle. If branch protection still dismisses the approval, that is an external wait (`Land` → `In review`), not rework.
    - Squash merge: `mergePullRequest` (`mergeMethod: SQUASH`, `expectedHeadOid` = the head you verified), then delete the head branch with `deleteRef`.
    - Recording the merged commit SHA and changeset path (if any) in the workpad.
@@ -309,7 +309,7 @@ Rework feedback is initiated by a human moving the issue back to `Ready` — the
    - **CI deadline** — Record the first poll time, registration start per SHA, outstanding checks and turn number in the Land workpad. After 15 minutes or sooner if turn one runs low, stay in `Land` for one continuation without a transition. Resume the same cycle and deadlines. Head changes restart registration only. If still pending at 30 minutes total or before ending turn two, whichever comes first, use the external wait path. For either external wait, repeat the merged guard and send `Land` → `In review` transition intent with the SHA, missing or pending checks and reason to retry Land after verification. Never start a third polling turn. When CI passes, repeat the merged guard and full pre-flight using the recorded window.
    - **Approval or other external wait-only failure** — no human `APPROVED` review on the current head (and the merge-update exemption above does not apply), or another condition awaiting human/external review after CI is terminal: complete the workpad evidence, prepare a status body stating the concrete pre-flight finding (which gate failed, on which head SHA, and what a human must do), send transition intent through `/gh-project`, and publish the body after confirmed readback. Do **not** write a `⛔ Blocker` comment.
    - **Trivial conflict** — the server-side update reports a conflict confined to `.changeset/*`, `docs/**`, `CHANGELOG.md`, or `pnpm-lock.yaml`: resolve it locally with `git merge origin/<base>` (keep both changesets; regenerate the lockfile with the repository package manager (`pnpm install --lockfile-only` or `npm install --package-lock-only`) when needed), commit the merge, invoke `/push`, and re-run pre-flight. No other file may be edited in a Land cycle.
-   - **Rework failure** — failed required CI, a source-file merge conflict, missing labeled Changeset, an unresolved actionable review thread created after the latest qualifying human approval on the current head, or another PR/code condition that the worker can address: prepare a status body with reason `Land-return rework: <cause>`, send transition intent through `/gh-project`, and publish the body after confirmed readback. Threads created at or before that approval are absorbed by the approval and do not block Land. The Ready-return rework guard opens the next cycle and routes it to `In progress`.
+   - **Rework failure** — failed required CI, a source-file merge conflict, missing or incorrect required Changeset, an unresolved actionable review thread created after the latest qualifying human approval on the current head, or another PR/code condition that the worker can address: prepare a status body with reason `Land-return rework: <cause>`, send transition intent through `/gh-project`, and publish the body after confirmed readback. Threads created at or before that approval are absorbed by the approval and do not block Land. The Ready-return rework guard opens the next cycle and routes it to `In progress`.
    - **External or permission blocker** — missing required context, authentication/board failure, or an external dependency the worker cannot resolve: write a `⛔ Blocker` comment, prepare a status body stating the unblock condition, send transition intent through `/gh-project`, and publish the body after confirmed readback.
 
 ### Guardrails

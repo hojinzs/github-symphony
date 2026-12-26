@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   claimRequestSchema,
   resultRequestSchema,
@@ -330,10 +330,12 @@ it.each(["unmanaged", "conflicting"] as const)(
 );
 
 it("executes verified stop only after the durable expected target is saved", async () => {
+  const stop = vi.spyOn(driver, "stop");
   command.operation = "stop";
   running();
   targetAlive = true;
   await executor.handlePoll(poll(), client);
+  expect(stop.mock.calls[0]?.[3]).toBe(command.commandId);
   expect(effects).toEqual(["stop"]);
   expect(journal.get(command.commandId)?.result?.state).toBe("succeeded");
   await executor.handlePoll(poll(), client);

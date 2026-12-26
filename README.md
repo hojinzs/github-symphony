@@ -61,6 +61,11 @@ gh-symphony project start --project-dir <path>
 Each start that acquires the project locks records its cause and process ID in
 `lifecycle/start.json` under the project runtime. If workflow validation fails,
 check `lifecycle/last-exit.json` for the diagnostic code.
+Run `gh-symphony project status` to see the start cause and last recorded exit
+reason. `project stop` records the intended target before sending a signal,
+including when `--force` prevents the daemon from writing an exit record.
+If the intent cannot be saved, the CLI warns and still attempts the stop.
+A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree
 
@@ -758,8 +763,9 @@ Without `--issue`, doctor auto-selects one active live issue from the managed pr
 
 - create missing config, runtime, and workspace directories
 - launch `gh auth login` / `gh auth refresh` in TTY environments, or print the exact command in non-interactive environments
-- launch `gh-symphony workflow init` when `WORKFLOW.md` is missing or invalid
-- launch `gh-symphony setup` when the project configuration or GitHub Project binding must be reconfigured
+- launch `gh-symphony workflow init` only for a missing local `WORKFLOW.md`. If validation fails, doctor reports the error and leaves the file unchanged.
+- recover a lost `project.json` from the project folder with `gh-symphony project start --once` when `WORKFLOW.md` is valid. Interactive recovery in the current folder runs one orchestration cycle and may start workers on ready issues. JSON, non-interactive mode and recovery from another folder print the command for manual use. An explicit `--project-dir` stays in the recovery command.
+- offer `gh-symphony setup` for a new project or missing GitHub Project binding. Setup asks before replacing a workflow and defaults to keeping it. `setup --non-interactive` stops if `WORKFLOW.md` exists.
 - print environment-specific runtime install guidance when the configured command is missing from `PATH`
 
 The diagnostic checks cover:
@@ -1141,6 +1147,11 @@ when that state is inactive. A round trip between polls can go unnoticed.
 Healthy continuations and runs that exhaust connection or timeout retries
 before acquiring their first turn lease leave the failure budget unchanged.
 Workers retry a lease twice on transport failure. A denial ends the run immediately.
+
+If GitHub cannot return an issue or its Project status is empty,
+`gh-symphony project status` lists skipped workspace refreshes. The poll
+preserves the affected workspace and retry count while processing readable
+issues.
 
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes

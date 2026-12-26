@@ -14,9 +14,11 @@ import {
   getProcessIdentity,
   isProcessRunning,
 } from "@gh-symphony/orchestrator";
+import { signalWithIntent, validCommandId } from "./project-lifecycle.js";
 import { daemonPidPath } from "./config.js";
 
 export type ExpectedStopTarget = {
+  commandId?: string;
   pid: number;
   processIdentity: string;
 };
@@ -166,7 +168,26 @@ export async function startExpectedStopServer(
           if (observation === "verified") {
             // Self-signaling is fenced by the live socket-owning process,
             // rather than a caller's inherently racy kill(arbitraryPid).
-            process.kill(process.pid, "SIGTERM");
+            if (
+              target.commandId !== undefined &&
+              !validCommandId(target.commandId)
+            )
+              throw new Error("Invalid command ID");
+            signalWithIntent(
+              join(
+                context.configDir,
+                "projects",
+                context.projectId,
+                "lifecycle"
+              ),
+              target,
+              false,
+              () => {
+                if (inspectExpectedStopTarget(context, target) !== "verified")
+                  throw new Error("Target changed");
+                process.kill(process.pid, "SIGTERM");
+              }
+            );
             result = "signal_sent";
           } else {
             result = observation;

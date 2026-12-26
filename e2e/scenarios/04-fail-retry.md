@@ -107,3 +107,13 @@ docker run -i --rm --network none -w /app/e2e --entrypoint node \
 
 Expect `Reached quota reservation check` and exit code zero. The persisted
 count stays at two, and status shows attempt three waiting until reset.
+
+## TC-04 partial GitHub state refresh
+
+Use the Docker build and isolated run command above with
+`e2e/partial-refresh.mjs` as stdin. The fixture supplies empty candidates
+and three exhausted issues through the GitHub HTTP boundary. It runs a
+single poll for each case, first a deleted node and then a card with no
+Status. Expect both `Reached partial refresh checks` messages and exit zero.
+The Done workspace is removed, Backlog resets to zero, and the skipped issue
+appears in the warning with an active workspace and three failures.
