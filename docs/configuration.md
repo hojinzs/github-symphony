@@ -219,10 +219,14 @@ agent:
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
-Profiles use the same schema as `runtime`. Only an omitted `timeouts` block
-inherits from the default profile. An explicit block uses the usual Codex
-fallbacks for missing fields. An optional string `model` conflicts with an
-explicit model argument for Codex or Claude.
+Profiles use the same schema as `runtime`. A missing or null
+`timeouts` block (including a bare `timeouts:` key) inherits the default
+profile's timeouts. An explicit mapping uses the usual Codex fallbacks for
+missing fields.
+
+If supplied, `model` must be a non-blank string. Choose either `model` or a
+model argument in `args`, such as `-c model=...` for Codex or `--model ...`
+and `--model=...` for Claude.
 
 Unknown routing targets fail validation. State names are trimmed and lowercased.
 Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
