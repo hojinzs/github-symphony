@@ -207,8 +207,10 @@ only and does not expose its entries to the coding-agent child.
 ### Runtime profile validation
 
 The workflow loader validates named profiles as a repository extension. Dispatch
-still uses the top-level `runtime` or the legacy `codex` settings. State routing,
-model selection and per-profile limits have no execution effect yet.
+still uses the top-level `runtime` or the legacy `codex` settings. State routing
+and per-profile limits have no execution effect yet. For `codex-app-server`,
+a top-level `runtime.model` appends `-c` and one quoted `model="<value>"`
+argument to the launch command. Omitting it preserves the command arguments.
 
 ```yaml
 runtime:
@@ -227,10 +229,16 @@ agent:
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
-Profiles use the same schema as `runtime`. Only an omitted `timeouts` block
-inherits from the default profile. An explicit block uses the usual Codex
-fallbacks for missing fields. An optional string `model` conflicts with an
-explicit model argument for Codex or Claude. Claude receives `--model <value>`
+Profiles use the same schema as `runtime`. A missing or null
+`timeouts` block (including a bare `timeouts:` key) inherits the default
+profile's timeouts. An explicit mapping uses the usual Codex fallbacks for
+missing fields.
+
+If supplied, `model` must be a non-blank string. Choose either `model` or a
+model argument in `args`, such as `-c model=...` for Codex or `--model ...`
+and `--model=...` for Claude.
+
+Claude receives `--model <value>`
 on initial and resumed turns. Custom commands receive `SYMPHONY_AGENT_MODEL`
 only when the workflow specifies a model. Even with `inherit_environment: true`,
 the host cannot supply a default for this variable.

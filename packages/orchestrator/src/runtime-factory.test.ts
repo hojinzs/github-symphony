@@ -141,6 +141,27 @@ describe("createWorkflowRuntimeAdapter", () => {
     expect(plan?.args).toEqual(["app-server", "--model", "gpt-5"]);
   });
 
+  it("appends the configured Codex model as one escaped override", async () => {
+    const workflow = parseWorkflow(String.raw`runtime:
+  kind: codex-app-server
+  command: codex
+  args: [app-server, --analytics-default-enabled]
+  model: 'team "a"\fast'
+`);
+    const adapter = createWorkflowRuntimeAdapter(workflow, {
+      projectId: "project-1",
+      workingDirectory: await createTempWorkspace(),
+    }) as CodexRuntimeAdapter;
+    await adapter.prepare();
+
+    expect(adapter.getPreparedPlan()?.args).toEqual([
+      "app-server",
+      "--analytics-default-enabled",
+      "-c",
+      String.raw`model="team \"a\"\\fast"`,
+    ]);
+  });
+
   it("uses the default codex-app-server command when runtime command is absent", async () => {
     const workingDirectory = await createTempWorkspace();
     const workflow = parseWorkflow(`runtime:

@@ -165,7 +165,10 @@ Pickup-label eligibility comparison is case-insensitive and ignores surrounding
 whitespace: `Agent`, `agent`, and `" AGENT "` are the same label. Do not use
 labels that differ only by case or outer whitespace as separate pickup gates.
 
-### Codex approval and turn timeout posture
+### Codex model, approval and turn timeout
+
+Set `runtime.model` in `WORKFLOW.md` to select a model for `codex-app-server`.
+Omit it if `runtime.args` already selects a model.
 
 Codex workflows support only `codex.approval_policy: never`. The runtime has no
 operator-approval handler, so `on-request` and `untrusted` are rejected during
@@ -422,7 +425,7 @@ A workspace refresh warning identifies unreadable GitHub issues by issue number 
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
-If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. Every 15 minutes, one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
+If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 

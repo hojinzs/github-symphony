@@ -216,7 +216,13 @@ the tracker adapter:
   publication diagnostics can replace the error. `orchestrator/src/usage-limit.ts`
   stores a pause per login under the shared configuration root and uses an
   OS-backed SQLite lock to serialize pause replacement, probe claims and
-  cleanup. Only eligible workers claim a check. Any successful check since
+  cleanup. Minute-precision messages expire after the displayed minute. A
+  five-minute lookback keeps delayed clock-only reports on the correct date
+  across midnight. A limit reported after its reset schedules a single shared
+  probe in one minute. The daemon timestamps pause starts, reset changes
+  and ends and warns once per unreadable record until a valid or missing
+  file is observed.
+  Only eligible workers claim a check. Any successful check since
   the latest exhaustion can clear the pause. This gate covers fresh
   and queued workers while reconciliation continues. The interrupted issue
   retains its attempt, failure budget and dirty-workspace recovery context.
@@ -340,6 +346,7 @@ No management protocol, tracker policy, or fleet behavior is added to
 - The orchestrator orders tracker-state requests independently of reconciliation. Diagnostics merge into the latest run under a per-run write queue shared with lifecycle saves. Finalization waits for pending writes for that run and applies any progress persisted during the tick before classifying the exit.
 - Multi-turn convergence compares local workspace/HEAD progress and reads canonical tracker state through `/api/v1/tracker-state` before each turn after the first and again at the failure threshold. A confirmed state outside the workflow's active states completes the worker at the next boundary. Transient or malformed reads retain HTTP, provider, or exception diagnostics and fail closed only after the configured consecutive-failure threshold. A `403 tracker_state_requests_unsupported` response is a permanent adapter capability result: the worker warns once, excludes it from failure accounting, and skips between-turn tracker gates while continuing turns. At the convergence threshold, this permanent capability gap causes the worker to accept the local non-productive signal rather than continue indefinitely. Comments, PR pushes, and active-to-active transitions do not reset the local non-productive-turn counter. Each supported read uses the tracker adapter and may consume a live provider request (up to 19 per default 20-turn session, plus the threshold read).
 - Runtime adapters: `packages/runtime-codex` (app-server protocol), `packages/runtime-claude` (print mode)
+  - The orchestrator runtime factory and worker pass the optional Codex model separately from the command. The shared Codex launch plan appends the quoted override after tokenization.
 - SDK-free token measurement origin: `packages/worker/src/index.ts` attributes the configured runtime kind after structural workflow parsing and starts with `tokenUsageMeasured: false`. Only a valid absolute token event changes that flag to true, including explicit zero; missing/invalid counts, generic `usage` maps and `last_token_usage` deltas do not qualify. `token-usage.ts` parses absolute counters; channel updates, heartbeats and turn outcomes carry additive provenance alongside existing session/turn deltas. Current Claude print result usage remains uninterpreted. Workers never resolve OTLP endpoint/header references or load an exporter SDK; stripped exporter secrets are not restored to start an agent. Legacy consumers may ignore these optional fields.
 - Codex provider-native tools are snapshotted at worker session start, advertised through `thread/start.dynamicTools`, and executed in-process by the worker after `item/tool/call`; tool credentials and opaque issue context remain on the host side.
 - Runtime-neutral GraphQL implementations: `packages/tool-github-graphql`, `packages/tool-linear-graphql`

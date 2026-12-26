@@ -181,8 +181,8 @@ function emitOrchestratorEvent(event: string): void {
           ? SCENARIO === "usage-limit"
             ? JSON.stringify({
                 codexErrorInfo: "usageLimitExceeded",
-                // Leave at least 15 seconds before the minute rolls over.
-                message: `You've hit your usage limit. Please try again at ${new Date(Date.now() + 75000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}.`,
+                // Leave at least 15 seconds before the printed minute ends.
+                message: `You've hit your usage limit. Please try again at ${new Date(Date.now() + 15000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}.`,
               })
             : "Stub worker simulated failure"
           : null,

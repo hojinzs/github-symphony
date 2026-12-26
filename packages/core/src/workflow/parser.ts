@@ -288,7 +288,7 @@ function parseWorkflowConfig(
   }
   const codexConfig = {
     command:
-      readOptionalNonEmptyString(codex, "command", env, "codex.command") ??
+      readOptionalNonEmptyString(codex, "command", "codex.command") ??
       DEFAULT_AGENT_COMMAND,
     approvalPolicy,
     threadSandbox: readOptionalString(codex, "thread_sandbox"),
@@ -352,7 +352,8 @@ function parseWorkflowConfig(
         `Invalid profile ${path}. ${error.message}`
       );
     }
-    if (runtime && node.timeouts === undefined) {
+    // parseBlock represents a bare timeouts: key as an empty object.
+    if (runtime && Object.keys(node.timeouts ?? {}).length === 0) {
       profile.timeouts = { ...runtime.timeouts };
       profile.timeoutSources = { ...runtime.timeoutSources };
     }
@@ -1279,7 +1280,7 @@ function parseRuntimeConfig(
     );
   }
 
-  const model = readOptionalString(runtime, "model", "runtime.model");
+  const model = readOptionalNonEmptyString(runtime, "model", "runtime.model");
   const args = readRuntimeArgs(runtime);
   if (model !== null && hasModelArgument(kind, args)) {
     throw new WorkflowValidationError(
@@ -1568,7 +1569,6 @@ function readOptionalPort(
 function readOptionalNonEmptyString(
   input: Record<string, WorkflowFrontMatterNode>,
   key: string,
-  _env: NodeJS.ProcessEnv,
   path: string
 ): string | null {
   const value = readOptionalString(input, key, path);

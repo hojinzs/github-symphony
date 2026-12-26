@@ -86,6 +86,7 @@ export type CodexRuntimeConfig = {
   extraEnv?: NodeJS.ProcessEnv;
   /** Command line to launch codex app-server. Parsed into argv and spawned without a shell. */
   agentCommand?: string;
+  model?: string | null;
   /** Run-scoped orchestrator context required by worker skills such as /gh-project. */
   orchestratorUrl?: string;
   orchestratorRunId?: string;
@@ -601,6 +602,9 @@ export function buildCodexRuntimePlan(
   const agentCommand = parseAgentCommand(
     config.agentCommand ?? "codex app-server"
   );
+  if (config.model != null) {
+    agentCommand.args.push("-c", `model=${JSON.stringify(config.model)}`);
+  }
   const agentEnv = resolvePreparedAgentEnvironment(config.agentEnv);
   const orchestratorRunEnv = {
     ...(config.orchestratorUrl
