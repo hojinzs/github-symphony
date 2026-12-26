@@ -527,7 +527,7 @@ Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow valid
 
 Use `gh-symphony repo explain [--file <path>] [--json]` to inspect the profile, kind, model and concurrency limit for each active state in `WORKFLOW.md`. This local command works before installing the runtimes. The old issue argument and other retired `repo` commands still show the migration message.
 
-`workflow validate` checks local runtime binaries and credentials. With named profiles, `doctor` and `workflow validate` check the default and every profile, even unused ones. A missing prerequisite fails the command. Ignored mappings and limits only produce warnings.
+`workflow validate` checks local runtime binaries and credentials. With named profiles, `doctor` and `workflow validate` check the default and every profile, even unused ones. A missing binary or required credential fails `doctor`. It produces a warning in `workflow validate`, so CI can validate a workflow without installing or signing in to an agent. Ignored mappings and limits only produce warnings.
 
 `gh-symphony workflow validate` reports local configuration errors, including `workflow_deprecated_key` for removed flat tracker keys, plus warnings for ignored per-state concurrency entries. Each concurrency warning names the ignored `agent.max_concurrent_agents_by_state` path and reason, while valid entries in the same map remain active. With `--json`, `workflow validate` includes both `error.code` and `error.path`. `gh-symphony doctor` additionally checks live Project/repository drift and prints a provider migration block for removed flat keys.
 

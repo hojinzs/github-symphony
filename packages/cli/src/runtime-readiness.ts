@@ -1,6 +1,6 @@
 import { access, lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import type { ParsedWorkflow, WorkflowRuntimeConfig } from "@gh-symphony/core";
 import {
   isClaudeRuntimeCommand,
@@ -11,7 +11,7 @@ import { commandExistsOnPath } from "./utils/command-exists-on-path.js";
 export type RuntimeCheck = {
   id: "runtime_command" | "runtime_auth";
   title: string;
-  status: "pass" | "fail";
+  status: "pass" | "fail" | "warn";
   required: true;
   summary: string;
   remediation?: string;
@@ -22,9 +22,9 @@ type PathDependencies = Parameters<typeof commandExistsOnPath>[1];
 
 export async function checkRuntimeCommand(
   command: string,
-  deps: PathDependencies
+  deps: PathDependencies,
+  binary = resolveRuntimeCommandBinary(command)
 ): Promise<RuntimeCheck> {
-  const binary = resolveRuntimeCommandBinary(command);
   const available = binary && (await commandExistsOnPath(binary, deps));
   return {
     id: "runtime_command",
@@ -44,11 +44,12 @@ export async function checkRuntimeCommand(
 // Check only the login material the runtime can stage. Never refresh tokens,
 // execute commands from the workflow, or expose file contents in diagnostics.
 async function hasLocalLogin(
-  kind: "claude-print" | "codex-app-server"
+  kind: "claude-print" | "codex-app-server",
+  env: NodeJS.ProcessEnv
 ): Promise<boolean> {
-  const home = process.env.HOME ?? homedir();
-  const codexHome = process.env.CODEX_HOME?.trim()
-    ? process.env.CODEX_HOME
+  const home = env.HOME ?? homedir();
+  const codexHome = env.CODEX_HOME?.trim()
+    ? env.CODEX_HOME
     : join(home, ".codex");
   const file =
     kind === "claude-print"
@@ -74,7 +75,9 @@ async function hasLocalLogin(
 
 async function checkAuthentication(
   runtime: WorkflowRuntimeConfig | null,
-  command: string
+  command: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform
 ): Promise<RuntimeCheck | null> {
   const kind =
     runtime?.kind ??
@@ -87,9 +90,30 @@ async function checkAuthentication(
         : "OPENAI_API_KEY";
   if (!name) return null;
   const allowLogin =
-    kind !== "custom" && !(kind === "claude-print" && runtime?.isolation.bare);
+    kind !== "custom" &&
+    !(
+      kind === "claude-print" &&
+      (runtime?.isolation.bare || runtime?.args.includes("--bare"))
+    );
+  const nonBareClaude = allowLogin && kind === "claude-print";
   const available =
-    !!process.env[name]?.trim() || (allowLogin && (await hasLocalLogin(kind)));
+    !!env[name]?.trim() ||
+    (nonBareClaude &&
+      [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_AUTH_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
+      ].some((key) => env[key]?.trim())) ||
+    (allowLogin && (await hasLocalLogin(kind, env)));
+  // Keychain and cloud provider credentials cannot be verified offline.
+  const unverified =
+    nonBareClaude &&
+    (platform === "darwin" ||
+      [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+      ].some((key) => /^(1|true)$/i.test(env[key] ?? "")));
   const login = allowLogin
     ? ` or run '${kind === "claude-print" ? "claude auth login" : "codex login"}'`
     : "";
@@ -97,10 +121,12 @@ async function checkAuthentication(
     id: "runtime_auth",
     title: "Runtime authentication",
     required: true,
-    status: available ? "pass" : "fail",
+    status: available ? "pass" : unverified ? "warn" : "fail",
     summary: available
       ? "Runtime credentials are configured."
-      : "Runtime credentials are missing.",
+      : unverified
+        ? "Claude credentials could not be verified offline."
+        : "Runtime credentials are missing.",
     ...(!available && { remediation: `Set ${name}${login}.` }),
     details: { env: name },
   };
@@ -108,11 +134,13 @@ async function checkAuthentication(
 
 export async function checkRuntimeProfiles(
   workflow: ParsedWorkflow,
+  env: NodeJS.ProcessEnv,
+  directory: string,
   deps: PathDependencies = {
     access,
     platform: process.platform,
-    pathEnv: process.env.PATH,
-    pathExtEnv: process.env.PATHEXT,
+    pathEnv: env.PATH,
+    pathExtEnv: env.PATHEXT,
   }
 ): Promise<RuntimeCheck[]> {
   const checks: RuntimeCheck[] = [];
@@ -121,8 +149,20 @@ export async function checkRuntimeProfiles(
     ...workflow.runtimeProfiles,
   })) {
     const command = runtime?.command ?? workflow.agentCommand;
-    const binary = await checkRuntimeCommand(command, deps);
-    const auth = await checkAuthentication(runtime, command);
+    const executable = runtime ? command : resolveRuntimeCommandBinary(command);
+    const binary = await checkRuntimeCommand(
+      command,
+      deps,
+      executable && /[\\/]/.test(executable)
+        ? resolve(directory, executable)
+        : executable
+    );
+    const auth = await checkAuthentication(
+      runtime,
+      command,
+      env,
+      deps.platform
+    );
     for (const check of auth ? [binary, auth] : [binary]) {
       checks.push({
         ...check,

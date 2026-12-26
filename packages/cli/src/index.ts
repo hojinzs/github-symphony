@@ -752,6 +752,7 @@ function createProgram(): { program: Command; wasInvoked: () => boolean } {
       .helpOption("-h, --help", "Show help")
       .description("Show the runtime profile and limit for each active state")
       .option("--file <path>", "Read a custom WORKFLOW.md path")
+      .allowUnknownOption(true)
       .allowExcessArguments(true)
   ).action(async function (this: Command) {
     markInvoked();

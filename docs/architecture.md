@@ -78,7 +78,9 @@ the tracker adapter:
   coverage for this attribution boundary.
 - **Configuration, execution and observability** — `packages/cli/src/runtime-readiness.ts`
   checks local commands and credentials for workflow validation and multi-profile
-  doctor reports. `packages/cli/src/commands/repo-explain.ts` uses the core
+  doctor reports. Validation treats missing prerequisites as warnings.
+  Doctor uses `packages/runtime-claude/src/preflight.ts` for bounded Claude
+  version probes and the shared MCP configuration check. `packages/cli/src/commands/repo-explain.ts` uses the core
   `resolveRuntimeForState` resolver to display local policy without probing
   runtimes. These checks leave parsing and dispatch unchanged.
 - **Configuration and execution** — CLI `doctor --fix` reuses the managed project

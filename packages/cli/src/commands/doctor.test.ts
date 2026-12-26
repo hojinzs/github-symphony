@@ -7,6 +7,8 @@ import {
   mkdtemp,
   mkdir,
   readdir,
+  symlink,
+  unlink,
   realpath,
   readFile,
   writeFile,
@@ -26,6 +28,7 @@ import { orchestratorLogPath, projectConfigDir } from "../config.js";
 import workflowCommand from "./workflow.js";
 import doctorCommand, {
   type DoctorDependencies,
+  type DoctorCheckResult,
   runDoctorCommand,
   runDoctorDiagnostics,
 } from "./doctor.js";
@@ -4418,20 +4421,21 @@ Prompt
         stdout.restore();
         vi.unstubAllEnvs();
       }
-      expect(process.exitCode).toBe(1);
+      const missing = command === "doctor" ? "fail" : "warn";
+      expect(process.exitCode ?? 0).toBe(command === "doctor" ? 1 : 0);
       const output = stdout.output();
       if (json) {
         const report = JSON.parse(output);
-        expect(report.ok).toBe(false);
+        expect(report.ok).toBe(command === "validate");
         expect(report.nextStep).toBeUndefined();
         const checks =
           command === "doctor" ? report.checks : report.checks.runtimes;
         for (const [profile, id, status] of [
           ["default", "runtime_command", "pass"],
-          ["missing-bin", "runtime_command", "fail"],
+          ["missing-bin", "runtime_command", missing],
           ["review", "runtime_command", "pass"],
-          ["review", "runtime_auth", "fail"],
-          ["ship", "runtime_auth", "fail"],
+          ["review", "runtime_auth", missing],
+          ["ship", "runtime_auth", missing],
         ]) {
           expect(checks).toContainEqual(
             expect.objectContaining({
@@ -4448,10 +4452,198 @@ Prompt
         expect(output).toContain(
           "[missing-bin] Configured runtime command could not be found"
         );
+        if (command === "validate") expect(output).toContain("WARN [review]");
         expect(output).toContain("[review] Runtime credentials are missing");
         expect(output).toContain("Set ANTHROPIC_API_KEY");
         expect(output).toContain("[ship] Runtime credentials are missing");
         expect(output).toContain("Set SHIP_TOKEN");
+      }
+    }
+  );
+
+  it("keeps missing single-runtime prerequisites advisory", async () => {
+    const { repoDir } = await createWorkflowFixture("missing-codex-1108");
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    vi.stubEnv("CODEX_HOME", repoDir);
+    const stdout = captureWrites(process.stdout);
+    try {
+      await workflowCommand(
+        ["validate", "--file", join(repoDir, "WORKFLOW.md")],
+        { ...baseOptions(repoDir), json: true }
+      );
+      const report = JSON.parse(stdout.output());
+      expect(
+        report.checks.runtimes.map((check: DoctorCheckResult) => check.status)
+      ).toEqual(["warn", "warn"]);
+      expect(report.ok).toBe(true);
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      stdout.restore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("runs bounded version probes for Claude profiles and reports malformed MCP once", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const agent = join(pathEnv, "agent with spaces");
+    await writeFile(agent, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await writeFile(join(repoDir, ".mcp.json"), "{");
+    await writeFile(
+      join(repoDir, "WORKFLOW.md"),
+      `---
+tracker:
+  kind: github-project
+runtime:
+  kind: claude-print
+  command: ${agent}
+runtimes:
+  review:
+    kind: claude-print
+    command: ${agent}
+---
+Prompt
+`
+    );
+    const exec = vi.fn(() => "1.0");
+    const report = await withCwd(repoDir, () =>
+      runDoctorDiagnostics(
+        baseOptions(join(repoDir, "missing")),
+        [],
+        authDependencies({ pathEnv, execFileSync: exec as never })
+      )
+    );
+    expect(
+      report.checks
+        .filter((c) => c.id === "claude_mcp_config")
+        .map((c) => c.status)
+    ).toEqual(["fail"]);
+    expect(
+      report.checks
+        .filter((c) => c.id === "claude_binary")
+        .map((c) => c.details?.profile)
+    ).toEqual(["default", "review"]);
+    expect(exec).toHaveBeenCalledWith(
+      agent,
+      ["--version"],
+      expect.objectContaining({ timeout: 5000 })
+    );
+  });
+
+  it("uses managed credentials and literal executable paths for both reports", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    await writeFile(join(pathEnv, "agent tools"), "", { mode: 0o755 });
+    const file = join(repoDir, "WORKFLOW.md");
+    await writeFile(
+      file,
+      `---
+tracker:
+  kind: github-project
+runtime:
+  kind: custom
+  command: ./bin/agent tools
+  auth:
+    env: SHIP_TOKEN
+runtimes:
+  ship:
+    kind: codex-app-server
+    command: ${join(pathEnv, "fake-agent")}
+---
+Prompt
+`
+    );
+    await writeFile(
+      join(repoDir, ".env"),
+      "SHIP_TOKEN=dummy-managed\nOPENAI_API_KEY=dummy-managed\n"
+    );
+    vi.stubEnv("SHIP_TOKEN", undefined);
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    vi.stubEnv("CODEX_HOME", repoDir);
+    const stdout = captureWrites(process.stdout);
+    try {
+      await workflowCommand(["validate", "--file", file], {
+        ...baseOptions(repoDir),
+        json: true,
+      });
+      const doctor = await withCwd(repoDir, () =>
+        runDoctorDiagnostics(
+          baseOptions(join(repoDir, "missing")),
+          [],
+          authDependencies({
+            pathEnv,
+            inspectManagedProjectSelection: async () => ({
+              kind: "resolved",
+              projectId: "tenant-a",
+              projectConfig: {
+                ...createProjectConfig(repoDir),
+                projectDir: repoDir,
+              },
+            }),
+            getProjectDetail: (async () => createProjectDetail()) as never,
+          })
+        )
+      );
+      for (const checks of [
+        JSON.parse(stdout.output()).checks.runtimes,
+        doctor.checks,
+      ]) {
+        expect(
+          checks
+            .filter((c: DoctorCheckResult) => c.details?.profile)
+            .map((c: DoctorCheckResult) => c.status)
+        ).toEqual(["pass", "pass", "pass", "pass"]);
+        expect(JSON.stringify(checks)).not.toContain("dummy-managed");
+      }
+    } finally {
+      stdout.restore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_AUTH_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+  ])(
+    "accepts alternative Claude sign-in %s only outside bare mode",
+    async (name) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const file = join(repoDir, "WORKFLOW.md");
+      await writeFile(
+        file,
+        `---
+tracker:
+  kind: github-project
+runtime:
+  kind: claude-print
+  command: ${join(pathEnv, "fake-agent")}
+runtimes:
+  strict:
+    kind: claude-print
+    command: ${join(pathEnv, "fake-agent")}
+    isolation:
+      bare: true
+---
+Prompt
+`
+      );
+      vi.stubEnv("HOME", repoDir);
+      vi.stubEnv(name, "dummy-token");
+      try {
+        const doctor = await withCwd(repoDir, () =>
+          runDoctorDiagnostics(
+            baseOptions(join(repoDir, "missing")),
+            [],
+            authDependencies({ pathEnv })
+          )
+        );
+        expect(
+          doctor.checks
+            .filter((c) => c.id === "runtime_auth")
+            .map((c) => c.status)
+        ).toEqual(["pass", "fail"]);
+        expect(JSON.stringify(doctor)).not.toContain("dummy-token");
+      } finally {
+        vi.unstubAllEnvs();
       }
     }
   );
@@ -4484,15 +4676,34 @@ Prompt
           inspectManagedProjectSelection: async () => ({
             kind: "resolved",
             projectId: "tenant-a",
-            projectConfig: createProjectConfig(workspaceDir),
+            projectConfig: {
+              ...createProjectConfig(workspaceDir),
+              projectDir: repoDir,
+            },
           }),
           getProjectDetail: (async () =>
             createProjectDetail() as never) as never,
+          platform: "linux",
+          execFileSync: (() => "1.0") as never,
           pathEnv,
         })
       );
-    vi.stubEnv("HOME", repoDir);
-    vi.stubEnv("CODEX_HOME", configDir);
+    await writeFile(
+      join(repoDir, ".env"),
+      `HOME=${repoDir}\nCODEX_HOME=${configDir}\n`
+    );
+    vi.stubEnv("HOME", undefined);
+    vi.stubEnv("CODEX_HOME", undefined);
+    for (const key of [
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "ANTHROPIC_AUTH_TOKEN",
+      "AWS_BEARER_TOKEN_BEDROCK",
+      "CLAUDE_CODE_USE_VERTEX",
+      "CLAUDE_CODE_USE_FOUNDRY",
+      "CLAUDE_CODE_USE_BEDROCK",
+    ])
+      vi.stubEnv(key, undefined);
+    vi.stubEnv("AWS_PROFILE", "profile-only");
     vi.stubEnv("OPENAI_API_KEY", undefined);
     try {
       const missing = await diagnose();
@@ -4501,6 +4712,18 @@ Prompt
           .filter((check) => check.status === "fail")
           .map((check) => check.details?.profile)
       ).toEqual(["default", "review"]);
+      await writeFile(
+        join(repoDir, "private.json"),
+        JSON.stringify({ tokens: { access_token: "private-link" } })
+      );
+      await symlink(
+        join(repoDir, "private.json"),
+        join(configDir, "auth.json")
+      );
+      expect(
+        (await diagnose()).checks.find((c) => c.id === "runtime_auth")?.status
+      ).toBe("fail");
+      await unlink(join(configDir, "auth.json"));
       await writeFile(
         join(configDir, "auth.json"),
         JSON.stringify({ tokens: { access_token: "private-codex" } })
@@ -4511,6 +4734,9 @@ Prompt
         JSON.stringify({ claudeAiOauth: { accessToken: "private-claude" } })
       );
       const ready = await diagnose();
+      expect(
+        ready.checks.filter((c) => c.id === "runtime_auth").map((c) => c.status)
+      ).toEqual(["pass", "pass"]);
       expect(ready.ok).toBe(true);
       expect(JSON.stringify(ready)).not.toContain("private-");
     } finally {

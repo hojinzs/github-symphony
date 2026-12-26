@@ -262,11 +262,19 @@ per-state limits still apply. With `--json`, the `states` array uses
 named profiles, both `doctor` and `workflow validate` check every profile,
 including `default` and unused profiles. Look for `details.profile` in
 `doctor --json` checks or `workflow validate --json` under `checks.runtimes`.
-Single-runtime doctor output is unchanged.
+A missing prerequisite fails `doctor`. Workflow validation reports it as
+`warn` and exits successfully when the workflow itself is valid. Doctor uses
+the managed project environment. Validation reads `.env` beside the workflow.
+Process variables take precedence. Relative executable paths resolve from
+the workflow directory. Single-runtime doctor output is unchanged.
 
 Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`
-(default `~/.codex/auth.json`). Claude needs `ANTHROPIC_API_KEY` or, for
-non-bare runs, a local login in `~/.claude/.credentials.json`. Custom
+(default `~/.codex/auth.json`). Bare Claude requires `ANTHROPIC_API_KEY`. Non-bare
+profiles also accept a local login in `~/.claude/.credentials.json`,
+`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or `AWS_BEARER_TOKEN_BEDROCK`.
+When macOS Keychain or a configured cloud provider could supply credentials,
+doctor warns if it cannot verify them offline. Doctor probes each Claude
+binary with `--version` and checks the shared `.mcp.json` once. Custom
 commands need the variable named by `auth.env` when configured.
 These checks inspect credential presence without contacting providers or
 refreshing logins. They do not verify whether a token has expired.

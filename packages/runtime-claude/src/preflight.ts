@@ -43,6 +43,9 @@ export type ClaudePreflightOptions = {
    * "./bin/claude", or "/usr/local/bin/claude").
    */
   command?: string;
+  /** Structured runtime commands are literal executable paths. */
+  executable?: string;
+  includeMcpConfig?: boolean;
   includeGhAuth?: boolean;
   /**
    * `local-or-api-key` allows Claude Code's local OAuth/keychain login path
@@ -67,12 +70,16 @@ export async function runClaudePreflight(
 ): Promise<ClaudePreflightReport> {
   const deps = { ...DEFAULT_DEPENDENCIES, ...dependencies };
   const env = options.env ?? process.env;
-  const command = resolveRuntimeCommandBinary(options.command) ?? "claude";
+  const command =
+    options.executable ??
+    resolveRuntimeCommandBinary(options.command) ??
+    "claude";
   const checks: ClaudePreflightCheck[] = [];
 
   checks.push(checkClaudeBinary(command, options.cwd, deps));
   checks.push(checkClaudeAuthentication(env, options));
-  checks.push(await checkWorkspaceMcpConfig(options.cwd, deps));
+  if (options.includeMcpConfig !== false)
+    checks.push(await checkWorkspaceMcpConfig(options.cwd, deps));
   if (options.includeGhAuth) {
     checks.push(checkGhAuthentication(options.cwd, deps));
   }
@@ -142,6 +149,8 @@ function checkClaudeBinary(
     const locatedPath = locateClaudeBinary(executable, cwd, deps);
     const version = deps
       .execFileSync(executable, ["--version"], {
+        timeout: 5000,
+        killSignal: "SIGKILL",
         encoding: "utf8",
         cwd,
         stdio: ["pipe", "pipe", "pipe"],

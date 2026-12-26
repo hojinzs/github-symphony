@@ -2043,16 +2043,18 @@ export async function runDoctorDiagnostics(
       : parsedArgs.projectDir
         ? join(parsedArgs.projectDir, "WORKFLOW.md")
         : null;
-  const workflow = await checkWorkflow(
-    process.cwd(),
-    deps,
-    externalWorkflowPath,
+  const workflowEnv =
     resolvedProjectConfig.kind === "resolved"
       ? resolveManagedProjectEnvironment(
           resolvedProjectConfig.projectConfig,
           runtimeRoot
         )
-      : process.env
+      : process.env;
+  const workflow = await checkWorkflow(
+    process.cwd(),
+    deps,
+    externalWorkflowPath,
+    workflowEnv
   );
 
   const ghHostname = githubGraphqlEndpoint?.ghHostname;
@@ -2169,7 +2171,52 @@ export async function runDoctorDiagnostics(
     Object.keys(workflow.workflow.runtimeProfiles).length > 0;
   if (workflow.status === "pass") {
     if (hasProfiles) {
-      checks.push(...(await checkRuntimeProfiles(workflow.workflow, deps)));
+      const cwd = dirname(workflow.workflowPath);
+      const parsed = workflow.workflow;
+      checks.push(
+        ...(await checkRuntimeProfiles(parsed, workflowEnv, cwd, deps))
+      );
+      let includeMcpConfig = true;
+      for (const [profile, runtime] of Object.entries({
+        default: parsed.runtime,
+        ...parsed.runtimeProfiles,
+      })) {
+        if (
+          runtime
+            ? runtime.kind !== "claude-print"
+            : !isClaudeRuntimeCommand(parsed.agentCommand)
+        )
+          continue;
+        const preflight = await runClaudePreflight(
+          {
+            cwd,
+            env: workflowEnv,
+            executable: runtime?.command,
+            command: parsed.agentCommand,
+            includeMcpConfig,
+            authMode: runtime?.isolation.bare
+              ? "api-key-required"
+              : "local-or-api-key",
+          },
+          deps
+        );
+        includeMcpConfig = false;
+        for (const check of preflight.checks) {
+          // runtime_auth already covers keys, provider tokens and local logins.
+          if (check.id === "anthropic_api_key") continue;
+          checks.push(
+            toDoctorClaudeCheck(
+              check.id === "claude_mcp_config"
+                ? check
+                : {
+                    ...check,
+                    summary: `[${profile}] ${check.summary}`,
+                    details: { ...check.details, profile },
+                  }
+            )
+          );
+        }
+      }
     }
     for (const diagnostic of buildRuntimeDiagnostics(workflow.workflow)) {
       checks.push(

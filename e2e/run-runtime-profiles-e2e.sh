@@ -42,9 +42,11 @@ for (const args of [["workflow", "validate"], ["doctor"]]) {
   const checks = args[0] === "doctor" ? report.checks : report.checks.runtimes;
   const binaries = checks.filter(check => check.id === "runtime_command")
     .map(check => [check.details.profile, check.status]);
-  console.log(args.join(" "), binaries);
-  assert.deepEqual(binaries, [["default", "pass"], ["ship", "fail"]]);
-  assert.equal(result.status, 1);
+  const doctor = args[0] === "doctor";
+  console.log(args.join(" "), binaries, "exit", result.status);
+  assert.deepEqual(binaries, [["default", "pass"], ["ship", doctor ? "fail" : "warn"]]);
+  assert.equal(report.ok, !doctor);
+  assert.equal(result.status, doctor ? 1 : 0);
 }
 const explain = spawnSync(process.execPath,
   ["/app/packages/cli/dist/index.js", "repo", "explain", "--json"], {cwd, encoding: "utf8"});

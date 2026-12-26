@@ -1,3 +1,4 @@
+import { resolveWorkflowEnvironment } from "../managed-project-environment.js";
 import {
   checkRuntimeProfiles,
   type RuntimeCheck,
@@ -89,7 +90,10 @@ type WorkflowValidationReport = {
   workflowPath: string;
   format: string;
   checks: {
-    runtimes: RuntimeCheck[];
+    runtimes: (Omit<RuntimeCheck, "required" | "status"> & {
+      required: false;
+      status: "pass" | "warn";
+    })[];
     promptFresh: "pass";
     promptRetry: "pass";
     continuationGuidance: "pass" | "skip";
@@ -837,7 +841,9 @@ async function validateWorkflow(
   workflowPath: string,
   markdown: string
 ): Promise<WorkflowValidationReport> {
-  const workflow = parseWorkflowMarkdown(markdown, process.env, {
+  const directory = dirname(workflowPath);
+  const env = resolveWorkflowEnvironment(directory);
+  const workflow = parseWorkflowMarkdown(markdown, env, {
     supportedTrackerKinds: getSupportedTrackerKinds(),
     resolveTrackerAdapter: resolveWorkflowConfigTrackerAdapter,
     workflowPath,
@@ -882,13 +888,17 @@ async function validateWorkflow(
     );
   }
 
-  const runtimes = await checkRuntimeProfiles(workflow);
+  const readiness = await checkRuntimeProfiles(workflow, env, directory);
   return {
-    ok: runtimes.every((check) => check.status === "pass"),
+    ok: true,
     workflowPath,
     format: workflow.format,
     checks: {
-      runtimes,
+      runtimes: readiness.map((check) => ({
+        ...check,
+        required: false,
+        status: check.status === "pass" ? "pass" : "warn",
+      })),
       promptFresh: "pass",
       promptRetry: "pass",
       continuationGuidance: continuationGuidanceStatus,
@@ -1019,7 +1029,6 @@ async function runValidate(
   const flags = parseValidateFlags(args);
   const { workflowPath, markdown } = await loadWorkflowMarkdown(flags.file);
   const report = await validateWorkflow(workflowPath, markdown);
-  if (!report.ok) process.exitCode = 1;
 
   if (options.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

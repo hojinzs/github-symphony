@@ -127,6 +127,7 @@ describe("Commander CLI entrypoint", () => {
     ["recover"],
     ["logs"],
     ["explain", "owner/repo#1"],
+    ["explain", "owner/repo#1", "--unknown-flag"],
     ["anything"],
     ["--help"],
   ])(

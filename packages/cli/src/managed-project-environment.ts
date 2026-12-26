@@ -14,6 +14,12 @@ export function resolveManagedProjectEnvironment(
     projectConfig,
     runtimeRoot
   );
+  return resolveWorkflowEnvironment(projectDirectory);
+}
+
+export function resolveWorkflowEnvironment(
+  projectDirectory: string
+): NodeJS.ProcessEnv {
   const envPath = join(projectDirectory, ".env");
 
   try {
