@@ -1103,6 +1103,13 @@ Running `gh-symphony workflow init` again automatically replaces only the exact
 legacy generated no-op `hooks/after_create.sh`. Customized hook files remain
 untouched.
 
+If you customized `WORKFLOW.md`, run `gh-symphony workflow init` from the
+project root with your usual options and `--output WORKFLOW.new.md`. Choose
+an unused filename. This lets init upgrade the legacy hook and install missing
+skills while keeping your workflow intact. Compare the new file with
+`WORKFLOW.md`, then remove it when you're done. Refusing replacement stops
+init before it updates hooks or skills.
+
 Existing workspaces created as linked worktrees remain reusable, but their Git
 metadata still depends on the legacy bare cache. Keep that cache in place until
 those workspaces finish or remove the workspaces explicitly so the next

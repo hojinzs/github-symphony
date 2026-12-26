@@ -550,6 +550,13 @@ for private clones, and dispatch verifies that it leaves
 exact legacy generated no-op hook to the population script while preserving any
 customized hook.
 
+If you customized `WORKFLOW.md`, run `gh-symphony workflow init` from the
+project root with your usual options and `--output WORKFLOW.new.md`. Choose
+an unused filename. This lets init upgrade the legacy hook and install missing
+skills while keeping your workflow intact. Compare the new file with
+`WORKFLOW.md`, then remove it when you're done. Refusing replacement stops
+init before it updates hooks or skills.
+
 A running daemon defensively re-reads and resolves `WORKFLOW.md` at every
 reconciliation tick, so valid edits need no restart and apply at the next tick.
 The polling delay is capped at five minutes; lowering the interval waits for the

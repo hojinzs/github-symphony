@@ -1564,18 +1564,22 @@ function printDryRunPreview(
 
 // ── Direct workflow initialization ──────────────────────────────────────────
 
+function refuseWorkflowOverwrite(path: string): false {
+  process.stderr.write(
+    `Error: Refusing to overwrite ${path}. To refresh hooks and skills while keeping your workflow, rerun with --output pointing to a new file.\n`
+  );
+  process.exitCode = 1;
+  return false;
+}
+
 async function applyInitWorkflow(
   plan: PlannedFileChange,
   flags: InitFlags
 ): Promise<boolean> {
+  let original: Buffer | undefined;
   if (plan.status === "update") {
-    if (flags.nonInteractive) {
-      process.stderr.write(
-        `Error: Refusing to overwrite ${plan.path}. Choose a new --output path or move the existing file first.\n`
-      );
-      process.exitCode = 1;
-      return false;
-    }
+    if (flags.nonInteractive) return refuseWorkflowOverwrite(plan.path);
+    original = await readFile(plan.path);
     const replace = await abortIfCancelled(
       p.confirm({
         message: `Replace existing ${plan.path}?`,
@@ -1594,8 +1598,16 @@ async function applyInitWorkflow(
   }
   if (plan.status === "create") {
     await mkdir(dirname(plan.path), { recursive: true });
-    await writeFile(plan.path, plan.content, { flag: "wx" });
+    try {
+      await writeFile(plan.path, plan.content, { flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      return refuseWorkflowOverwrite(plan.path);
+    }
   } else {
+    if (original && !original.equals(await readFile(plan.path))) {
+      return refuseWorkflowOverwrite(plan.path);
+    }
     await writeWorkflowPlan(plan);
   }
   return true;
