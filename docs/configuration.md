@@ -128,8 +128,10 @@ state clears the suppression and persists a zero count before redispatch.
 For example, leave an issue in Backlog until its warning disappears before
 returning it to Ready. Missing tracker results do not reset the budget.
 Rate-limited retry and worker-exit reads preserve the attempt and failure
-count. The next read waits for the later of the provider's retry and reset
-times. Without a valid future deadline it waits one project poll interval.
+count. The next read uses the provider's retry deadline (including
+`Retry-After`). If none is supplied, the primary reset applies only when
+the remaining quota is zero or unknown. Without a valid future deadline
+the orchestrator waits one project poll interval.
 Healthy continuation retries do not
 consume this failure budget. The worker retries lease transport failures after
 250 ms and 500 ms, with a fresh five-second deadline per attempt. Exhaustion

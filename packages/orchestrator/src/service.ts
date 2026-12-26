@@ -4375,7 +4375,7 @@ export class OrchestratorService {
         status: "succeeded",
         runPhase: "succeeded",
         processId: null,
-        completedAt: now.toISOString(),
+        completedAt: runWithTokens.completedAt ?? now.toISOString(),
         updatedAt: now.toISOString(),
         nextRetryAt: null,
         retryKind: null,
@@ -4422,7 +4422,7 @@ export class OrchestratorService {
           status: "failed",
           processId: null,
           updatedAt: now.toISOString(),
-          completedAt: now.toISOString(),
+          completedAt: runWithTokens.completedAt ?? now.toISOString(),
           nextRetryAt: null,
           retryKind: null,
           lastError: runWithTokens.lastError,
@@ -4506,7 +4506,7 @@ export class OrchestratorService {
         status: "suppressed",
         processId: null,
         updatedAt: now.toISOString(),
-        completedAt: now.toISOString(),
+        completedAt: runWithTokens.completedAt ?? now.toISOString(),
         nextRetryAt: null,
         retryKind: null,
         runPhase: runWithTokens.runPhase ?? "failed",
@@ -4550,7 +4550,7 @@ export class OrchestratorService {
     }
 
     const { nextRetryAt, persistedRetryKind } = retryDisposition;
-    const retryCompletedAt = now.toISOString();
+    const retryCompletedAt = runWithTokens.completedAt ?? now.toISOString();
     const retryRecord: OrchestratorRunRecord = {
       ...runWithTokens,
       finalizationDeferralCount: 0,
@@ -4559,7 +4559,7 @@ export class OrchestratorService {
       // retries retain their existing attempt progression.
       attempt: retryDisposition.attempt,
       processId: null,
-      updatedAt: retryCompletedAt,
+      updatedAt: now.toISOString(),
       startedAt: null,
       completedAt: retryCompletedAt,
       cumulativeRuntimeMs: resolveCumulativeRuntimeMs({
@@ -5075,19 +5075,22 @@ export class OrchestratorService {
     now: Date,
     error: TrackerRateLimitError
   ) {
-    const reset = error.rateLimits?.resetAt;
-    const deadline = Math.max(
-      parseTimestampMs(error.retryAt) ?? 0,
-      typeof reset === "string" ? (parseTimestampMs(reset) ?? 0) : 0
-    );
+    const { remaining, resetAt } = error.rateLimits ?? {};
+    const deadline =
+      parseTimestampMs(error.retryAt) ??
+      ((remaining === 0 || remaining == null) && typeof resetAt === "string"
+        ? parseTimestampMs(resetAt)
+        : null);
     const dueAt = new Date(
-      deadline > now.getTime()
+      deadline !== null && deadline > now.getTime()
         ? deadline
         : now.getTime() + (await this.loadProjectPollInterval(tenant))
     ).toISOString();
     await this.store.saveRun({
       ...run,
       trackerRateLimited: true,
+      // The worker has exited. Quota waits must not extend its runtime.
+      completedAt: run.completedAt ?? now.toISOString(),
       updatedAt: now.toISOString(),
       nextRetryAt: dueAt,
     });

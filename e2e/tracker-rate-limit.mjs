@@ -7,8 +7,8 @@ import {
   createStore,
 } from "../packages/orchestrator/dist/index.js";
 
-// Exercise the built GitHub adapter with a deterministic HTTP 429 at the last
-// allowed retry. No network access or real credentials are needed.
+// Simulate a GraphQL quota error over HTTP 200 at the last allowed retry.
+// No network access or real credentials are needed.
 const root = await mkdtemp(join(tmpdir(), "tracker-quota-"));
 const workflow = join(root, "WORKFLOW.md");
 const project = {
@@ -88,9 +88,9 @@ Work on {{issue.identifier}}.
     now: () => now,
     fetchImpl: async () =>
       Response.json(
-        { message: "API rate limit exceeded" },
+        { errors: [{ type: "RATE_LIMITED", message: "Quota exhausted" }] },
         {
-          status: 429,
+          status: 200,
           headers: {
             "x-ratelimit-remaining": "0",
             "x-ratelimit-limit": "5000",

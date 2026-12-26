@@ -12090,6 +12090,7 @@ Prefer focused changes.
       await service.runOnce();
       expect(await store.loadRun("run-1")).toMatchObject({
         status: "succeeded",
+        completedAt: new Date(Date.parse(dueAt) - 7000).toISOString(),
         nextRetryAt: null,
         attempt: 1,
       });
@@ -12097,6 +12098,32 @@ Prefer focused changes.
         (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
       ).toMatchObject({ state: "released", failureRetryCount: 0 });
       expect(spawnImpl).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([true, false])(
+    "ignores an unrelated primary reset on secondary quota waits with retry time %s",
+    async (hasRetryTime) => {
+      const { store, service, fetchIssueStatesByIds } =
+        await createSuccessfulFinalizationFixture("Done");
+      const now = Date.parse((await store.loadRun("run-1"))!.createdAt);
+      const resetAt = new Date(now + 3600000).toISOString();
+      const retryAt = hasRetryTime
+        ? new Date(now + 120000).toISOString()
+        : null;
+      fetchIssueStatesByIds.mockRejectedValueOnce(
+        new coreModule.TrackerRateLimitError(
+          "quota",
+          { remaining: 4000, resetAt },
+          retryAt
+        )
+      );
+      const due = (await service.runOnce()).retryQueue[0]!.nextRetryAt!;
+      if (retryAt) expect(due).toBe(retryAt);
+      else {
+        expect(Date.parse(due)).toBeGreaterThan(now);
+        expect(Date.parse(due)).toBeLessThan(Date.parse(resetAt));
+      }
     }
   );
 

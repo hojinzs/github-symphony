@@ -92,7 +92,7 @@ step starts a fresh process.
 ## TC-04 quota wait
 
 Use the isolated Compose project and cleanup procedure in `AGENT_TEST.md`.
-Run the built orchestrator with a simulated GitHub HTTP 429 and two failures
+Run the built orchestrator with a simulated GitHub HTTP 200 GraphQL quota error and two failures
 already charged against a three-failure limit.
 
 ```bash

@@ -183,7 +183,9 @@ the tracker adapter:
   `TrackerRateLimitError` during retry refresh or worker-exit checks as a
   wait. It persists `trackerRateLimited` and `nextRetryAt` on the current run,
   aligning the due time of any existing retry reservation. A completed worker
-  resumes finalization without spending a deferral. The status retry queue
+  resumes finalization without spending a deferral or accruing worker runtime.
+  The GitHub adapter routes GraphQL quota errors inside HTTP 200 responses
+  through the same rate-limit policy as HTTP 403 and 429 responses. The status retry queue
   surfaces both waits while preserving the original worker error on disk.
 - This reservation behavior is an intentional repository-local scheduler
   divergence. After a confirmed transition out of an active state, the worker

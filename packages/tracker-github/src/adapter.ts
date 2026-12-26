@@ -297,7 +297,11 @@ type GraphQLResponse<TData> = {
   data?: TData & {
     rateLimit?: GraphQLRateLimitField | null;
   };
-  errors?: Array<{ message: string }>;
+  errors?: Array<{
+    message: string;
+    type?: string;
+    extensions?: { code?: string };
+  }>;
 };
 
 type PriorityMap = Record<string, number>;
@@ -2303,9 +2307,25 @@ async function executeGraphQLQueryWithMetadata<TData>(
         }),
         signal: buildRequestSignal(config.timeoutMs),
       });
-      const rateLimits = extractGitHubRateLimits(response.headers);
-      if (!response.ok) {
-        const details = await response.text();
+      const payload = response.ok
+        ? ((await response.json()) as GraphQLResponse<TData>)
+        : null;
+      const rateLimits = extractGitHubRateLimits(
+        response.headers,
+        extractGraphQLRateLimitField(payload?.data?.rateLimit)
+      );
+      // GitHub can report quota exhaustion inside a successful HTTP response.
+      // Zero remaining alone can also mean an unrelated query used the last point.
+      const quotaError = payload?.errors?.find(
+        (error) =>
+          error.type === "RATE_LIMITED" ||
+          error.extensions?.code === "RATE_LIMITED" ||
+          /\b(?:secondary rate limit|rate limit exceeded|abuse detection)\b/i.test(
+            error.message
+          )
+      );
+      if (!payload || quotaError) {
+        const details = quotaError ? quotaError.message : await response.text();
         return {
           ok: false,
           status: response.status,
@@ -2314,23 +2334,17 @@ async function executeGraphQLQueryWithMetadata<TData>(
           retryAfterMs: parseGitHubRetryAfterMs(
             response.headers?.get?.("retry-after") ?? null
           ),
-          rateLimited: isGitHubRateLimitResponse(
-            response.status,
-            details,
-            response.headers
-          ),
+          rateLimited:
+            Boolean(quotaError) ||
+            isGitHubRateLimitResponse(
+              response.status,
+              details,
+              response.headers
+            ),
         };
       }
 
-      const payload = (await response.json()) as GraphQLResponse<TData>;
-      const fieldRateLimits = extractGraphQLRateLimitField(
-        payload.data?.rateLimit
-      );
-      return {
-        ok: true,
-        value: { response, payload },
-        rateLimits: extractGitHubRateLimits(response.headers, fieldRateLimits),
-      };
+      return { ok: true, value: { response, payload }, rateLimits };
     }
   );
 

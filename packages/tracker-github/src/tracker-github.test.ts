@@ -4958,6 +4958,70 @@ Prompt`,
     });
   });
 
+  it.each([
+    {
+      kind: "primary",
+      remaining: "0",
+      error: { type: "RATE_LIMITED", message: "Quota exhausted" },
+    },
+    {
+      kind: "secondary",
+      remaining: "4000",
+      error: { message: "You have exceeded a secondary rate limit." },
+    },
+  ])(
+    "recognizes a $kind HTTP 200 quota error",
+    async ({ remaining, error }) => {
+      vi.useFakeTimers();
+      const now = Math.floor(Date.now() / 1000);
+      vi.setSystemTime(now * 1000);
+      const primary = remaining === "0";
+      const fetchImpl = vi.fn(async () =>
+        Response.json(
+          { errors: [error] },
+          {
+            headers: {
+              "x-ratelimit-remaining": remaining,
+              "x-ratelimit-reset": String(now + 3600),
+              ...(!primary ? { "retry-after": "120" } : {}),
+            },
+          }
+        )
+      );
+      await expect(
+        githubProjectTrackerAdapter.fetchIssueStatesByIds(
+          makeProjectConfig(),
+          ["issue-1"],
+          {
+            token: "dependencies-token",
+            fetchImpl,
+          }
+        )
+      ).rejects.toMatchObject({
+        retryAt: new Date((now + (primary ? 3600 : 120)) * 1000).toISOString(),
+        retryAfterMs: primary ? null : 120000,
+      });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    }
+  );
+
+  it("keeps an ordinary GraphQL failure on the last available request", async () => {
+    await expect(
+      githubProjectTrackerAdapter.fetchIssueStatesByIds(
+        makeProjectConfig(),
+        ["issue-1"],
+        {
+          token: "dependencies-token",
+          fetchImpl: async () =>
+            Response.json(
+              { errors: [{ message: "Unknown field" }] },
+              { headers: { "x-ratelimit-remaining": "0" } }
+            ),
+        }
+      )
+    ).rejects.toThrow("Unknown field");
+  });
+
   it("fails loudly when a refreshed Project item omits the state field", async () => {
     const adapter = resolveTrackerAdapter({
       adapter: "github-project",
