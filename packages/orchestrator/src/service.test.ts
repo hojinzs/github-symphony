@@ -9264,7 +9264,7 @@ Prefer focused changes.
     );
   });
 
-  it("renders the persisted attempt when restarting a continuation", async () => {
+  it("resolves the current profile and renders the persisted attempt when restarting a continuation", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-retry-attempt-prompt-")
@@ -9273,7 +9273,30 @@ Prefer focused changes.
       tempRoot,
       "acme",
       "platform",
-      { rawWorkflow: createReadyStateWorkflow("retry_attempt={{ attempt }}\n") }
+      {
+        rawWorkflow: createReadyStateWorkflow("retry_attempt={{ attempt }}\n")
+          .replace(
+            "active_states:\n    - Ready",
+            "active_states: [Ready, In progress]"
+          )
+          .replace(
+            "agent:",
+            `runtime:
+  kind: codex-app-server
+  model: implementation
+runtimes:
+  plan:
+    kind: claude-print
+    command: claude-plan
+    model: sonnet
+    timeouts:
+      read_timeout_ms: 7001
+      turn_timeout_ms: 8001
+agent:
+  runtime_by_state:
+    Ready: plan`
+          ),
+      }
     );
     const store = new OrchestratorFsStore(tempRoot);
     const projectConfig = createProjectConfig(tempRoot, repository);
@@ -9292,6 +9315,7 @@ Prefer focused changes.
       return worker;
     });
     let now = new Date("2026-03-08T00:00:00.000Z");
+    let state = "Ready";
     const service = new OrchestratorService(store, projectConfig, {
       fetchImpl: vi.fn(async (_url, init) => {
         const query = JSON.parse(String(init?.body)).query as string;
@@ -9299,13 +9323,13 @@ Prefer focused changes.
           return new Response(
             JSON.stringify({
               data: {
-                nodes: [makeTrackerIssueStateLookupNode(repository, "Ready")],
+                nodes: [makeTrackerIssueStateLookupNode(repository, state)],
               },
             }),
             { headers: { "content-type": "application/json" } }
           );
         }
-        return createTrackerResponseWithState(repository, "Ready") as Response;
+        return createTrackerResponseWithState(repository, state) as Response;
       }) as never,
       spawnImpl: spawnImpl as never,
       isProcessRunning,
@@ -9313,15 +9337,56 @@ Prefer focused changes.
     });
 
     await service.runOnce();
+    expect(spawnImpl.mock.calls[0]?.[2]?.env).toMatchObject({
+      SYMPHONY_RUNTIME_PROFILE: "plan",
+      SYMPHONY_AGENT_COMMAND: "claude-plan",
+      SYMPHONY_READ_TIMEOUT_MS: "7001",
+      SYMPHONY_TURN_TIMEOUT_MS: "8001",
+    });
+    const [initial] = await store.loadAllRuns();
+    const snapshot = {
+      runtimeProfile: "plan",
+      runtimeKind: "claude-print",
+      model: "sonnet",
+    };
+    async function expectDispatch(runId: string, metadata: typeof snapshot) {
+      expect(await store.loadRun(runId)).toMatchObject(metadata);
+      const events = await readFile(
+        join(store.runDir(runId, projectConfig.projectId), "events.ndjson"),
+        "utf8"
+      );
+      expect(
+        events
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toContainEqual(
+        expect.objectContaining({ event: "run-dispatched", ...metadata })
+      );
+    }
+    await expectDispatch(initial!.runId, snapshot);
     workers[0]?.emit("close", 0, null);
     await service.runOnce();
 
+    state = "In progress";
     now = new Date("2026-03-08T00:00:01.000Z");
     await service.runOnce();
 
     const retryWorkerEnv = spawnImpl.mock.calls[1]?.[2]?.env as
       | Record<string, string>
       | undefined;
+    expect(retryWorkerEnv).toMatchObject({
+      SYMPHONY_RUNTIME_PROFILE: "default",
+      SYMPHONY_AGENT_COMMAND: "codex app-server",
+      SYMPHONY_READ_TIMEOUT_MS: "5000",
+      SYMPHONY_TURN_TIMEOUT_MS: "3600000",
+    });
+    expect(await store.loadRun(initial!.runId)).toMatchObject(snapshot);
+    await expectDispatch(retryWorkerEnv!.SYMPHONY_RUN_ID!, {
+      runtimeProfile: "default",
+      runtimeKind: "codex-app-server",
+      model: "implementation",
+    });
     expect(retryWorkerEnv?.SYMPHONY_RENDERED_PROMPT).toContain(
       "retry_attempt=1"
     );
@@ -9962,6 +10027,12 @@ Prefer focused changes.
       | undefined;
 
     expect(result.summary.dispatched).toBe(1);
+    expect(workerEnv?.SYMPHONY_RUNTIME_PROFILE).toBe("default");
+    expect((await store.loadAllRuns())[0]).toMatchObject({
+      runtimeProfile: "default",
+      runtimeKind: "codex-app-server",
+      model: null,
+    });
     expect(workerEnv?.SYMPHONY_AGENT_COMMAND).toBe("codex --model gpt-5");
     expect(workerEnv?.SYMPHONY_WORKFLOW_PATH).toBe(
       join(

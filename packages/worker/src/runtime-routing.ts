@@ -1,7 +1,17 @@
-import type { WorkflowDefinition } from "@gh-symphony/core";
+import {
+  resolveRuntimeByProfile,
+  type WorkflowDefinition,
+} from "@gh-symphony/core";
 import type { ClaudePreflightAuthMode } from "@gh-symphony/runtime-claude";
 
 export type WorkerRuntimeRoute = "codex-app-server" | "runtime-adapter";
+
+export function selectWorkerWorkflow(
+  workflow: WorkflowDefinition,
+  profileId: string | undefined
+): WorkflowDefinition {
+  return { ...workflow, runtime: resolveRuntimeByProfile(workflow, profileId) };
+}
 
 export function resolveWorkerRuntimeRoute(
   workflow: WorkflowDefinition

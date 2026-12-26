@@ -298,9 +298,12 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
 tracker:
   kind: github-project
 runtime:
-  kind: claude-print
-  command: claude
-  model: worker-model
+  kind: codex-app-server
+runtimes:
+  plan:
+    kind: claude-print
+    command: claude
+    model: worker-model
 ---
 Worker prompt.
 `,
@@ -396,6 +399,7 @@ global.fetch = async (url, options) => {
       SYMPHONY_ASSIGNED_BRANCH: "feat/assigned",
       TARGET_REPOSITORY_CLONE_URL: authenticatedRemoteUrl,
       WORKSPACE_RUNTIME_DIR: runtimeRoot,
+      SYMPHONY_RUNTIME_PROFILE: "plan",
       SYMPHONY_WORKFLOW_PATH: workflowPath,
       SYMPHONY_RENDERED_PROMPT: "Handle worker runtime adapter issue.",
       SYMPHONY_RUN_ID: "run-worker-claude",
@@ -568,9 +572,12 @@ global.fetch = async (url, options) => {
 tracker:
   kind: github-project
 runtime:
-  kind: codex-app-server
-  command: codex app-server
-  model: 'team "a"\\fast'
+  kind: claude-print
+runtimes:
+  implement:
+    kind: codex-app-server
+    command: codex app-server
+    model: 'team "a"\\fast'
 agent:
   max_turns: 1
 ---
@@ -665,6 +672,7 @@ lines.on("line", (line) => {
           WORKING_DIRECTORY: workspace,
           ...expectedCodexVisibleContext,
           WORKSPACE_RUNTIME_DIR: runtimeRoot,
+          SYMPHONY_RUNTIME_PROFILE: "implement",
           SYMPHONY_WORKFLOW_PATH: workflowPath,
           SYMPHONY_RENDERED_PROMPT: "Handle worker Codex issue.",
           SYMPHONY_RUN_ID: "run-worker-codex-transport-success",
@@ -726,6 +734,7 @@ lines.on("line", (line) => {
           WORKING_DIRECTORY: workspace,
           ...expectedCodexVisibleContext,
           WORKSPACE_RUNTIME_DIR: runtimeRoot,
+          SYMPHONY_RUNTIME_PROFILE: "implement",
           SYMPHONY_WORKFLOW_PATH: workflowPath,
           SYMPHONY_RENDERED_PROMPT: "Handle worker Codex issue.",
           SYMPHONY_RUN_ID: "run-worker-codex-transport-failure",
@@ -1486,7 +1495,7 @@ function runWorkerProcess(options: {
   return new Promise((resolveResult, reject) => {
     const child = spawn("node", ["packages/worker/dist/index.js"], {
       cwd: options.cwd,
-      env: options.env,
+      env: { SYMPHONY_RUNTIME_PROFILE: "default", ...options.env },
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";

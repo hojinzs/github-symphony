@@ -206,10 +206,19 @@ only and does not expose its entries to the coding-agent child.
 
 ### Runtime profile validation
 
-The workflow loader validates named profiles as a repository extension. Dispatch
-still uses the top-level `runtime` or the legacy `codex` settings. State routing
-and per-profile limits have no execution effect yet. For `codex-app-server`,
-a top-level `runtime.model` appends `-c` and one quoted `model="<value>"`
+Each dispatch, including a retry or restart, selects a profile from the issue's
+current state using `agent.runtime_by_state`. The choice stays fixed for that
+run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
+`codex` settings. The example below runs `plan` for Ready and `default` for
+In progress. Per-profile concurrency limits are validated but not enforced yet.
+
+The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
+`run.json` and the `run-dispatched` event. It passes `SYMPHONY_RUNTIME_PROFILE`,
+`SYMPHONY_AGENT_COMMAND`, `SYMPHONY_READ_TIMEOUT_MS` and `SYMPHONY_TURN_TIMEOUT_MS`
+to the worker. The worker looks up that profile in its own copy of `WORKFLOW.md`.
+A missing profile ID or a named profile removed before launch fails startup.
+
+For `codex-app-server`, the selected profile's `model` appends `-c` and one quoted `model="<value>"`
 argument to the launch command. Omitting it preserves the command arguments.
 
 ```yaml
@@ -218,7 +227,8 @@ runtime:
   model: main-model
 runtimes:
   plan:
-    kind: claude-print
+    kind: codex-app-server
+    model: planning-model
 agent:
   runtime_by_state:
     Ready: plan
@@ -226,6 +236,8 @@ agent:
     default: 3
     plan: 1
 ```
+
+Use same-kind profiles until [#1105](https://github.com/hojinzs/github-symphony/issues/1105) adds skill injection for mixed Codex and Claude workspaces.
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
