@@ -119,7 +119,7 @@ async function readStandaloneWorkflow(
     markdown = await readFile(workflowPath, "utf8");
   } catch (cause) {
     throw new Error(
-      `No WORKFLOW.md in ${projectDir}. Run this command from a standalone project folder or pass --project-dir <path>.`,
+      `No WORKFLOW.md in ${projectDir}. Run 'gh-symphony setup' in that folder to create it or pass --project-dir <path> for an existing project.`,
       { cause }
     );
   }
