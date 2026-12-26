@@ -1839,7 +1839,7 @@ Retry hook validation.
     };
   }
 
-  it("authorizes tracker transitions against the current run and persists diagnosable results", async () => {
+  async function trackerRequestFixture() {
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-tracker-state-")
     );
@@ -1851,6 +1851,10 @@ Retry hook validation.
       path: tempRoot,
     };
     await writeWorkflowFixture(tempRoot);
+    await mkdir(join(tempRoot, "hooks"), { recursive: true });
+    await writeFile(join(tempRoot, "hooks", "after_create.sh"), "#!/bin/sh\n", {
+      mode: 0o755,
+    });
     const projectConfig = createProjectConfig(tempRoot, repository);
     await store.saveProjectConfig(projectConfig);
     await store.saveProjectIssueOrchestrations(projectConfig.projectId, [
@@ -1912,11 +1916,231 @@ Retry hook validation.
       reviveIssue: vi.fn(),
       requestState,
     });
+    const publishAssignedBranch = vi.fn();
     const service = new OrchestratorService(store, projectConfig, {
+      publishAssignedBranch,
+      isProcessRunning: () => true,
       now: () => new Date("2026-07-30T13:01:00.000Z"),
     });
     const loadWorkflowSpy = vi.spyOn(service as never, "loadProjectWorkflow");
 
+    return {
+      publishAssignedBranch,
+      service,
+      store,
+      projectConfig,
+      requestState,
+      fetchIssueStatesByIds,
+      listIssues,
+      loadWorkflowSpy,
+    };
+  }
+
+  it.each(["returned", "thrown"])(
+    "preserves tracker diagnostics across a stale snapshot after a %s failure",
+    async (failure) => {
+      const {
+        service,
+        store,
+        projectConfig,
+        requestState,
+        fetchIssueStatesByIds,
+      } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const initial = (await load())!;
+      await store.saveRun({
+        ...initial,
+        trackerItemId: "",
+        lastError: "old error",
+      });
+      fetchIssueStatesByIds.mockResolvedValueOnce([
+        { id: initial.issueSubjectId, tracker: { itemId: "resolved-item" } },
+      ]);
+      if (failure === "thrown") {
+        requestState.mockRejectedValueOnce(new Error("provider offline"));
+      }
+      await service["runSerialized"](async () => {
+        const snapshot = (await load())!;
+        const result = await service.requestTrackerState({
+          runId: snapshot.runId,
+          request: { type: "state-read" },
+        });
+        expect(result.ok).toBe(false);
+        const tracker = (await load())!;
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          updatedAt: tracker.updatedAt,
+          workerExitCode: 1,
+        });
+        expect(await load()).toMatchObject({
+          workerExitCode: 1,
+          trackerItemId: "resolved-item",
+          lastError:
+            failure === "thrown"
+              ? expect.stringContaining("provider offline")
+              : "expected_state_mismatch",
+          lastEvent:
+            failure === "thrown"
+              ? "tracker-transition-failed"
+              : "tracker-state-read",
+          lastEventAt: tracker.updatedAt,
+        });
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          lastError: "hook failed",
+          updatedAt: tracker.updatedAt,
+        });
+        expect((await load())?.lastError).toBe("hook failed");
+
+        const later = new Date(Date.parse(tracker.updatedAt) + 1).toISOString();
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          updatedAt: later,
+          lastEventAt: later,
+          lastEvent: "worker-error",
+          lastError: "worker crashed",
+        });
+        expect(await load()).toMatchObject({
+          trackerItemId: "resolved-item",
+          lastEventAt: later,
+          lastEvent: "worker-error",
+          lastError: "worker crashed",
+        });
+      });
+    }
+  );
+
+  it.each(["status change", "clock rollback"])(
+    "retains tracker diagnostics across a %s with inherited fields",
+    async (scenario) => {
+      const { service, store, projectConfig } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const initial = (await load())!;
+      await store.saveRun({
+        ...initial,
+        lastError: "old error",
+        lastEvent: "heartbeat",
+        lastEventAt:
+          scenario === "clock rollback"
+            ? new Date(Date.parse(initial.updatedAt) + 120_000).toISOString()
+            : initial.updatedAt,
+      });
+      await service["runSerialized"](async () => {
+        const snapshot = (await load())!;
+        await service.requestTrackerState({
+          runId: snapshot.runId,
+          request: { type: "state-read" },
+        });
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          status: scenario === "status change" ? "failed" : snapshot.status,
+        });
+        expect(await load()).toMatchObject({
+          lastError: "expected_state_mismatch",
+          lastEvent: "tracker-state-read",
+        });
+      });
+    }
+  );
+
+  it.each(["publication", "tracker", "successful publication"])(
+    "orders publication and tracker diagnostics when %s finishes last",
+    async (last) => {
+      const {
+        service,
+        store,
+        projectConfig,
+        listIssues,
+        publishAssignedBranch,
+      } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const branch = "symphony/acme-platform-1";
+      await store.saveRun({
+        ...(await load())!,
+        assignedBranch: branch,
+        processId: 5101,
+      });
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      publishAssignedBranch.mockImplementation(async () => {
+        await pending;
+        return last === "successful publication"
+          ? {
+              ok: true,
+              result: {
+                branch,
+                head: "abc123",
+                pushed: true,
+                unpublishedWorktreeChanges: null,
+              },
+            }
+          : { ok: false, error: "offline" };
+      });
+      const publishing = service.requestAssignedBranchPublish({
+        runId: "run-1",
+      });
+      await vi.waitFor(() =>
+        expect(publishAssignedBranch).toHaveBeenCalledOnce()
+      );
+      const updatedAt = (await load())!.updatedAt;
+      // Polling runs after the tick has captured the active run.
+      listIssues.mockImplementationOnce(async () => {
+        const completePublish = async () => {
+          finish();
+          await publishing;
+        };
+        if (last === "tracker") await completePublish();
+        await service.requestTrackerState({
+          runId: "run-1",
+          request: { type: "state-read" },
+        });
+        if (last !== "tracker") await completePublish();
+        return [
+          {
+            id: "issue-1",
+            identifier: "acme/platform#1",
+            state: "In progress",
+            updatedAt,
+            dispatchable: true,
+          },
+        ];
+      });
+      await service.runOnce();
+      expect(await load()).toMatchObject({
+        issueUpdatedAt: updatedAt,
+        lastEvent:
+          last === "tracker"
+            ? "tracker-state-read"
+            : last === "publication"
+              ? "assigned-branch-publish-failed"
+              : "assigned-branch-published",
+        lastError:
+          last === "publication"
+            ? "git_transport_failed: offline"
+            : "expected_state_mismatch",
+      });
+    }
+  );
+
+  it("saves ordinary lifecycle snapshots without reading tracker diagnostics", async () => {
+    const { service, store, projectConfig } = await trackerRequestFixture();
+    const snapshot = (await store.loadRun("run-1", projectConfig.projectId))!;
+    const reads = vi.spyOn(store, "loadRun");
+    await service["runSerialized"](() => service["saveLifecycleRun"](snapshot));
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it("authorizes tracker transitions against the current run and persists diagnosable results", async () => {
+    const {
+      service,
+      store,
+      projectConfig,
+      requestState,
+      listIssues,
+      loadWorkflowSpy,
+    } = await trackerRequestFixture();
     // Simulate a hook holding the reconcile queue until all responses arrive.
     const release = holdReconciliation(service);
     const pending = service.requestTrackerState({
