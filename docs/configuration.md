@@ -230,7 +230,10 @@ Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
 Profiles use the same schema as `runtime`. Only an omitted `timeouts` block
 inherits from the default profile. An explicit block uses the usual Codex
 fallbacks for missing fields. An optional string `model` conflicts with an
-explicit model argument for Codex or Claude.
+explicit model argument for Codex or Claude. Claude receives `--model <value>`
+on initial and resumed turns. Custom commands receive `SYMPHONY_AGENT_MODEL`
+only when the workflow specifies a model. Even with `inherit_environment: true`,
+the host cannot supply a default for this variable.
 
 Unknown routing targets fail validation. State names are trimmed and lowercased.
 Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
