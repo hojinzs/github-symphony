@@ -301,6 +301,7 @@ type GraphQLResponse<TData> = {
     message: string;
     type?: string;
     code?: string;
+    path?: unknown;
     extensions?: { code?: string };
   }>;
 };
@@ -697,7 +698,8 @@ export async function fetchActionableIssues(
 export async function fetchIssueStatesByIds(
   config: GitHubTrackerConfig,
   issueIds: readonly string[],
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  { allowPartialStateRefresh = false } = {}
 ): Promise<GitHubTrackedIssue[] & TrackedIssueList> {
   if (issueIds.length === 0) {
     return [];
@@ -715,7 +717,10 @@ export async function fetchIssueStatesByIds(
       : undefined;
   let latestRateLimits: GitHubRateLimitPayload | null = null;
 
+  const skippedItems: NonNullable<TrackedIssueList["skippedItems"]> = [];
+  const lifecycle = config.lifecycle ?? DEFAULT_WORKFLOW_LIFECYCLE;
   for (const issueIdBatch of chunkValues([...new Set(issueIds)], 100)) {
+    const unreadable = new Map<number, string>();
     const result =
       await executeGraphQLQueryWithMetadata<GraphQLIssueStatesByIdsResponse>(
         cycleConfig,
@@ -723,18 +728,57 @@ export async function fetchIssueStatesByIds(
         {
           issueIds: issueIdBatch,
         },
-        fetchImpl
+        fetchImpl,
+        (error, data) => {
+          const { path } = error;
+          const type = error.type ?? error.extensions?.code;
+          // Only accept errors pointing at a specific null slot in this batch.
+          if (
+            !allowPartialStateRefresh ||
+            (type !== "NOT_FOUND" && type !== "FORBIDDEN") ||
+            !Array.isArray(path) ||
+            path.length !== 2 ||
+            path[0] !== "nodes" ||
+            !Number.isInteger(path[1]) ||
+            !issueIdBatch[path[1]] ||
+            data.nodes?.[path[1]] !== null
+          )
+            return false;
+          unreadable.set(path[1], type);
+          return true;
+        }
       );
     const data = result.data;
     const rateLimits = result.rateLimits;
     latestRateLimits = rateLimits ?? latestRateLimits;
 
-    for (const node of data.nodes ?? []) {
+    for (const [index, node] of (data.nodes ?? []).entries()) {
+      const reason = unreadable.get(index);
+      if (reason) {
+        const id = issueIdBatch[index]!;
+        skippedItems.push({ id, identifier: id, reason });
+        continue;
+      }
       const projectItem = await resolveIssueProjectItemForStateLookup(
         cycleConfig,
         node,
         fetchImpl
       );
+      if (
+        allowPartialStateRefresh &&
+        projectItem &&
+        node &&
+        lifecycle.stateFieldName?.trim()
+      ) {
+        const skipped = getMissingStateSkippedItem(
+          { ...projectItem, content: node },
+          lifecycle
+        );
+        if (skipped) {
+          skippedItems.push({ ...skipped, id: node.id });
+          continue;
+        }
+      }
       const normalized = normalizeIssueStateLookupNode(
         config.projectId,
         node,
@@ -766,6 +810,11 @@ export async function fetchIssueStatesByIds(
     cycleConfig.rateLimitCollector
   );
   (issues as TrackedIssueList).rateLimits = rateLimits;
+  if (skippedItems.length)
+    Object.assign(issues, {
+      skippedItems,
+      skippedItemCount: skippedItems.length,
+    });
 
   return issues as GitHubTrackedIssue[] & TrackedIssueList;
 }
@@ -2279,7 +2328,11 @@ async function executeGraphQLQueryWithMetadata<TData>(
   config: GitHubTrackerConfig,
   query: string,
   variables: Record<string, string | number | boolean | string[] | null>,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  acceptPartialError?: (
+    error: NonNullable<GraphQLResponse<TData>["errors"]>[number],
+    data: TData
+  ) => boolean
 ): Promise<{
   data: TData;
   rateLimits: GitHubRateLimitPayload | null;
@@ -2363,7 +2416,12 @@ async function executeGraphQLQueryWithMetadata<TData>(
 
   const { payload, response } = requestResult.value;
 
-  if (payload.errors?.length) {
+  if (
+    payload.errors?.length &&
+    !payload.errors.every(
+      (error) => payload.data && acceptPartialError?.(error, payload.data)
+    )
+  ) {
     throw new GitHubTrackerQueryError(
       payload.errors.map((error) => error.message).join("; ")
     );

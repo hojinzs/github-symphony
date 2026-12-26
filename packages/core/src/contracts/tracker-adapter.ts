@@ -208,6 +208,9 @@ export type IssueCommentCache = {
 };
 
 export type OrchestratorTrackerDependencies = {
+  /** Only for cleanup and retry recovery, where omissions mean no observation.
+   * Adapters may report unreadable records in skippedItems. */
+  allowPartialStateRefresh?: boolean;
   fetchImpl?: typeof fetch;
   token?: string;
   projectItemsCache?: ProjectItemsCache;

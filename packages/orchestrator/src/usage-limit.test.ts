@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -11,7 +11,7 @@ it("uses the reported local reset and ignores ordinary turn failures", async () 
     message: "try again at Dec 27th, 2026 11:24 AM.",
   };
   expect(usageLimit(JSON.stringify({ error, willRetry: false }))).toEqual({
-    reset,
+    reset: reset + 60_000,
   });
   expect(
     usageLimit(JSON.stringify({ ...error, codexErrorInfo: "other" }))
@@ -48,7 +48,7 @@ it("shares one periodic probe per login and resumes on early success", async () 
   expect(await b.allow(now + 2 * interval, "b")).toBe(true);
 });
 
-it("resolves time-only Codex messages to the next local minute indicated", () => {
+it("resolves time-only Codex messages at the end of the indicated local minute", () => {
   const now = new Date(2026, 11, 27, 10, 30).getTime();
   const reset = (time: string) =>
     usageLimit(
@@ -58,9 +58,9 @@ it("resolves time-only Codex messages to the next local minute indicated", () =>
       }),
       now
     )?.reset;
-  expect(reset("11:24 AM")).toBe(new Date(2026, 11, 27, 11, 24).getTime());
-  expect(reset("12:01 PM")).toBe(new Date(2026, 11, 27, 12, 1).getTime());
-  expect(reset("12:01 AM")).toBe(new Date(2026, 11, 28, 0, 1).getTime());
+  expect(reset("11:24 AM")).toBe(new Date(2026, 11, 27, 11, 25).getTime());
+  expect(reset("12:01 PM")).toBe(new Date(2026, 11, 27, 12, 2).getTime());
+  expect(reset("12:01 AM")).toBe(new Date(2026, 11, 28, 0, 2).getTime());
 });
 
 it("accepts a slow successful check after another daemon starts a later check", async () => {
@@ -97,3 +97,106 @@ it("rechecks probe membership when a replacement pause wins the lock", async () 
   await a.succeeded("old");
   expect(await b.allow(now, "fresh")).toBe(false);
 });
+
+function clockReset(time: string, now: number) {
+  return usageLimit(
+    JSON.stringify({
+      codexErrorInfo: "usageLimitExceeded",
+      message: `Try again at ${time}.`,
+    }),
+    now
+  )!.reset;
+}
+
+it("holds dispatch through the printed minute and logs one reset across daemons", async () => {
+  const now = new Date(2026, 11, 27, 11, 24, 4).getTime();
+  const end = new Date(2026, 11, 27, 11, 25).getTime();
+  const root = await mkdtemp(join(tmpdir(), "minute-"));
+  const a = new UsagePause(root);
+  const b = new UsagePause(root);
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    await a.pause(now, clockReset("11:24 AM", now));
+    await b.pause(now + 1, end);
+    expect(await b.warning(now)).toEqual([
+      expect.stringContaining(new Date(end).toISOString()),
+    ]);
+    expect(await b.allow(end - 1, "retry")).toBe(false);
+    expect(await Promise.all([a.waiting(end), b.allow(end, "retry")])).toEqual([
+      false,
+      true,
+    ]);
+    expect(info.mock.calls).toEqual([
+      [
+        `${new Date(now).toISOString()} [codex-usage] pause=started reset=${new Date(end).toISOString()}`,
+      ],
+      [`${new Date(end).toISOString()} [codex-usage] pause=ended reason=reset`],
+    ]);
+  } finally {
+    info.mockRestore();
+  }
+});
+
+it("keeps just-passed resets elapsed even across midnight", async () => {
+  const now = new Date(2026, 11, 28, 0, 2).getTime();
+  const reset = clockReset("11:59 PM", now);
+  expect(reset).toBe(new Date(2026, 11, 28, 0, 0).getTime());
+  expect(clockReset("11:24 AM", new Date(2026, 11, 27, 11, 27).getTime())).toBe(
+    new Date(2026, 11, 27, 11, 25).getTime()
+  );
+});
+
+it("rolls a clock over to tomorrow just outside the five-minute grace", () => {
+  const now = new Date(2026, 11, 27, 11, 29, 1).getTime();
+  expect(clockReset("11:24 AM", now)).toBe(
+    new Date(2026, 11, 28, 11, 25).getTime()
+  );
+});
+
+it("shares one probe a minute after an elapsed report and logs recovery", async () => {
+  const root = await mkdtemp(join(tmpdir(), "elapsed-"));
+  const a = new UsagePause(root);
+  const b = new UsagePause(root);
+  const now = Date.now();
+  const check = now + 60_000;
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    await a.pause(now, now - 1000);
+    expect(await b.waiting(check - 1)).toBe(true);
+    expect(await b.warning(now)).toEqual([
+      expect.stringContaining(new Date(check).toISOString()),
+    ]);
+    expect(await a.allow(check, "first")).toBe(true);
+    expect(await b.allow(check, "second")).toBe(false);
+    await a.succeeded("first");
+    expect(await b.warning(check)).toEqual([]);
+    expect(info).toHaveBeenCalledWith(
+      expect.stringContaining("pause=ended reason=probe")
+    );
+  } finally {
+    info.mockRestore();
+  }
+});
+
+it.each(["", "{", '{"reset":null,"check":1e30,"probes":[]}'])(
+  "warns and allows dispatch on invalid pause %j",
+  async (contents) => {
+    const root = await mkdtemp(join(tmpdir(), "invalid-"));
+    const pause = new UsagePause(root);
+    await pause.pause(0, null);
+    const dir = join(root, "usage-limits");
+    const file = (await readdir(dir)).find((name) => !name.endsWith(".lock"))!;
+    await writeFile(join(dir, file), contents);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await pause.allow(1, "retry")).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("pause=ignored")
+      );
+      expect(await new UsagePause(root).warning(1)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  }
+);
