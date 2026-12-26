@@ -71,6 +71,20 @@ describe("classifyExit", () => {
     ).toEqual(blocked);
   });
 
+  it("preserves a confirmed stop at or after a failed preflight", () => {
+    for (const ms of [1000, 2000]) {
+      const requestedAt = new Date(ms).toISOString();
+      expect(
+        classifyExit(
+          start,
+          { ...intent, requestedAt, signaledAt: requestedAt },
+          failure,
+          86_400_000
+        ).kind
+      ).toBe("operator_stop");
+    }
+  });
+
   it("ignores stale failures and treats an exit alone as unexpected", () => {
     const later = { ...start, startedAt: new Date(2000).toISOString() };
     expect(classifyExit(later, null, failure, 3000)).toEqual({

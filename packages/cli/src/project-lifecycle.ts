@@ -2,7 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
+  symlinkSync,
+  unlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -47,6 +50,39 @@ export function validCommandId(value: unknown): value is string {
   );
 }
 
+// Serialize only the read/rename and read/unlink pairs across CLI processes.
+// Never hold the lock during fsync or signal delivery. A crashed owner leaves
+// its PID in the link. Bounded contention follows the storage warning path.
+function updateIntent(path: string, update: () => void): void {
+  const lock = path + ".lock";
+  for (let attempt = 0; ; attempt++) {
+    try {
+      symlinkSync(String(process.pid), lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt >= 100)
+        throw error;
+      try {
+        const pid = Number(readlinkSync(lock));
+        if (Number.isSafeInteger(pid) && pid > 0) process.kill(pid, 0);
+      } catch (probe) {
+        const code = (probe as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") continue;
+        if (code === "ESRCH") {
+          rmSync(lock, { force: true });
+          continue;
+        }
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    }
+  }
+  try {
+    update();
+  } finally {
+    unlinkSync(lock);
+  }
+}
+
 // Keep the final identity check, self-signal and confirmation in one event
 // loop turn. A SIGTERM handler can run as soon as the socket callback yields.
 function writeIntent(path: string, intent: StopIntent): void {
@@ -57,7 +93,19 @@ function writeIntent(path: string, intent: StopIntent): void {
       mode: 0o600,
       flush: true,
     });
-    renameSync(temp, path);
+    updateIntent(path, () => {
+      if (!intent.signaledAt) {
+        const previous = readRecord<StopIntent>(path);
+        if (
+          previous?.signaledAt &&
+          previous.target?.pid === intent.target.pid &&
+          previous.target.processIdentity === intent.target.processIdentity &&
+          previous.target.instanceId === intent.target.instanceId
+        )
+          return;
+      }
+      renameSync(temp, path);
+    });
   } finally {
     rmSync(temp, { force: true });
   }
@@ -78,7 +126,8 @@ export function signalWithIntent(
     processIdentity &&
     (start.processIdentity === processIdentity ||
       start.processIdentity === target.processIdentity);
-  const intent: StopIntent = {
+  const intent = {
+    requestId: randomUUID(),
     version: 1,
     requestedAt: new Date().toISOString(),
     force,
@@ -90,13 +139,29 @@ export function signalWithIntent(
       processIdentity,
       ...(matches ? { instanceId: start.instanceId } : {}),
     },
-  };
-  mkdirSync(directory, { recursive: true });
-  writeIntent(path, intent);
+  } satisfies StopIntent & { requestId: string };
+  try {
+    mkdirSync(directory, { recursive: true });
+    writeIntent(path, intent);
+  } catch {
+    process.stderr.write(
+      "Unable to persist lifecycle/stop-intent.json. Attempting stop anyway.\n"
+    );
+    signal();
+    return;
+  }
   try {
     signal();
   } catch (error) {
-    rmSync(path, { force: true });
+    try {
+      updateIntent(path, () => {
+        if (readRecord<typeof intent>(path)?.requestId === intent.requestId) {
+          rmSync(path, { force: true });
+        }
+      });
+    } catch {
+      process.stderr.write("Unable to remove lifecycle/stop-intent.json.\n");
+    }
     throw error;
   }
   try {
@@ -143,6 +208,16 @@ export function lifecycleStatus(directory: string) {
   const start = readRecord<StartRecord>(join(directory, "start.json"));
   const exit = readRecord<ExitRecord>(join(directory, "last-exit.json"));
   const startCause = START_CAUSES.find((cause) => cause === start?.startCause);
+  const intent = readRecord<StopIntent>(join(directory, "stop-intent.json"));
+  if (
+    intent?.signaledAt &&
+    classifyExit(start, intent, exit, Date.now()).kind === "operator_stop"
+  ) {
+    return { startCause, lastExitReason: "operator_stop" };
+  }
+  if (exit?.instanceId && start && exit.instanceId !== start.instanceId) {
+    return { startCause, lastExitReason: undefined };
+  }
   const lastExitReason = [
     "operator_stop",
     "signal",

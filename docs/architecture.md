@@ -141,7 +141,12 @@ the tracker adapter:
   to classify local exits from start, stop and exit records at a supplied observation
   time. This shared function owns no I/O and leaves upstream scheduling unchanged.
   The CLI owns atomic lifecycle files in `project-lifecycle.ts`. It records
-  intent immediately before delivery and writes best-effort exits before
+  intent on a best-effort basis before delivery. A failed signal only removes
+  the caller's request. A short-lived PID symlink serializes intent replacement
+  and cleanup across processes. Signal delivery runs outside this lock.
+  A failed preflight leaves a verified live owner's
+  history intact. A later matching stop takes precedence over an earlier
+  preflight failure. The CLI writes best-effort exits before
   releasing locks. The local management driver forwards the journal command
   UUID to the expected-stop socket. Status exposes only recognized reasons and
   start causes. A normal one-shot completion uses the local `completed` reason.

@@ -61,7 +61,12 @@ export function classifyExit(
     !exit.instanceId &&
     exit.reason === "fatal_startup" &&
     (!start || Date.parse(exit.exitedAt) >= Date.parse(start.startedAt));
-  if (!preflight && start && intent && matches(start, intent, nowMs)) {
+  if (
+    start &&
+    intent?.target &&
+    matches(start, intent, nowMs) &&
+    (!preflight || Date.parse(exit.exitedAt) <= Date.parse(intent.requestedAt))
+  ) {
     return { kind: "operator_stop", requestedBy: intent.requestedBy };
   }
   if (!exit || (!preflight && exit.instanceId !== start?.instanceId)) {

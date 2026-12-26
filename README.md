@@ -62,6 +62,8 @@ check `lifecycle/last-exit.json` for the diagnostic code.
 Run `gh-symphony project status` to see the start cause and last recorded exit
 reason. `project stop` records the intended target before sending a signal,
 including when `--force` prevents the daemon from writing an exit record.
+If the intent cannot be saved, the CLI warns and still attempts the stop.
+A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree
 

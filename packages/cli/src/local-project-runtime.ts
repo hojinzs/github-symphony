@@ -62,6 +62,28 @@ export async function findCanonicalRuntimes(
   }
   return matches;
 }
+
+async function hasLiveOwner(directory: string): Promise<boolean> {
+  for (const name of ["daemon.pid", ".lock"]) {
+    try {
+      const record = JSON.parse(
+        await readFile(join(directory, name), "utf8")
+      ) as { pid?: unknown; processIdentity?: unknown };
+      if (
+        typeof record.pid === "number" &&
+        isProcessRunning(record.pid) &&
+        typeof record.processIdentity === "string" &&
+        getProcessIdentity(record.pid) === record.processIdentity
+      ) {
+        return true;
+      }
+    } catch {
+      /* Strict inspection remains authoritative. */
+    }
+  }
+  return false;
+}
+
 /** Resolve aliases using configured folder paths, retaining the stored runtime ID. */
 export async function resolveCanonicalRuntime(
   configDir: string,
@@ -76,31 +98,12 @@ export async function resolveCanonicalRuntime(
   const candidates = await findCanonicalRuntimes(configDir, canonicalPath);
   const live: CanonicalRuntime[] = [];
   for (const candidate of candidates) {
-    for (const name of ["daemon.pid", ".lock"]) {
-      try {
-        const record = JSON.parse(
-          await readFile(
-            join(
-              candidate.configDir,
-              "projects",
-              candidate.runtimeProjectId,
-              name
-            ),
-            "utf8"
-          )
-        ) as { pid?: unknown; processIdentity?: unknown };
-        if (
-          typeof record.pid === "number" &&
-          isProcessRunning(record.pid) &&
-          typeof record.processIdentity === "string" &&
-          getProcessIdentity(record.pid) === record.processIdentity
-        ) {
-          live.push(candidate);
-          break;
-        }
-      } catch {
-        /* Strict inspection remains authoritative. */
-      }
+    if (
+      await hasLiveOwner(
+        join(candidate.configDir, "projects", candidate.runtimeProjectId)
+      )
+    ) {
+      live.push(candidate);
     }
   }
   if (live.length > 1)
@@ -161,6 +164,8 @@ export async function recordWorkflowFailure(
       projectId,
       projectDir
     );
+    // A rejected second start cannot describe the running owner's eventual exit.
+    if (await hasLiveOwner(join(directory, ".."))) return;
     await writeJsonFile(join(directory, "last-exit.json"), {
       version: 1,
       exitedAt: new Date().toISOString(),

@@ -453,10 +453,13 @@ a matching stop request and `signal` otherwise. Other reasons include
 `lease_lost`, `fatal_startup` and `fatal_runtime`.
 
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
-it if delivery fails. A confirmed signal has a `signaledAt` timestamp and remains
+its own request if delivery fails. If storage is full or read-only, the CLI
+warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
 valid across reboot, including after a forced stop with no exit record. An
 unconfirmed request expires after 60 seconds. The next successful start clears
-the old intent. Lifecycle records use a fingerprint of the OS process identity
+the old intent. Status uses a confirmed matching intent for forced stops and
+omits exits tied to a different instance. Failed start attempts while the
+project is running leave its exit history intact. Lifecycle records use a fingerprint of the OS process identity
 to keep command arguments off disk in these files.
 
 Automation can stop a persisted, verified target with:
