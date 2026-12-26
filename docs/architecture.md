@@ -137,6 +137,10 @@ the tracker adapter:
 
 ### 3. Coordination — the orchestrator
 
+- The supervised lifecycle extension uses `packages/management-protocol/src/lifecycle.ts`
+  to classify local exits from start, stop and exit records at a supplied observation
+  time. This shared function owns no I/O and leaves upstream scheduling unchanged.
+
 - Repository extension to dispatch eligibility (§8) for the GitHub transition contract (§11.5).
   The CLI checks local instructions in `tracker-payload-diagnostics.ts` and reports authenticated
   retired-field requests to `OrchestratorService`. The service verifies current run ownership
