@@ -600,7 +600,8 @@ selection. Diagnostics do not use the removed instance registry or a legacy
 - creates missing config/runtime/workspace directories
 - launches `gh auth login` or `gh auth refresh` when a TTY is available, otherwise prints the exact command to run
 - launches `gh-symphony workflow init` when `WORKFLOW.md` is missing or invalid
-- launches `gh-symphony setup` when project setup or GitHub Project binding must be repaired
+- recovers a lost `project.json` from the project folder with `gh-symphony project start --once` when `WORKFLOW.md` is valid. Interactive mode runs one orchestration cycle. JSON and non-interactive modes print the command for manual use.
+- offers `gh-symphony setup` for a new project or missing GitHub Project binding. Setup asks before replacing a workflow and defaults to keeping it. `setup --non-interactive` stops if `WORKFLOW.md` exists.
 - prints concrete runtime install guidance when the configured command is missing on `PATH`
 
 `gh-symphony doctor --bundle` creates a redacted support bundle for bug reports:

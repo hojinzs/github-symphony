@@ -2215,6 +2215,9 @@ export async function runDoctorDiagnostics(
       return { ...buildReport(), nextStep: "project start --once" };
     }
 
+    const recovery =
+      workflow.status === "pass" ? "project start --once" : "setup";
+    const command = formatGhSymphonyCommand(recovery.split(" "), deps, options);
     checks.push(
       failCheck(
         "managed_project",
@@ -2222,10 +2225,11 @@ export async function runDoctorDiagnostics(
         unregistered
           ? "No standalone project configuration found for this folder."
           : resolvedProjectConfig.message,
-        workflow.status === "pass"
-          ? "Run 'gh-symphony project start --once' from the project folder to refresh its configuration."
-          : "Check the project selection or run 'gh-symphony setup' in a new project folder.",
+        recovery === "project start --once"
+          ? `Run ${command} from the project folder to refresh its configuration.`
+          : `Check the project selection or run ${command} in a new project folder.`,
         {
+          recovery,
           reason: resolvedProjectConfig.kind,
           ...(resolvedProjectConfig.projectId
             ? { projectId: resolvedProjectConfig.projectId }
@@ -2913,14 +2917,21 @@ async function runDoctorFixes(
 ): Promise<DoctorRemediationStep[]> {
   const steps: DoctorRemediationStep[] = [];
   const interactive = !options.json && isInteractiveTerminal(deps);
-  function runSetup(details?: Record<string, unknown>) {
+  function recoverProject(details?: Record<string, unknown>) {
+    const refresh = details?.recovery === "project start --once";
+    // Never start the current folder on behalf of another project.
+    const matchesFolder =
+      typeof details?.projectId === "string" &&
+      details.projectId === standaloneProjectId(process.cwd());
     return runCliRemediation(
-      "Standalone project setup",
+      refresh
+        ? "Refresh standalone project configuration"
+        : "Standalone project setup",
       "managed_project",
-      ["setup"],
+      refresh ? ["project", "start", "--once"] : ["setup"],
       deps,
       options,
-      interactive,
+      interactive && (!refresh || matchesFolder),
       details
     );
   }
@@ -3008,7 +3019,7 @@ async function runDoctorFixes(
         break;
       }
       case "managed_project":
-        steps.push(runSetup(check.details));
+        steps.push(recoverProject(check.details));
         break;
       case "github_project_resolution": {
         if (failed.has("managed_project")) {
@@ -3155,7 +3166,7 @@ async function runDoctorFixes(
   }
 
   if (report.nextStep === "setup") {
-    steps.push(runSetup());
+    steps.push(recoverProject());
   }
   return steps;
 }

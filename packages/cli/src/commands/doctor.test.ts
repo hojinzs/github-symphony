@@ -1822,6 +1822,70 @@ Prompt body`
     }
   );
 
+  it.each([true, false])(
+    "recovers lost project.json with custom policy (json: %s)",
+    async (json) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const configDir = join(repoDir, "custom config");
+      const cache = projectConfigDir(
+        configDir,
+        standaloneProjectId(await realpath(repoDir))
+      );
+      await mkdir(cache, { recursive: true });
+      await writeFile(join(cache, "status.json"), "{}");
+      const path = join(repoDir, "WORKFLOW.md");
+      const custom =
+        (await readFile(path, "utf8")) + "Keep this custom policy.";
+      await writeFile(path, custom);
+      const spawnSync = vi.fn().mockReturnValue({ status: 0 });
+      const stdout = captureWrites(process.stdout);
+      try {
+        await withCwd(repoDir, () =>
+          runDoctorCommand(
+            ["--fix"],
+            { ...baseOptions(configDir), json },
+            authDependencies({
+              pathEnv,
+              spawnSync,
+              stdinIsTTY: true,
+              stdoutIsTTY: true,
+              cliArgv: ["node", "cli.js"],
+            })
+          )
+        );
+      } finally {
+        stdout.restore();
+      }
+      const command = `gh-symphony --config '${configDir}' project start --once`;
+      if (json) {
+        const report = JSON.parse(stdout.output());
+        expect(report.checks).toContainEqual(
+          expect.objectContaining({
+            id: "managed_project",
+            remediation: expect.stringContaining(command),
+          })
+        );
+        expect(report.remediation.steps).toContainEqual(
+          expect.objectContaining({
+            checkId: "managed_project",
+            command,
+            status: "manual",
+          })
+        );
+        expect(spawnSync).not.toHaveBeenCalled();
+      } else {
+        expect(stdout.output()).toContain(`Command: ${command}`);
+        expect(stdout.output()).toContain(`Fix: Run ${command}`);
+        expect(spawnSync).toHaveBeenCalledWith(
+          expect.any(String),
+          ["cli.js", "--config", configDir, "project", "start", "--once"],
+          { stdio: "inherit" }
+        );
+      }
+      expect(await readFile(path, "utf8")).toBe(custom);
+    }
+  );
+
   it("reports missing runtime and hooks before suggesting first start", async () => {
     const { repoDir, pathEnv } = await createWorkflowFixture(
       "missing-agent\nhooks:\n  after_create: hooks/missing.sh"

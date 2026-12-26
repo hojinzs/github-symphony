@@ -752,7 +752,8 @@ Without `--issue`, doctor auto-selects one active live issue from the managed pr
 - create missing config, runtime, and workspace directories
 - launch `gh auth login` / `gh auth refresh` in TTY environments, or print the exact command in non-interactive environments
 - launch `gh-symphony workflow init` when `WORKFLOW.md` is missing or invalid
-- launch `gh-symphony setup` when the project configuration or GitHub Project binding must be reconfigured
+- recover a lost `project.json` from the project folder with `gh-symphony project start --once` when `WORKFLOW.md` is valid. Interactive mode runs one orchestration cycle. JSON and non-interactive modes print the command for manual use.
+- offer `gh-symphony setup` for a new project or missing GitHub Project binding. Setup asks before replacing a workflow and defaults to keeping it. `setup --non-interactive` stops if `WORKFLOW.md` exists.
 - print environment-specific runtime install guidance when the configured command is missing from `PATH`
 
 The diagnostic checks cover:
