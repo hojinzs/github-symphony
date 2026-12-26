@@ -5,6 +5,7 @@ import type {
 import type { StateMapping } from "../config.js";
 import type { DetectedEnvironment } from "../detection/environment-detector.js";
 import { CLAUDE_RUNTIME_PROMPT_PREAMBLE } from "../prompts/runtime-claude-constraints.js";
+import { landInstructionLines } from "../skills/templates/land.js";
 import { DEFAULT_AFTER_CREATE_HOOK_PATH } from "./default-hooks.js";
 import { buildRepositoryValidationGuidance } from "./repository-guidance.js";
 import {
@@ -428,12 +429,16 @@ ${validationGuidance.map((line, index) => `${index + 1}. ${line}`).join("\n")}
 
 ### Workflow
 
+{% if issue.state == "Land" or issue.state == "Merging" %}
+${landInstructionLines().join("\n")}
+{% else %}
 1. Read the issue description and understand the requirements.
 2. Explore the codebase to understand the relevant code structure.
 3. Implement the changes following the project's coding conventions.
 4. Write or update tests to cover the changes.
 5. Verify that all existing tests pass.
 6. Create a PR with a clear description of the changes.
+{% endif %}
 
 ### Guardrails
 

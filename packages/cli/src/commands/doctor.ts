@@ -3,7 +3,7 @@ import { inspectOtlp, otlpValidationRemediation } from "../otlp-diagnostics.js";
 import { constants } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { access, mkdir, readFile, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   formatDeferredWorkflowHookPaths,
   normalizeLabels,
@@ -174,6 +174,7 @@ export type DoctorReport = {
 
 type ParsedDoctorArgs = {
   projectId?: string;
+  projectDir?: string;
   otlpProbe?: boolean;
   fix: boolean;
   smoke: boolean;
@@ -303,6 +304,7 @@ function parseDoctorArgs(args: string[]): ParsedDoctorArgs {
         parsed.error = `Option '${arg}' argument missing`;
         return parsed;
       }
+      parsed.projectDir = undefined;
       parsed.projectId = value;
       i += 1;
       continue;
@@ -316,6 +318,7 @@ function parseDoctorArgs(args: string[]): ParsedDoctorArgs {
       }
       // Standalone projects are addressed by folder everywhere else, and the
       // identifier is derived from the path.
+      parsed.projectDir = resolve(value);
       parsed.projectId = standaloneProjectId(value);
       i += 1;
       continue;
@@ -658,6 +661,13 @@ function formatEnsureDirectoryCommand(
   return `mkdir -p -- ${quotePosixShellArg(pathValue)}`;
 }
 
+function projectRecoveryArgs(refresh: boolean, projectDir: unknown): string[] {
+  if (!refresh) return ["setup"];
+  const args = ["project", "start", "--once"];
+  if (typeof projectDir === "string") args.push("--project-dir", projectDir);
+  return args;
+}
+
 function formatGhSymphonyCommand(
   args: string[],
   deps: Pick<DoctorDependencies, "platform">,
@@ -836,7 +846,7 @@ async function checkWorkflow(
       summary: "WORKFLOW.md could not be parsed.",
       remediation: migration
         ? "Move the rejected flat tracker keys into tracker.provider; the copyable provider block is included below."
-        : "Fix the WORKFLOW.md front matter or re-run 'gh-symphony workflow init' to regenerate it.",
+        : "Correct the WORKFLOW.md front matter and run doctor again.",
       error:
         error instanceof WorkflowValidationError
           ? `${error.code} (${error.path}): ${error.message}`
@@ -2047,7 +2057,9 @@ export async function runDoctorDiagnostics(
     resolvedProjectConfig.kind === "resolved" &&
     resolvedProjectConfig.projectConfig.workflowSource?.path
       ? resolvedProjectConfig.projectConfig.workflowSource.path
-      : null;
+      : parsedArgs.projectDir
+        ? join(parsedArgs.projectDir, "WORKFLOW.md")
+        : null;
   const workflow = await checkWorkflow(
     process.cwd(),
     deps,
@@ -2215,6 +2227,14 @@ export async function runDoctorDiagnostics(
       return { ...buildReport(), nextStep: "project start --once" };
     }
 
+    const recovery =
+      workflow.status === "pass" ? "project start --once" : "setup";
+    const invalid = workflow.status === "fail" && workflow.reason === "invalid";
+    const command = formatGhSymphonyCommand(
+      projectRecoveryArgs(workflow.status === "pass", parsedArgs.projectDir),
+      deps,
+      options
+    );
     checks.push(
       failCheck(
         "managed_project",
@@ -2222,10 +2242,14 @@ export async function runDoctorDiagnostics(
         unregistered
           ? "No standalone project configuration found for this folder."
           : resolvedProjectConfig.message,
-        workflow.status === "pass"
-          ? "Run 'gh-symphony project start --once' from the project folder to refresh its configuration."
-          : "Check the project selection or run 'gh-symphony setup' in a new project folder.",
+        invalid
+          ? workflow.remediation
+          : recovery === "project start --once"
+            ? `Run ${command} from the project folder to refresh its configuration.`
+            : `Check the project selection or run ${command} in a new project folder.`,
         {
+          recovery: invalid ? "manual" : recovery,
+          projectDir: parsedArgs.projectDir,
           reason: resolvedProjectConfig.kind,
           ...(resolvedProjectConfig.projectId
             ? { projectId: resolvedProjectConfig.projectId }
@@ -2913,11 +2937,43 @@ async function runDoctorFixes(
 ): Promise<DoctorRemediationStep[]> {
   const steps: DoctorRemediationStep[] = [];
   const interactive = !options.json && isInteractiveTerminal(deps);
-  function runSetup(details?: Record<string, unknown>) {
+  function recoverProject(details?: Record<string, unknown>) {
+    const refresh = details?.recovery === "project start --once";
+    // Never start the current folder on behalf of another project.
+    const matchesFolder =
+      typeof details?.projectId === "string" &&
+      details.projectId === standaloneProjectId(process.cwd());
+    const title = refresh
+      ? "Refresh standalone project configuration (may start workers on ready issues)"
+      : "Standalone project setup";
+    if (details?.recovery === "manual") {
+      return remediationStep(
+        "remediate_managed_project",
+        "managed_project",
+        "Standalone project recovery",
+        "manual",
+        "Correct WORKFLOW.md before recovering the project."
+      );
+    }
+    const args = projectRecoveryArgs(refresh, details?.projectDir);
+    if (
+      (refresh && !matchesFolder) ||
+      (!refresh && details?.projectDir && details.projectDir !== process.cwd())
+    ) {
+      return remediationStep(
+        "remediate_managed_project",
+        "managed_project",
+        title,
+        "manual",
+        "Run this command from the selected project folder.",
+        formatGhSymphonyCommand(args, deps, options),
+        details
+      );
+    }
     return runCliRemediation(
-      "Standalone project setup",
+      title,
       "managed_project",
-      ["setup"],
+      args,
       deps,
       options,
       interactive,
@@ -3008,7 +3064,7 @@ async function runDoctorFixes(
         break;
       }
       case "managed_project":
-        steps.push(runSetup(check.details));
+        steps.push(recoverProject(check.details));
         break;
       case "github_project_resolution": {
         if (failed.has("managed_project")) {
@@ -3072,17 +3128,29 @@ async function runDoctorFixes(
         steps.push(await ensureDirectoryRemediation(check, deps));
         break;
       case "workflow_file": {
-        const reason =
-          typeof check.details?.reason === "string"
-            ? check.details.reason
-            : null;
-        const title =
-          reason === "missing"
-            ? "Repository workflow initialization"
-            : "Repository workflow regeneration";
+        // Setup can create a workflow after diagnostics. Never regenerate it
+        // or apply a different project's repair to the current directory.
+        if (
+          check.details?.reason !== "missing" ||
+          check.details.path !== join(process.cwd(), "WORKFLOW.md") ||
+          (interactive && failed.has("managed_project"))
+        ) {
+          steps.push(
+            remediationStep(
+              "remediate_workflow_file",
+              check.id,
+              check.title,
+              "manual",
+              [check.details?.error, check.remediation]
+                .filter(Boolean)
+                .join(" ")
+            )
+          );
+          break;
+        }
         steps.push(
           runCliRemediation(
-            title,
+            "Repository workflow initialization",
             check.id,
             ["workflow", "init"],
             deps,
@@ -3155,7 +3223,7 @@ async function runDoctorFixes(
   }
 
   if (report.nextStep === "setup") {
-    steps.push(runSetup());
+    steps.push(recoverProject());
   }
   return steps;
 }

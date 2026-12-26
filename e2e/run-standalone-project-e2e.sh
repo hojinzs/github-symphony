@@ -172,6 +172,26 @@ if ! jq -e "
   exit 1
 fi
 
+# Recover a lost cache using the exact command reported in manual mode.
+(
+  cd "$policy_project"
+  export GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE"
+  printf "\nKeep this custom policy.\n" >> WORKFLOW.md
+  cp WORKFLOW.md /tmp/custom-policy.md
+  cache=$(find "$CONFIG_DIR/projects" -name project.json -type f)
+  rm "$cache"
+  result=0
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" --json doctor --fix > /tmp/recovery.json || result=$?
+  test "$result" -eq 1
+  command=$(jq -er ".remediation.steps[] | select(.checkId == \"managed_project\") | .command" /tmp/recovery.json)
+  echo "Checking lost cache recovery: $command"
+  test "$command" = "gh-symphony --config $CONFIG_DIR project start --once"
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" project start --once
+  test -s "$cache"
+  cmp WORKFLOW.md /tmp/custom-policy.md
+  echo "Recovered project.json and preserved custom policy"
+)
+
 if (cd "$PROJECT_ROOT/project-broken" && \
   GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
   node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" project start \

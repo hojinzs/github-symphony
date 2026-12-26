@@ -50,6 +50,8 @@ Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication
 
 For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
+Land reads merge rules from the expected base branch tip. Standalone projects without a committed workflow use the host-rendered workflow. When upgrading, refresh separately maintained host workflows. Generated workflows embed the Land skill for `Land` and `Merging` so approval and CI checks still apply without either base file. Custom merge states need equivalent host instructions. The repository default branch applies when no base or Epic branch is specified.
+
 If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for safe local remediation guidance. After the one-shot run succeeds, start continuous orchestration with:
 
 ```bash
@@ -761,8 +763,9 @@ Without `--issue`, doctor auto-selects one active live issue from the managed pr
 
 - create missing config, runtime, and workspace directories
 - launch `gh auth login` / `gh auth refresh` in TTY environments, or print the exact command in non-interactive environments
-- launch `gh-symphony workflow init` when `WORKFLOW.md` is missing or invalid
-- launch `gh-symphony setup` when the project configuration or GitHub Project binding must be reconfigured
+- launch `gh-symphony workflow init` only for a missing local `WORKFLOW.md`. If validation fails, doctor reports the error and leaves the file unchanged.
+- recover a lost `project.json` from the project folder with `gh-symphony project start --once` when `WORKFLOW.md` is valid. Interactive recovery in the current folder runs one orchestration cycle and may start workers on ready issues. JSON, non-interactive mode and recovery from another folder print the command for manual use. An explicit `--project-dir` stays in the recovery command.
+- offer `gh-symphony setup` for a new project or missing GitHub Project binding. Setup asks before replacing a workflow and defaults to keeping it. `setup --non-interactive` stops if `WORKFLOW.md` exists.
 - print environment-specific runtime install guidance when the configured command is missing from `PATH`
 
 The diagnostic checks cover:
