@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/e2e/lib/compose-project.sh"
+configure_e2e_compose_project "$ROOT_DIR"
+assert_docker_runtime_is_available
+trap remove_e2e_compose_image EXIT
+
+docker compose -f docker-compose.e2e.yml build symphony-e2e
+docker run --rm -i --network none --tmpfs /e2e/work:mode=1777 \
+  --entrypoint node "$SYMPHONY_E2E_IMAGE" --input-type=module - <<'JS'
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+
+const cwd = "/e2e/work";
+writeFileSync(cwd + "/WORKFLOW.md", `---
+tracker:
+  kind: github-project
+  active_states: [Ready, Land]
+runtime:
+  kind: custom
+  command: node
+runtimes:
+  ship:
+    kind: custom
+    command: absent-runtime
+agent:
+  runtime_by_state:
+    Land: ship
+---
+Prompt
+`);
+for (const args of [["workflow", "validate"], ["doctor"]]) {
+  const result = spawnSync(process.execPath,
+    ["/app/packages/cli/dist/index.js", ...args, "--json"], {cwd, encoding: "utf8"});
+  const report = JSON.parse(result.stdout);
+  const checks = args[0] === "doctor" ? report.checks : report.checks.runtimes;
+  const binaries = checks.filter(check => check.id === "runtime_command")
+    .map(check => [check.details.profile, check.status]);
+  console.log(args.join(" "), binaries);
+  assert.deepEqual(binaries, [["default", "pass"], ["ship", "fail"]]);
+  assert.equal(result.status, 1);
+}
+JS

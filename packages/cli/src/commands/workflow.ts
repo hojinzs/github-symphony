@@ -1,3 +1,7 @@
+import {
+  checkRuntimeProfiles,
+  type RuntimeCheck,
+} from "../runtime-readiness.js";
 import { trackerPayloadDiagnostics } from "../tracker-payload-diagnostics.js";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -85,6 +89,7 @@ type WorkflowValidationReport = {
   workflowPath: string;
   format: string;
   checks: {
+    runtimes: RuntimeCheck[];
     promptFresh: "pass";
     promptRetry: "pass";
     continuationGuidance: "pass" | "skip";
@@ -877,11 +882,13 @@ async function validateWorkflow(
     );
   }
 
+  const runtimes = await checkRuntimeProfiles(workflow);
   return {
-    ok: true,
+    ok: runtimes.every((check) => check.status === "pass"),
     workflowPath,
     format: workflow.format,
     checks: {
+      runtimes,
       promptFresh: "pass",
       promptRetry: "pass",
       continuationGuidance: continuationGuidanceStatus,
@@ -940,7 +947,8 @@ async function validateWorkflow(
 }
 
 function printValidationReport(report: WorkflowValidationReport): void {
-  process.stdout.write(`WORKFLOW.md validation passed
+  process.stdout
+    .write(`WORKFLOW.md validation ${report.ok ? "passed" : "failed"}
 Path: ${report.workflowPath}
 Format: ${report.format}
 Prompt checks: fresh=pass, retry=pass, continuation_guidance=${report.checks.continuationGuidance}
@@ -987,6 +995,12 @@ Hooks
       `  ${formatDeferredWorkflowHookPaths(report.checks.hookPaths.deferred)}\n`
     );
   }
+  process.stdout.write("\nRuntime readiness\n");
+  for (const check of report.checks.runtimes) {
+    process.stdout.write(`  ${check.status.toUpperCase()} ${check.summary}\n`);
+    if (check.remediation)
+      process.stdout.write(`    Fix: ${check.remediation}\n`);
+  }
   if (report.warnings.length > 0) {
     process.stdout.write("\nWarnings\n");
     for (const warning of report.warnings) {
@@ -1005,6 +1019,7 @@ async function runValidate(
   const flags = parseValidateFlags(args);
   const { workflowPath, markdown } = await loadWorkflowMarkdown(flags.file);
   const report = await validateWorkflow(workflowPath, markdown);
+  if (!report.ok) process.exitCode = 1;
 
   if (options.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

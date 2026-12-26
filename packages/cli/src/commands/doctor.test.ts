@@ -4367,6 +4367,174 @@ Prompt body
     }
   );
 
+  it.each([
+    ["doctor", true],
+    ["doctor", false],
+    ["validate", true],
+    ["validate", false],
+  ] as const)(
+    "%s checks unused runtime profiles with a healthy default (json=%s)",
+    async (command, json) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const file = join(repoDir, "WORKFLOW.md");
+      const options = { ...baseOptions(join(repoDir, "missing")), json };
+      await writeFile(
+        file,
+        `---
+tracker:
+  kind: github-project
+runtime:
+  kind: custom
+  command: ${join(pathEnv, "fake-agent")}
+runtimes:
+  missing-bin:
+    kind: custom
+    command: ${join(pathEnv, "absent")}
+  review:
+    kind: claude-print
+    command: ${join(pathEnv, "fake-agent")}
+    isolation:
+      bare: true
+  ship:
+    kind: custom
+    command: ${join(pathEnv, "fake-agent")}
+    auth:
+      env: SHIP_TOKEN
+---
+Prompt
+`
+      );
+      vi.stubEnv("SHIP_TOKEN", undefined);
+      const stdout = captureWrites(process.stdout);
+      try {
+        if (command === "doctor") {
+          await withCwd(repoDir, () =>
+            runDoctorCommand([], options, authDependencies({ pathEnv }))
+          );
+        } else {
+          await workflowCommand(["validate", "--file", file], options);
+        }
+      } finally {
+        stdout.restore();
+        vi.unstubAllEnvs();
+      }
+      expect(process.exitCode).toBe(1);
+      const output = stdout.output();
+      if (json) {
+        const report = JSON.parse(output);
+        expect(report.ok).toBe(false);
+        expect(report.nextStep).toBeUndefined();
+        const checks =
+          command === "doctor" ? report.checks : report.checks.runtimes;
+        for (const [profile, id, status] of [
+          ["default", "runtime_command", "pass"],
+          ["missing-bin", "runtime_command", "fail"],
+          ["review", "runtime_command", "pass"],
+          ["review", "runtime_auth", "fail"],
+          ["ship", "runtime_auth", "fail"],
+        ]) {
+          expect(checks).toContainEqual(
+            expect.objectContaining({
+              id,
+              status,
+              details: expect.objectContaining({ profile }),
+            })
+          );
+        }
+      } else {
+        expect(output).toContain(
+          "[default] Configured runtime command is available"
+        );
+        expect(output).toContain(
+          "[missing-bin] Configured runtime command could not be found"
+        );
+        expect(output).toContain("[review] Runtime credentials are missing");
+        expect(output).toContain("Set ANTHROPIC_API_KEY");
+        expect(output).toContain("[ship] Runtime credentials are missing");
+        expect(output).toContain("Set SHIP_TOKEN");
+      }
+    }
+  );
+
+  it("checks default and named local logins without exposing credentials", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
+    const workspaceDir = join(configDir, "workspaces");
+    await prepareDoctorPaths(configDir, workspaceDir);
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    await writeFile(
+      join(repoDir, "WORKFLOW.md"),
+      `---
+tracker:
+  kind: github-project
+runtime:
+  kind: codex-app-server
+  command: fake-agent
+runtimes:
+  review:
+    kind: claude-print
+    command: fake-agent
+---
+Prompt
+`
+    );
+    const diagnose = () =>
+      withCwd(repoDir, () =>
+        runDoctorDiagnostics(baseOptions(configDir), [], {
+          ...authDependencies(),
+          inspectManagedProjectSelection: async () => ({
+            kind: "resolved",
+            projectId: "tenant-a",
+            projectConfig: createProjectConfig(workspaceDir),
+          }),
+          getProjectDetail: (async () =>
+            createProjectDetail() as never) as never,
+          pathEnv,
+        })
+      );
+    vi.stubEnv("HOME", repoDir);
+    vi.stubEnv("CODEX_HOME", configDir);
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    try {
+      const missing = await diagnose();
+      expect(
+        missing.checks
+          .filter((check) => check.status === "fail")
+          .map((check) => check.details?.profile)
+      ).toEqual(["default", "review"]);
+      await writeFile(
+        join(configDir, "auth.json"),
+        JSON.stringify({ tokens: { access_token: "private-codex" } })
+      );
+      await mkdir(join(repoDir, ".claude"));
+      await writeFile(
+        join(repoDir, ".claude", ".credentials.json"),
+        JSON.stringify({ claudeAiOauth: { accessToken: "private-claude" } })
+      );
+      const ready = await diagnose();
+      expect(ready.ok).toBe(true);
+      expect(JSON.stringify(ready)).not.toContain("private-");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the single runtime doctor check unchanged", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const report = await withCwd(repoDir, () =>
+      runDoctorDiagnostics(
+        baseOptions(join(repoDir, "missing")),
+        [],
+        authDependencies({ pathEnv })
+      )
+    );
+    expect(report.ok).toBe(true);
+    expect(
+      report.checks.filter(
+        (check) => check.id === "runtime_command" || check.id === "runtime_auth"
+      )
+    ).toEqual([]);
+  });
+
   it("warns about ignored per-state concurrency entries", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
     const workspaceDir = join(configDir, "workspaces");

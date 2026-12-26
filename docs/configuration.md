@@ -251,6 +251,19 @@ and are discarded. Both `doctor` and `workflow validate` report these warnings
 with the ignored entry path and reason. In JSON, look for `details.code` and
 `details.path` in doctor checks or validation warnings.
 
+`workflow validate` checks local binary and credential availability. With
+named profiles, both `doctor` and `workflow validate` check every profile,
+including `default` and unused profiles. Look for `details.profile` in
+`doctor --json` checks or `workflow validate --json` under `checks.runtimes`.
+Single-runtime doctor output is unchanged.
+
+Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`
+(default `~/.codex/auth.json`). Claude needs `ANTHROPIC_API_KEY` or, for
+non-bare runs, a local login in `~/.claude/.credentials.json`. Custom
+commands need the variable named by `auth.env` when configured.
+These checks inspect credential presence without contacting providers or
+refreshing logins. They do not verify whether a token has expired.
+
 ## WORKFLOW.md Front-matter Validation
 
 `gh-symphony workflow validate` and `gh-symphony doctor` use the same
