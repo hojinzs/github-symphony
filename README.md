@@ -462,6 +462,8 @@ exit repeats the same fast-forward-only transport as a backstop.
 
 You can further customize the agent's behavior by editing `WORKFLOW.md` or by adding repository-specific reference markdown under the `/gh-symphony` skill's `references/` directory. `WORKFLOW.md` remains the policy layer that controls what the agent does at each workflow phase.
 
+For Codex, set `runtime.model` in the project’s `WORKFLOW.md` to select the model at launch. Omit it to keep the existing command arguments. See [runtime configuration](docs/configuration.md#runtime-profile-validation).
+
 > Currently supported runtimes: **[Codex CLI](https://developers.openai.com/codex/cli/)** and **[Claude Code](https://code.claude.com/docs/en/quickstart)**. The selected runtime command must be installed and authenticated before `gh-symphony project start --project-dir <path>` can dispatch worker runs.
 
 ### Explicit GitHub Priority Mapping
@@ -699,11 +701,13 @@ instead of failing the export.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
-If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. Every 15 minutes, one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
+If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 
 ### Project Runtime
+
+Set `runtime.model` in `WORKFLOW.md` to select a model. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
 `gh-symphony setup` generates `WORKFLOW.md` and its support files in the cwd project folder. `project start --project-dir <path>` derives and refreshes runtime configuration from that folder on every start.
 

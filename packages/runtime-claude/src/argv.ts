@@ -31,6 +31,7 @@ export type ClaudeRuntimeIsolationOptions = {
 
 export type ClaudePrintArgvOptions = {
   baseArgs?: readonly string[];
+  model?: string;
   session?: ClaudeRuntimeSessionOptions;
   isolation?: ClaudeRuntimeIsolationOptions;
   extraArgs?: readonly string[];
@@ -43,6 +44,10 @@ export function buildClaudePrintArgv(
     ? withRequiredClaudePrintArgs(options.baseArgs)
     : ([...DEFAULT_CLAUDE_PRINT_ARGS] as string[]);
   const { session, isolation, extraArgs } = options;
+
+  if (options.model !== undefined) {
+    ensureFlagValue(args, "--model", options.model);
+  }
 
   if (session?.mode === "start") {
     ensureFlagValue(args, "--session-id", session.sessionId);

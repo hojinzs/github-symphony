@@ -5,7 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeFileAtomically } from "./durable-file.js";
 
-const CHECK_INTERVAL = 15 * 60_000;
+const MINUTE = 60_000;
+const CHECK_INTERVAL = 15 * MINUTE;
+const CLOCK_GRACE = 5 * MINUTE;
 type Pause = { reset: number | null; check: number; probes: string[] };
 
 export function usageLimit(
@@ -26,19 +28,25 @@ export function usageLimit(
       date?.toString().trim()
     );
     if (clock) {
-      const local = new Date(now);
+      // Start the search before now so a delayed message can still refer
+      // to the previous day. Codex omits seconds, so wait out the minute.
+      const earliest = now - CLOCK_GRACE;
+      const local = new Date(earliest);
       const hour =
         (Number(clock[1]) % 12) + (clock[3].toUpperCase() === "PM" ? 12 : 0);
       local.setHours(hour, Number(clock[2]), 0, 0);
-      if (local.getTime() <= now) local.setDate(local.getDate() + 1);
-      return { reset: local.getTime() };
+      if (local.getTime() < earliest) local.setDate(local.getDate() + 1);
+      return { reset: local.getTime() + MINUTE };
     }
+    // Dated Codex messages also omit seconds. Structured resets are exact.
+    const minuteOnly =
+      detail.resetsAt == null && /\s\d{1,2}:\d{2}\s*(AM|PM)\s*$/i.test(date);
     const reset =
       typeof date === "number"
         ? date < 1e12
           ? date * 1000
           : date
-        : Date.parse(date);
+        : Date.parse(date) + (minuteOnly ? MINUTE : 0);
     return {
       reset:
         Number.isFinite(reset) && Number.isFinite(new Date(reset).getTime())
@@ -53,6 +61,8 @@ export function usageLimit(
 // Project daemons are separate processes. Share only timing and probe identity
 // under the config root, keyed by the daemon login directory, never credentials.
 export class UsagePause {
+  // The service constructs a new gate each poll.
+  private static readonly warned = new Set<string>();
   private readonly path: string;
   constructor(root: string, home?: string, apiKey?: string) {
     const account = createHash("sha256")
@@ -65,10 +75,29 @@ export class UsagePause {
 
   private async read(): Promise<Pause | null> {
     try {
-      return JSON.parse(await readFile(this.path, "utf8"));
+      const pause = JSON.parse(await readFile(this.path, "utf8"));
+      if (
+        !Number.isFinite(pause?.check) ||
+        !Number.isFinite(new Date(pause.check).getTime()) ||
+        (pause.reset !== null &&
+          (!Number.isFinite(pause.reset) ||
+            !Number.isFinite(new Date(pause.reset).getTime()))) ||
+        !Array.isArray(pause.probes) ||
+        !pause.probes.every((probe: unknown) => typeof probe === "string")
+      )
+        throw new Error("Invalid pause");
+      UsagePause.warned.delete(this.path);
+      return pause;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        UsagePause.warned.delete(this.path);
+      } else if (!UsagePause.warned.has(this.path)) {
+        UsagePause.warned.add(this.path);
+        console.warn(
+          `${new Date().toISOString()} [codex-usage] pause=ignored reason=unreadable_pause_file`
+        );
+      }
+      return null;
     }
   }
 
@@ -100,19 +129,48 @@ export class UsagePause {
   }
 
   async pause(now: number, reset: number | null) {
+    // The account is still limited despite the reported reset. Let one
+    // worker check again soon instead of releasing every slot on each poll.
+    const elapsed = reset !== null && reset <= now;
+    if (elapsed) reset = null;
     const pause: Pause = {
-      reset: reset && reset > now ? reset : null,
-      check: now + CHECK_INTERVAL,
+      reset,
+      check: now + (elapsed ? MINUTE : CHECK_INTERVAL),
       probes: [],
     };
-    await this.locked(() =>
-      writeFileAtomically(this.path, JSON.stringify(pause))
+    await this.locked(async () => {
+      const previous = await this.read();
+      await writeFileAtomically(this.path, JSON.stringify(pause));
+      if (previous?.reset === reset) return;
+      console.info(
+        `${new Date(now).toISOString()} [codex-usage] pause=started reset=${reset === null ? "unknown" : new Date(reset).toISOString()}`
+      );
+    });
+  }
+
+  private async clear(reason: "reset" | "probe", now = Date.now()) {
+    await rm(this.path, { force: true });
+    console.info(
+      `${new Date(now).toISOString()} [codex-usage] pause=ended reason=${reason}`
     );
   }
 
-  async warning(now: number): Promise<string[]> {
+  private async active(now: number) {
     const pause = await this.read();
-    if (!pause || (pause.reset && now >= pause.reset)) return [];
+    if (!pause || pause.reset === null || now < pause.reset) return pause;
+    // Another daemon may have replaced the pause before we acquired the lock.
+    return this.locked(async () => {
+      const current = await this.read();
+      if (!current || current.reset === null || now < current.reset)
+        return current;
+      await this.clear("reset", now);
+      return null;
+    });
+  }
+
+  async warning(now: number): Promise<string[]> {
+    const pause = await this.active(now);
+    if (!pause) return [];
     const until = pause.reset
       ? " until " + new Date(pause.reset).toISOString()
       : " (reset unknown)";
@@ -123,13 +181,13 @@ export class UsagePause {
 
   // Avoid polling the tracker every tick for retries that cannot run yet.
   async waiting(now: number): Promise<boolean> {
-    const pause = await this.read();
-    return !!pause && now < Math.min(pause.check, pause.reset ?? Infinity);
+    const pause = await this.active(now);
+    return !!pause && now < pause.check;
   }
 
   async allow(now: number, probe: string): Promise<boolean> {
-    const pause = await this.read();
-    if (!pause || (pause.reset && now >= pause.reset)) return true;
+    const pause = await this.active(now);
+    if (!pause) return true;
     if (now < pause.check) return false;
     return this.locked(async () => {
       const current = await this.read();
@@ -155,7 +213,7 @@ export class UsagePause {
     if (!(await this.read())?.probes?.includes(probe)) return;
     await this.locked(async () => {
       if ((await this.read())?.probes?.includes(probe)) {
-        await rm(this.path, { force: true });
+        await this.clear("probe");
       }
     });
   }

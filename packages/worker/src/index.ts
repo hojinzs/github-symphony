@@ -615,10 +615,8 @@ async function startAssignedRun() {
     }
 
     const config = resolveLocalRuntimeLaunchConfig(launcherEnv);
-    config.agentCommand = resolveWorkflowRuntimeCommand(
-      workflow.runtime,
-      workflow.codex
-    );
+    config.agentCommand = runtimeCommand;
+    config.model = workflow.runtime?.model;
     config.enableLinearGraphqlTool = shouldExposeLinearGraphQLTool(
       workflow,
       launcherEnv

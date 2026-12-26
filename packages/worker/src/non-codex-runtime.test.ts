@@ -67,12 +67,12 @@ describe("CustomCommandWorkerRuntimeAdapter", () => {
 });
 
 describe("createWorkerNonCodexRuntimeAdapter", () => {
-  it("creates a claude-print adapter that receives the rendered prompt as a user message", async () => {
+  it.each(["sonnet", null])("Claude prompt and model %s", async (model) => {
     const fake = createFakeChild();
     const spawnImpl = vi.fn(() => fake.child);
     const root = await mkdtemp(join(tmpdir(), "worker-claude-runtime-"));
     const adapter = createWorkerNonCodexRuntimeAdapter(
-      workflowWithRuntime("claude-print", "claude", []),
+      workflowWithRuntime("claude-print", "claude", [], null, model),
       {
         workingDirectory: root,
         env: {
@@ -120,6 +120,11 @@ describe("createWorkerNonCodexRuntimeAdapter", () => {
         stdio: "pipe",
       })
     );
+    const argv = spawnImpl.mock.calls[0][1];
+    expect(argv.filter((arg: string) => arg === "--model")).toHaveLength(
+      model ? 1 : 0
+    );
+    if (model) expect(argv[argv.indexOf("--model") + 1]).toBe(model);
     expect(fake.stdinText()).toBe(
       `${JSON.stringify({
         type: "user",
@@ -138,6 +143,29 @@ describe("createWorkerNonCodexRuntimeAdapter", () => {
     expect(spawnedEnv?.GITHUB_TOKEN_BROKER_SECRET).toBeUndefined();
     expect(result.result).toBe("success");
   });
+
+  it.each(["selected", null])(
+    "uses only the configured custom model %s",
+    async (model) => {
+      const workflow = workflowWithRuntime("custom", "agent", [], null, model);
+      workflow.runtime!.isolation.inheritEnvironment = true;
+      const fake = createFakeChild();
+      const spawnImpl = vi.fn(() => fake.child);
+      const adapter = createWorkerNonCodexRuntimeAdapter(workflow, {
+        workingDirectory: "/repo",
+        env: { SYMPHONY_AGENT_MODEL: "host" },
+        customDependencies: { spawnImpl },
+      });
+      const turn = adapter.spawnTurn({ prompt: "test" });
+      fake.stdout.end();
+      fake.stderr.end();
+      fake.emitExit(0, null);
+      await turn;
+      const env = spawnImpl.mock.calls[0][2].env;
+      if (model) expect(env.SYMPHONY_AGENT_MODEL).toBe(model);
+      else expect(env).not.toHaveProperty("SYMPHONY_AGENT_MODEL");
+    }
+  );
 
   it("creates a custom adapter for custom runtime kind", () => {
     const adapter = createWorkerNonCodexRuntimeAdapter(
@@ -230,12 +258,14 @@ function workflowWithRuntime(
   kind: "claude-print" | "custom",
   command: string,
   args: readonly string[],
-  authEnv: string | null = null
+  authEnv: string | null = null,
+  model: string | null = null
 ): WorkflowDefinition {
   return {
     ...DEFAULT_WORKFLOW_DEFINITION,
     runtime: {
       kind,
+      model,
       command,
       args,
       isolation: {

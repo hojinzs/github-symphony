@@ -297,7 +297,9 @@ for _ in $(seq 1 90); do
   sleep 1
 done
 test -f /tmp/usage-resumed || { cat /tmp/limited.log; exit 1; }
-echo "reached: interrupted issue resumed with unpublished work"
+grep -Eq "pause=started reset=[0-9]{4}-" /tmp/limited.log
+grep -q "pause=ended reason=reset" /tmp/limited.log
+echo "reached: pause start and reset logged, interrupted issue resumed with unpublished work"
 kill "$limited_pid"
 
 # Hold the second alpha dispatch beyond a single lease deadline. Require
