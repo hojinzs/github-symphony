@@ -421,6 +421,8 @@ Run `gh-symphony project status --project-dir <path>` to list issues that
 exhausted their failure retries. After fixing the cause, move the issue to
 Backlog and wait for its warning to clear before returning it to Ready.
 
+A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
+
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
 If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. Every 15 minutes, one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
@@ -451,6 +453,23 @@ diagnostic code to `lifecycle/last-exit.json` without an instance ID.
 A missing file produces `workflow_not_found`. Other filesystem errors produce
 `workflow_read_error`. Invalid content produces a validation code. A later
 successful start leaves that historical failure in place.
+
+`project status` and `--watch` show the start cause and last recorded exit
+reason when available. In JSON these fields are `startCause` and
+`lastExitReason`. The last exit can belong to a previous instance. A successful
+one-shot run records `completed`. Signal shutdown records `operator_stop` for
+a matching stop request and `signal` otherwise. Other reasons include
+`lease_lost`, `fatal_startup` and `fatal_runtime`.
+
+`project stop` writes `lifecycle/stop-intent.json` before signaling and removes
+its own request if delivery fails. If storage is full or read-only, the CLI
+warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
+valid across reboot, including after a forced stop with no exit record. An
+unconfirmed request expires after 60 seconds. The next successful start clears
+the old intent. Status uses a confirmed matching intent for forced stops and
+omits exits tied to a different instance. Failed start attempts while the
+project is running leave its exit history intact. Lifecycle records use a fingerprint of the OS process identity
+to keep command arguments off disk in these files.
 
 Automation can stop a persisted, verified target with:
 
