@@ -172,6 +172,7 @@ export function createWorkflowRuntimeAdapter(
         {
           projectId: context.projectId,
           workingDirectory: context.workingDirectory,
+          model: runtime.model,
           agentCommand: resolveWorkflowRuntimeCommand(
             workflow.runtime,
             workflow.codex

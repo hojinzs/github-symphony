@@ -553,6 +553,7 @@ global.fetch = async (url, options) => {
     const binDir = join(root, "bin");
     const workflowPath = join(workspace, "WORKFLOW.md");
     const childEnvironmentPath = join(root, "codex-child-environment.json");
+    const argvPath = join(root, "codex-argv.json");
     await mkdir(workspace, { recursive: true });
     await mkdir(runtimeRoot, { recursive: true });
     await mkdir(binDir, { recursive: true });
@@ -564,6 +565,7 @@ tracker:
 runtime:
   kind: codex-app-server
   command: codex app-server
+  model: 'team "a"\\fast'
 agent:
   max_turns: 1
 ---
@@ -576,6 +578,7 @@ Worker prompt.
       codexStub,
       `#!/usr/bin/env node
 const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)));
 fs.writeFileSync(${JSON.stringify(childEnvironmentPath)}, JSON.stringify(process.env));
 const readline = require("node:readline");
 const lines = readline.createInterface({ input: process.stdin });
@@ -673,6 +676,11 @@ lines.on("line", (line) => {
     }
 
     expect(successResult.exitCode, successResult.stderr).toBe(0);
+    expect(JSON.parse(await readFile(argvPath, "utf8"))).toEqual([
+      "app-server",
+      "-c",
+      String.raw`model="team \"a\"\\fast"`,
+    ]);
     expect(successResult.stderr).toContain(
       "host Git transport pushed feat/assigned"
     );
@@ -750,6 +758,7 @@ lines.on("line", (line) => {
     const workspace = join(root, "workspace");
     const runtimeRoot = join(root, "runtime");
     const childEnvironmentPath = join(root, "child-env.json");
+    const argvPath = join(root, "codex-argv.json");
     await mkdir(workspace, { recursive: true });
     await mkdir(runtimeRoot, { recursive: true });
     const stub = join(root, "codex");
@@ -757,6 +766,7 @@ lines.on("line", (line) => {
       stub,
       `#!/usr/bin/env node
 const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)));
 fs.writeFileSync(${JSON.stringify(childEnvironmentPath)}, JSON.stringify(process.env));
 const lines = require("node:readline").createInterface({ input: process.stdin });
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
@@ -836,6 +846,9 @@ Worker prompt.
       await leaseServer.close();
     }
     expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(await readFile(argvPath, "utf8"))).toEqual([
+      "app-server",
+    ]);
     const childEnv = JSON.parse(
       await readFile(childEnvironmentPath, "utf8")
     ) as NodeJS.ProcessEnv;

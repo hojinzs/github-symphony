@@ -204,8 +204,10 @@ only and does not expose its entries to the coding-agent child.
 ### Runtime profile validation
 
 The workflow loader validates named profiles as a repository extension. Dispatch
-still uses the top-level `runtime` or the legacy `codex` settings. State routing,
-model selection and per-profile limits have no execution effect yet.
+still uses the top-level `runtime` or the legacy `codex` settings. State routing
+and per-profile limits have no execution effect yet. For `codex-app-server`,
+a top-level `runtime.model` appends `-c` and one quoted `model="<value>"`
+argument to the launch command. Omitting it preserves the command arguments.
 
 ```yaml
 runtime:

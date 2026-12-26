@@ -163,7 +163,10 @@ Pickup-label eligibility comparison is case-insensitive and ignores surrounding
 whitespace: `Agent`, `agent`, and `" AGENT "` are the same label. Do not use
 labels that differ only by case or outer whitespace as separate pickup gates.
 
-### Codex approval and turn timeout posture
+### Codex model, approval and turn timeout
+
+Set `runtime.model` in `WORKFLOW.md` to select a model for `codex-app-server`.
+Omit it if `runtime.args` already selects a model.
 
 Codex workflows support only `codex.approval_policy: never`. The runtime has no
 operator-approval handler, so `on-request` and `untrusted` are rejected during
