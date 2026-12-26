@@ -187,6 +187,40 @@ agent:
   expect(workflow.diagnostics).toEqual([]);
 });
 
+it.each(["timeouts:", "timeouts: null"])(
+  "inherits default timeouts and sources for %s",
+  (entry) => {
+    const workflow = parse(`${base}
+  timeouts:
+    read_timeout_ms: 7000
+runtimes:
+  plan:
+    kind: claude-print
+    ${entry}`);
+    expect(workflow.runtimeProfiles.plan).toMatchObject({
+      timeouts: workflow.runtime?.timeouts,
+      timeoutSources: workflow.runtime?.timeoutSources,
+    });
+  }
+);
+
+it("preserves model arguments when model is omitted", () => {
+  const workflow = parse(`${base}
+  args: [-c, "model=one"]
+runtimes:
+  plan:
+    kind: claude-print
+    args: [--model, two]`);
+  expect(workflow.runtime).toMatchObject({
+    model: null,
+    args: ["-c", "model=one"],
+  });
+  expect(workflow.runtimeProfiles.plan).toMatchObject({
+    model: null,
+    args: ["--model", "two"],
+  });
+});
+
 it.each([
   [
     "unknown profile",
@@ -233,6 +267,39 @@ runtimes:
   runtime_by_state:
     Ready: default`,
     "runtime",
+  ],
+  [
+    "empty default model",
+    `${base}
+  model: ""`,
+    "runtime.model",
+  ],
+  [
+    "empty profile model",
+    `${base}
+runtimes:
+  plan:
+    kind: claude-print
+    model: ""`,
+    "runtimes.plan.model",
+  ],
+  [
+    "named Codex model conflict",
+    `${base}
+runtimes:
+  plan:
+    kind: codex-app-server
+    model: one
+    args: [-c, "model=two"]`,
+    "runtimes.plan.model",
+  ],
+  [
+    "default Claude model conflict",
+    `runtime:
+  kind: claude-print
+  model: one
+  args: [--model, two]`,
+    "runtime.model",
   ],
   [
     "Codex model conflict",
