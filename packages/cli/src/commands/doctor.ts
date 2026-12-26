@@ -706,6 +706,29 @@ async function checkGitInstallation(
   }
 }
 
+async function checkRuntimeCommand(
+  command: string,
+  deps: DoctorDependencies
+): Promise<DoctorCheckResult> {
+  const binary = resolveRuntimeCommandBinary(command);
+  if (binary && (await commandExistsOnPath(binary, deps))) {
+    return passCheck(
+      "runtime_command",
+      "Runtime command detection",
+      `Configured runtime command is available: ${binary}.`,
+      { command, binary }
+    );
+  } else {
+    return failCheck(
+      "runtime_command",
+      "Runtime command detection",
+      `Configured runtime command could not be found on PATH: ${command}.`,
+      buildRuntimeInstallGuidance(binary, deps.platform),
+      { command, binary }
+    );
+  }
+}
+
 async function checkWorkflow(
   repoRoot: string,
   deps: Pick<DoctorDependencies, "readFile" | "parseWorkflowMarkdown">,
@@ -2129,27 +2152,46 @@ export async function runDoctorDiagnostics(
   }
 
   if (resolvedProjectConfig.kind !== "resolved") {
+    const unregistered =
+      resolvedProjectConfig.kind === "missing_global_config" ||
+      resolvedProjectConfig.kind === "no_projects";
     // Explicit targets and live probes still require a registered project.
     if (
       !parsedArgs.projectId &&
       !parsedArgs.smoke &&
       !parsedArgs.otlpProbe &&
       !parsedArgs.bundle &&
-      (resolvedProjectConfig.kind === "missing_global_config" ||
-        resolvedProjectConfig.kind === "no_projects") &&
+      unregistered &&
       (workflow.status === "pass" || workflow.reason === "missing")
     ) {
-      return {
-        ...buildReport(),
-        nextStep: workflow.status === "pass" ? "project start --once" : "setup",
-      };
+      if (workflow.status === "fail") {
+        return { ...buildReport(), nextStep: "setup" };
+      }
+      const workflowChecks = [
+        ...(await buildHookChecks(
+          dirname(workflow.workflowPath),
+          workflow.workflow,
+          deps
+        )),
+        await checkRuntimeCommand(workflow.command, deps),
+      ];
+      const failures = workflowChecks.filter(
+        (check) => check.status === "fail"
+      );
+      if (failures.length > 0) {
+        checks.push(...failures);
+        return buildReport();
+      }
+      return { ...buildReport(), nextStep: "project start --once" };
     }
 
     checks.push(
       failCheck(
         "managed_project",
         "Managed project selection",
-        resolvedProjectConfig.message,
+        unregistered
+          ? "No standalone project configuration found for this folder."
+          : resolvedProjectConfig.message,
         workflow.status === "pass"
           ? "Run 'gh-symphony project start --once' from the project folder to refresh its configuration."
           : "Check the project selection or run 'gh-symphony setup' in a new project folder.",
@@ -2550,27 +2592,7 @@ export async function runDoctorDiagnostics(
   }
 
   if (workflow.status === "pass") {
-    const binary = resolveRuntimeCommandBinary(workflow.command);
-    if (binary && (await commandExistsOnPath(binary, deps))) {
-      checks.push(
-        passCheck(
-          "runtime_command",
-          "Runtime command detection",
-          `Configured runtime command is available: ${binary}.`,
-          { command: workflow.command, binary }
-        )
-      );
-    } else {
-      checks.push(
-        failCheck(
-          "runtime_command",
-          "Runtime command detection",
-          `Configured runtime command could not be found on PATH: ${workflow.command}.`,
-          buildRuntimeInstallGuidance(binary, deps.platform),
-          { command: workflow.command, binary }
-        )
-      );
-    }
+    checks.push(await checkRuntimeCommand(workflow.command, deps));
 
     if (isClaudeRuntimeCommand(workflow.command)) {
       const claudePreflight = await runClaudePreflight(
@@ -3100,7 +3122,11 @@ async function runDoctorFixes(
   return steps;
 }
 
-function renderTextReport(report: DoctorReport): string {
+function renderTextReport(
+  report: DoctorReport,
+  options: GlobalOptions,
+  deps: DoctorDependencies
+): string {
   const lines = [
     `gh-symphony doctor`,
     `Auth source: ${report.authSource ?? "unavailable"}`,
@@ -3140,9 +3166,13 @@ function renderTextReport(report: DoctorReport): string {
       : "Doctor found required checks that need attention."
   );
   if (report.nextStep) {
+    const command =
+      options.configDirSource === "cli"
+        ? formatGhSymphonyCommand(report.nextStep.split(" "), deps, options)
+        : `gh-symphony ${report.nextStep}`;
     lines.push(
       "Project checks deferred until first start.",
-      `Next step: gh-symphony ${report.nextStep}`
+      `Next step: ${command}`
     );
   }
   return lines.join("\n");
@@ -3225,7 +3255,7 @@ export async function runDoctorCommand(
       if (options.json) {
         writeDoctorJson(report);
       } else {
-        writeDoctorText(renderTextReport(report));
+        writeDoctorText(renderTextReport(report, options, deps));
       }
       process.exitCode = report.ok ? 0 : 1;
       return;
@@ -3235,7 +3265,7 @@ export async function runDoctorCommand(
     if (options.json) {
       writeDoctorJson(report);
     } else {
-      writeDoctorText(renderTextReport(report));
+      writeDoctorText(renderTextReport(report, options, deps));
     }
     process.exitCode = report.ok ? 0 : 1;
   } catch (error) {

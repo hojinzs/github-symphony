@@ -7,6 +7,7 @@ import {
   mkdtemp,
   mkdir,
   readdir,
+  realpath,
   readFile,
   writeFile,
 } from "node:fs/promises";
@@ -20,7 +21,8 @@ import type { CliProjectConfig } from "../config.js";
 import type { GlobalOptions } from "../index.js";
 import { resolveRuntimeRoot } from "../orchestrator-runtime.js";
 import { createStore } from "@gh-symphony/orchestrator";
-import { orchestratorLogPath } from "../config.js";
+import { standaloneProjectId } from "../standalone-project.js";
+import { orchestratorLogPath, projectConfigDir } from "../config.js";
 import doctorCommand, {
   type DoctorDependencies,
   runDoctorCommand,
@@ -1719,29 +1721,72 @@ Prompt body`
     ]);
   });
 
-  it("fails when a configured project has lost its cache", async () => {
-    const { repoDir, pathEnv } = await createWorkflowFixture();
-    const stdout = captureWrites(process.stdout);
-    try {
-      await withCwd(repoDir, () =>
-        runDoctorCommand(
-          [],
-          baseOptions(repoDir),
-          authDependencies({
-            pathEnv,
-            inspectManagedProjectSelection: async () => ({
-              kind: "configured_project_missing",
-              projectId: "lost",
-              message: "Missing cached project.",
-            }),
-          })
-        )
-      );
-    } finally {
-      stdout.restore();
+  it.each([true, false])(
+    "distinguishes lost project config from an incomplete start (status present: %s)",
+    async (started) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const configDir = join(repoDir, "custom config");
+      const projectId = standaloneProjectId(await realpath(repoDir));
+      const cache = projectConfigDir(configDir, projectId);
+      await mkdir(cache, { recursive: true });
+      if (started) {
+        await writeFile(join(cache, "status.json"), "{}");
+      }
+      const stdout = captureWrites(process.stdout);
+      try {
+        await withCwd(repoDir, () =>
+          runDoctorCommand(
+            [],
+            { ...baseOptions(configDir), configDirSource: "cli" },
+            authDependencies({ pathEnv })
+          )
+        );
+      } finally {
+        stdout.restore();
+      }
+      expect(process.exitCode).toBe(started ? 1 : 0);
+      if (started) {
+        expect(stdout.output()).toContain("FAIL Managed project selection");
+        expect(stdout.output()).toContain(projectId);
+      } else {
+        expect(stdout.output()).toContain(
+          `Next step: gh-symphony --config '${configDir}' project start --once`
+        );
+      }
     }
-    expect(process.exitCode).toBe(1);
-    expect(stdout.output()).toContain("FAIL Managed project selection");
+  );
+
+  it("reports missing runtime and hooks before suggesting first start", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture(
+      "missing-agent\nhooks:\n  after_create: hooks/missing.sh"
+    );
+    const report = await withCwd(repoDir, () =>
+      runDoctorDiagnostics(
+        baseOptions(repoDir),
+        [],
+        authDependencies({ pathEnv })
+      )
+    );
+    expect(
+      report.checks
+        .filter((check) => check.status === "fail")
+        .map((check) => check.id)
+    ).toEqual(["workflow_hooks", "runtime_command"]);
+    expect(report.nextStep).toBeUndefined();
+  });
+
+  it("only suggests starting a valid unstarted workflow for smoke checks", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const report = await withCwd(repoDir, () =>
+      runDoctorDiagnostics(
+        baseOptions(repoDir),
+        ["--smoke"],
+        authDependencies({ pathEnv })
+      )
+    );
+    expect(report.ok).toBe(false);
+    expect(JSON.stringify(report)).toContain("project start --once");
+    expect(JSON.stringify(report)).not.toContain("gh-symphony setup");
   });
 
   it("no longer emits the worker GitHub credential check", async () => {

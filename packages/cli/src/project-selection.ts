@@ -1,6 +1,9 @@
 import * as p from "@clack/prompts";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
+  projectConfigDir,
+  projectConfigPath,
   loadGlobalConfig,
   loadProjectConfig,
   type CliProjectConfig,
@@ -55,7 +58,7 @@ function missingProjectConfigMessage(projectId: string): string {
 async function loadStandaloneProjectFromCwd(
   configDir: string,
   cwd: string
-): Promise<{ projectId: string; projectConfig: CliProjectConfig } | null> {
+): Promise<ManagedProjectResolution | null> {
   const resolvedCwd = resolve(cwd);
   const projectId = standaloneProjectId(resolvedCwd);
   const projectConfig = await loadProjectConfig(configDir, projectId);
@@ -63,7 +66,19 @@ async function loadStandaloneProjectFromCwd(
     projectConfig?.projectDir &&
     resolve(projectConfig.projectDir) === resolvedCwd
   ) {
-    return { projectId, projectConfig };
+    return { kind: "resolved", projectId, projectConfig };
+  }
+  // A failed first start can leave an empty directory. A status snapshot
+  // survives a lost project.json even without a global project registration.
+  if (
+    existsSync(join(projectConfigDir(configDir, projectId), "status.json")) ||
+    existsSync(projectConfigPath(configDir, projectId))
+  ) {
+    return {
+      kind: "configured_project_missing",
+      projectId,
+      message: `Cached configuration for "${projectId}" is missing or invalid for this folder.`,
+    };
   }
   return null;
 }
@@ -96,7 +111,7 @@ export async function inspectManagedProjectSelection(
     input.cwd ?? process.cwd()
   );
   if (cwdProject) {
-    return { kind: "resolved", ...cwdProject };
+    return cwdProject;
   }
 
   const global = await loadGlobalConfig(input.configDir);

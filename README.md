@@ -46,7 +46,7 @@ gh-symphony setup
 gh-symphony project start --project-dir "$PWD" --once
 ```
 
-Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. Run `doctor` again after starting to check the project and runtime.
+Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. If the workflow references a missing runtime or hook, fix it before starting. Run `doctor` again after starting for full project checks.
 
 If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for safe local remediation guidance. After the one-shot run succeeds, start continuous orchestration with:
 

@@ -78,7 +78,7 @@ backstop.
 
 Run `gh-symphony doctor` in an empty project folder to check machine prerequisites and GitHub access. With no registered project, missing project directories and a missing workflow are expected. Run `gh-symphony setup` to create `WORKFLOW.md`. If a valid workflow already exists, run `gh-symphony project start --once` from that folder.
 
-Before the first start, `doctor --json` includes the suggested subcommand in `nextStep`. Failed prerequisites, invalid workflows, and missing explicitly selected projects still return a nonzero exit code. After starting, rerun `doctor` for full diagnostics. Smoke checks and support bundles require a configured project.
+Before the first start, `doctor --json` includes the suggested subcommand in `nextStep`. Failed prerequisites, invalid workflows, and missing explicitly selected projects still return a nonzero exit code. Before suggesting a first start, doctor checks the runtime executable and hook paths. After starting, rerun `doctor` for full diagnostics. If the project status remains but its `project.json` is missing, doctor reports a failure. Use `gh-symphony project list` to locate projects configured elsewhere. Smoke checks and support bundles require a configured project.
 
 ```bash
 gh-symphony doctor
