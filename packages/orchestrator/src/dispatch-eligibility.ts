@@ -35,6 +35,7 @@ export function getConvergenceLockStatus(
   const latestRun = latestRunForIssue(runs, issueId);
   if (
     latestRun?.runtimeSession?.exitClassification !== "convergence-detected" ||
+    latestRun.convergenceRetryConfirmed ||
     latestRun.issueState !== issueState
   ) {
     return { run: null, expired: false };
@@ -47,7 +48,16 @@ export function getConvergenceLockStatus(
     : null;
   const nowMs = (options.now ?? new Date()).getTime();
   const ttlMs = options.ttlMs ?? DEFAULT_CONVERGENCE_LOCK_TTL_MS;
-  if (issueUpdatedAtMs !== null && issueUpdatedAtMs > convergedAtMs) {
+  // A whole-second tracker update can precede completion by milliseconds.
+  // Require progress on the tracker clock before treating that tie as re-entry.
+  const previousUpdateMs = parseTimestampMs(latestRun.issueUpdatedAt);
+  if (
+    issueUpdatedAtMs !== null &&
+    (issueUpdatedAtMs > convergedAtMs ||
+      (issueUpdatedAtMs === Math.floor(convergedAtMs / 1000) * 1000 &&
+        previousUpdateMs !== null &&
+        issueUpdatedAtMs > previousUpdateMs))
+  ) {
     return { run: null, expired: false };
   }
   if (nowMs - convergedAtMs >= ttlMs) {

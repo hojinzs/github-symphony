@@ -210,6 +210,10 @@ export type OrchestratorRunRecord = TokenMeasurementProvenance & {
   /** Tracker-native URL captured when the run was created. */
   issueUrl?: string | null;
   issueState: string;
+  /** Last tracker timestamp observed while the run was active. */
+  issueUpdatedAt?: string | null;
+  /** Exact tracker readback confirmed a fresh cycle after clean convergence. */
+  convergenceRetryConfirmed?: boolean;
   repository: RepositoryRef;
   status: OrchestratorRunStatus;
   attempt: number;

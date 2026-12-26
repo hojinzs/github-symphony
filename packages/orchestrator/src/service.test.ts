@@ -4467,7 +4467,7 @@ Retry hook validation.
         now: () => new Date("2026-03-08T00:01:00.000Z"),
       });
 
-      await service.runOnce();
+      const queued = await service.runOnce();
 
       const updatedRun = await store.loadRun("run-1");
       const issueRecords = await store.loadProjectIssueOrchestrations(
@@ -4486,12 +4486,19 @@ Retry hook validation.
         failureRetryCount: 1,
         currentRunId: "run-1",
       });
+      const waiting = await service.runOnce();
+      for (const tick of [queued, waiting]) {
+        expect(tick.warnings).not.toContainEqual(
+          expect.stringMatching(/convergence lock/i)
+        );
+      }
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
   });
 
   it("returns clean convergence to the configured retryable tracker state", async () => {
+    process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-convergence-tracker-retry-")
     );
@@ -4511,6 +4518,8 @@ tracker:
       - Todo
   active_states: [Ready, In progress]
   terminal_states: [Done]
+hooks:
+  after_create: hooks/after_create.sh
 agent:
   max_concurrent_agents: 10
 codex:
@@ -4586,17 +4595,19 @@ Retry inconclusive work.
         rateLimits: null,
         error: null,
       });
-      vi.spyOn(trackerAdapters, "resolveTrackerAdapter").mockReturnValue({
-        listIssues: vi.fn().mockResolvedValue([]),
-        listIssuesByStates: vi.fn().mockResolvedValue([]),
-        fetchIssueStatesByIds: vi.fn().mockResolvedValue([]),
-        buildWorkerEnvironment: vi.fn().mockReturnValue({}),
-        reviveIssue: vi.fn(),
-        requestState,
-      });
+      const adapter = vi
+        .spyOn(trackerAdapters, "resolveTrackerAdapter")
+        .mockReturnValue({
+          listIssues: vi.fn().mockResolvedValue([]),
+          listIssuesByStates: vi.fn().mockResolvedValue([]),
+          fetchIssueStatesByIds: vi.fn().mockResolvedValue([]),
+          buildWorkerEnvironment: vi.fn().mockReturnValue({}),
+          reviveIssue: vi.fn(),
+          requestState,
+        });
       const service = new OrchestratorService(store, projectConfig, {
         isProcessRunning: () => false,
-        now: () => new Date("2026-03-08T00:01:00.000Z"),
+        now: () => new Date("2026-03-08T00:01:00.008Z"),
       });
 
       await service.runOnce();
@@ -4620,7 +4631,7 @@ Retry inconclusive work.
         issueState: "Ready",
         retryKind: null,
         nextRetryAt: null,
-        completedAt: "2026-03-08T00:01:00.000Z",
+        completedAt: "2026-03-08T00:01:00.008Z",
       });
       const issueRecords = await store.loadProjectIssueOrchestrations(
         projectConfig.projectId
@@ -4629,6 +4640,19 @@ Retry inconclusive work.
         state: "released",
         currentRunId: null,
       });
+      adapter.mockRestore();
+      const spawnImpl = vi.fn().mockReturnValue({ pid: 4107, unref: vi.fn() });
+      const restarted = new OrchestratorService(store, projectConfig, {
+        fetchImpl: vi.fn().mockResolvedValue(
+          createTrackerResponseWithState(repository, "Ready", {
+            updatedAt: "2026-03-08T00:01:00Z",
+          })
+        ) as never,
+        spawnImpl: spawnImpl as never,
+        now: () => new Date("2026-03-08T00:02:00.000Z"),
+      });
+      expect((await restarted.runOnce()).summary.dispatched).toBe(1);
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
@@ -10960,6 +10984,11 @@ Prefer focused changes.
         currentRunId: null,
         failureRetryCount: 0,
       });
+      expect(result.warnings).toContainEqual(
+        expect.stringMatching(
+          /acme\/platform#1.*convergence lock.*change the tracker state/i
+        )
+      );
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
