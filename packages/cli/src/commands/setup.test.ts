@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -265,6 +265,48 @@ describe("setup command", () => {
       expect(p.select).not.toHaveBeenCalled();
       expect(githubClient.listUserProjects).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(1);
+    }
+  );
+
+  it.each([true, false])(
+    "preserves custom policy without explicit replacement (nonInteractive: %s)",
+    async (nonInteractive) => {
+      const cwd = await mkdtemp(join(tmpdir(), "setup-existing-"));
+      initializeGitRemote(cwd);
+      process.chdir(cwd);
+      await writeFile("WORKFLOW.md", "Custom policy");
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      vi.mocked(p.select)
+        .mockResolvedValueOnce("codex-app-server" as never)
+        .mockResolvedValueOnce(MOCK_PROJECT_SUMMARY.id as never)
+        .mockResolvedValueOnce("wait" as never)
+        .mockResolvedValueOnce("active" as never)
+        .mockResolvedValueOnce("terminal" as never)
+        .mockResolvedValueOnce("disabled" as never);
+      vi.mocked(p.confirm)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+      await setupCommand(nonInteractive ? ["--non-interactive"] : [], {
+        configDir: cwd,
+        verbose: false,
+        json: false,
+        noColor: true,
+      });
+      if (nonInteractive) {
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining("WORKFLOW.md already exists")
+        );
+        expect(process.exitCode).toBe(1);
+      } else {
+        expect(p.confirm).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining("Replace existing"),
+            initialValue: false,
+          })
+        );
+        expect(process.exitCode).toBe(130);
+      }
+      expect(await readFile("WORKFLOW.md", "utf8")).toBe("Custom policy");
     }
   );
 
