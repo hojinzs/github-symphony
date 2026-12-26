@@ -23,6 +23,7 @@ import { resolveRuntimeRoot } from "../orchestrator-runtime.js";
 import { createStore } from "@gh-symphony/orchestrator";
 import { standaloneProjectId } from "../standalone-project.js";
 import { orchestratorLogPath, projectConfigDir } from "../config.js";
+import workflowCommand from "./workflow.js";
 import doctorCommand, {
   type DoctorDependencies,
   runDoctorCommand,
@@ -4267,6 +4268,104 @@ describe("doctor command handler", () => {
       summary: expect.stringContaining("explicit tracker.priority wins"),
     });
   });
+
+  it.each([
+    ["doctor", true],
+    ["doctor", false],
+    ["validate", true],
+    ["validate", false],
+  ] as const)(
+    "%s warns about ignored runtime entries without failing (json=%s)",
+    async (command, json) => {
+      const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
+      const workspaceDir = join(configDir, "workspaces");
+      await prepareDoctorPaths(configDir, workspaceDir);
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const file = join(repoDir, "WORKFLOW.md");
+      await writeFile(
+        file,
+        `---
+tracker:
+  kind: github-project
+  active_states: [Ready]
+runtime:
+  kind: custom
+  command: ${join(pathEnv, "fake-agent")}
+runtimes:
+  plan:
+    kind: custom
+    command: ${join(pathEnv, "fake-agent")}
+agent:
+  runtime_by_state:
+    Done: plan
+    Ready: plan
+    " ready ": default
+  max_concurrent_agents_by_runtime:
+    missing: 1
+    plan: 0
+---
+Prompt body
+`
+      );
+      const options = { ...baseOptions(configDir), json };
+      const stdout = captureWrites(process.stdout);
+      try {
+        if (command === "doctor") {
+          await withCwd(repoDir, () =>
+            runDoctorCommand([], options, {
+              ...authDependencies(),
+              inspectManagedProjectSelection: async () => ({
+                kind: "resolved",
+                projectId: "tenant-a",
+                projectConfig: createProjectConfig(workspaceDir),
+              }),
+              getProjectDetail: (async () =>
+                createProjectDetail() as never) as never,
+              pathEnv,
+            })
+          );
+        } else {
+          await workflowCommand(["validate", "--file", file], options);
+        }
+      } finally {
+        stdout.restore();
+      }
+      expect(process.exitCode ?? 0).toBe(0);
+      const output = stdout.output();
+      const report = json ? JSON.parse(output) : undefined;
+      if (json) expect(report.ok).toBe(true);
+      for (const [code, path] of [
+        ["state_runtime_entry_ignored", "agent.runtime_by_state.Done"],
+        ["state_runtime_entry_ignored", "agent.runtime_by_state.Ready"],
+        [
+          "runtime_concurrency_entry_ignored",
+          "agent.max_concurrent_agents_by_runtime.missing",
+        ],
+        [
+          "runtime_concurrency_entry_ignored",
+          "agent.max_concurrent_agents_by_runtime.plan",
+        ],
+      ]) {
+        if (json) {
+          expect(
+            command === "doctor" ? report.checks : report.warnings
+          ).toContainEqual(
+            expect.objectContaining({
+              ...(command === "doctor" ? { status: "warn" } : {}),
+              details: expect.objectContaining({ code, path }),
+              summary: expect.stringContaining(path),
+            })
+          );
+        } else {
+          expect(
+            output
+              .split("\n")
+              .some((line) => line.includes(code) && line.includes(path))
+          ).toBe(true);
+        }
+      }
+    }
+  );
 
   it("warns about ignored per-state concurrency entries", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));

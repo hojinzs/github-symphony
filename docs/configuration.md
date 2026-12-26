@@ -247,7 +247,9 @@ Unknown routing targets fail validation. State names are trimmed and lowercased.
 Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
 Unmapped states resolve to `default`. Limits for unknown profiles or values
 other than positive YAML integers produce `runtime_concurrency_entry_ignored`
-and are discarded.
+and are discarded. Both `doctor` and `workflow validate` report these warnings
+with the ignored entry path and reason. In JSON, look for `details.code` and
+`details.path` in doctor checks or validation warnings.
 
 ## WORKFLOW.md Front-matter Validation
 

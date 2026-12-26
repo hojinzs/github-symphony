@@ -36,6 +36,7 @@ import type { GlobalOptions } from "../index.js";
 import { writeCliError } from "../cli-error.js";
 import {
   buildPriorityConfigDiagnostics,
+  buildRuntimeDiagnostics,
   buildStateConcurrencyDiagnostics,
   type PriorityDiagnostic,
 } from "../priority-diagnostics.js";
@@ -893,6 +894,7 @@ async function validateWorkflow(
       ...(await trackerPayloadDiagnostics(workflowPath, markdown)),
       ...buildPriorityConfigDiagnostics(workflow),
       ...buildStateConcurrencyDiagnostics(workflow),
+      ...buildRuntimeDiagnostics(workflow),
     ],
     summary: {
       trackerKind: workflow.tracker.kind,

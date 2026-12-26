@@ -68,6 +68,7 @@ import {
   buildProviderDeprecationDiagnostics,
   buildPriorityConfigDiagnostics,
   buildPriorityDriftDiagnostics,
+  buildRuntimeDiagnostics,
   buildStateConcurrencyDiagnostics,
 } from "../priority-diagnostics.js";
 import { inspectManagedProjectSelection } from "../project-selection.js";
@@ -113,6 +114,7 @@ type DoctorCheckId =
   | "workflow_prompt_render"
   | "workflow_hooks"
   | "priority_mapping"
+  | "runtime_profile"
   | "state_concurrency"
   | "claude_binary"
   | "anthropic_api_key"
@@ -2179,6 +2181,20 @@ export async function runDoctorDiagnostics(
         { missing: missingScopes, scopes: ghScopes.scopes }
       )
     );
+  }
+
+  if (workflow.status === "pass") {
+    for (const diagnostic of buildRuntimeDiagnostics(workflow.workflow)) {
+      checks.push(
+        warnCheck(
+          "runtime_profile",
+          diagnostic.title,
+          diagnostic.summary,
+          diagnostic.remediation,
+          diagnostic.details
+        )
+      );
+    }
   }
 
   function buildReport(): DoctorReport {
