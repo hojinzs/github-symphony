@@ -498,6 +498,15 @@ export class OrchestratorService {
   // separate from reconciliation so polling and dispatch are not blocked.
   private trackerStatePromise: Promise<void> = Promise.resolve();
   private readonly runWrites = new Map<string, Promise<void>>();
+  // Only snapshots taken by the current serialized operation can predate
+  // these confirmations. Subsequent operations load them from the store.
+  private readonly progressDuringReconcile = new Map<
+    string,
+    Pick<
+      OrchestratorRunRecord,
+      "trackerProgressConfirmedAt" | "trackerProgressConfirmedState"
+    >
+  >();
   private reconcileRequested = false;
   private workerOrchestratorUrl: string | null = null;
   private workerOrchestratorToken: string | null = null;
@@ -709,15 +718,17 @@ export class OrchestratorService {
     result: Pick<OrchestratorRunRecord, "lastEvent" | "lastError"> &
       Pick<Partial<OrchestratorRunRecord>, "unpublishedWorktree">
   ): Promise<void> {
-    const latest =
-      (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
-      run;
-    const now = this.now().toISOString();
-    await this.saveLifecycleRun({
-      ...latest,
-      ...result,
-      updatedAt: now,
-      lastEventAt: now,
+    await this.withRunWrite(run.runId, async () => {
+      const latest =
+        (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
+        run;
+      const now = this.now().toISOString();
+      await this.store.saveRun({
+        ...latest,
+        ...result,
+        updatedAt: now,
+        lastEventAt: now,
+      });
     });
   }
 
@@ -1065,6 +1076,12 @@ export class OrchestratorService {
   ): Promise<void> {
     try {
       await this.store.saveRun(run);
+      if (run.trackerProgressConfirmedAt) {
+        this.progressDuringReconcile.set(run.runId, {
+          trackerProgressConfirmedAt: run.trackerProgressConfirmedAt,
+          trackerProgressConfirmedState: run.trackerProgressConfirmedState,
+        });
+      }
     } catch (error) {
       this.reportDiagnosticWriteFailure(run, "saveRun", error);
     }
@@ -2839,23 +2856,17 @@ export class OrchestratorService {
 
   private async saveLifecycleRun(run: OrchestratorRunRecord): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
-      await this.store.saveRun(await this.withLatestProgress(run));
+      await this.store.saveRun(this.withLatestProgress(run));
     });
   }
 
   // A tick can retain its snapshot across a long hook. Only tracker
   // diagnostics advance confirmed progress, even when timestamps tie.
-  private async withLatestProgress(
+  private withLatestProgress(
     run: OrchestratorRunRecord
-  ): Promise<OrchestratorRunRecord> {
-    const latest = await this.store.loadRun(run.runId, run.projectId);
-    return latest?.trackerProgressConfirmedAt
-      ? {
-          ...run,
-          trackerProgressConfirmedAt: latest.trackerProgressConfirmedAt,
-          trackerProgressConfirmedState: latest.trackerProgressConfirmedState,
-        }
-      : run;
+  ): OrchestratorRunRecord {
+    const progress = this.progressDuringReconcile.get(run.runId);
+    return progress ? { ...run, ...progress } : run;
   }
 
   private async runSerialized<T>(operation: () => Promise<T>): Promise<T> {
@@ -2866,6 +2877,7 @@ export class OrchestratorService {
     });
 
     await previous;
+    this.progressDuringReconcile.clear();
     try {
       return await operation();
     } finally {
@@ -4309,7 +4321,7 @@ export class OrchestratorService {
       // The worker may have exited immediately after a transition, after
       // this tick read its run. Drain just the already-started writes.
       await this.runWrites.get(run.runId);
-      runWithTokens = await this.withLatestProgress(runWithTokens);
+      runWithTokens = this.withLatestProgress(runWithTokens);
     }
     const classifiedTrackerProgress =
       canConfirmCompletion && runWithTokens.trackerProgressConfirmedAt
