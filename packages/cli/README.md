@@ -402,6 +402,10 @@ gh-symphony project stop --project-dir <path>                # Stop this project
 
 ### Why Is My Issue Not Running?
 
+If the retry queue shows `waiting for tracker rate limit reset`, the timestamp
+is the earliest time the orchestrator will retry the read. Leave the issue in
+its current state. The wait costs no failure retries.
+
 Run `gh-symphony project status --project-dir <path>` to list issues that
 exhausted their failure retries. After fixing the cause, move the issue to
 Backlog and wait for its warning to clear before returning it to Ready.
@@ -560,6 +564,9 @@ failures report once and exit with code 1, releasing locks and stopping the serv
 If an exporter auth reference stops resolving after startup, reload diagnostics
 report the invalid policy while dispatch continues with the last-known-good
 workflow and exporter credentials remain stripped from child environments.
+The first failure and reminders at least a minute apart appear on stderr.
+`--verbose` includes available validation stacks. Project `lastError` stays on
+one line. The OTLP `timeout` drop count includes exhausted connection retries.
 Valid OTLP edits require
 restart; additive JSON status reports applied versus pending settings and safe
 exporter health separately from coordination errors. See the
@@ -661,6 +668,7 @@ gh-symphony
   doctor
   config show | set | edit
   project list | start | status | stop
+  control-plane run --config <file>
   agent setup | enroll | run
   agent service install | start | stop | restart | status | uninstall
   agent project add <folder> | list | remove <local-project-id>
@@ -672,12 +680,12 @@ gh-symphony
 
 ### Current project and management compatibility
 
-| Surface               | Current scope                                                                                                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `project`             | Local orchestration of an existing project folder; `--project-dir <path>` selects the folder.                                                                                        |
-| `project start --web` | Existing per-project dashboard and API; separate from aggregate fleet management.                                                                                                    |
-| `agent`               | Host enrollment, user service and allowlist registration of existing prepared folders. It does not provision project folders or replace their `WORKFLOW.md`.                         |
-| `control-plane`       | Approved aggregate-management design, but no public CLI command or fleet listener assembly is currently shipped. Internal fleet packages are separate from `packages/control-plane`. |
+| Surface               | Current scope                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `project`             | Local orchestration of an existing project folder; `--project-dir <path>` selects the folder.                                                                |
+| `project start --web` | Existing per-project dashboard and API; separate from aggregate fleet management.                                                                            |
+| `agent`               | Host enrollment, user service and allowlist registration of existing prepared folders. It does not provision project folders or replace their `WORKFLOW.md`. |
+| `control-plane run`   | Runs the [fleet HTTPS service](../../docs/control-plane.md) in the foreground. It rejects public and wildcard binds and has no human login.                  |
 
 Existing local commands remain valid:
 

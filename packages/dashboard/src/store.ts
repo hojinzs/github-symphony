@@ -317,8 +317,11 @@ export async function statusForIssue(
             due_at:
               resolvedRun?.nextRetryAt ?? issueRecord.retryEntry?.dueAt ?? "",
             kind: resolvedRun?.retryKind ?? null,
-            error:
-              resolvedRun?.lastError ?? issueRecord.retryEntry?.error ?? null,
+            error: resolvedRun?.trackerRateLimited
+              ? "Waiting for tracker rate limit reset"
+              : (resolvedRun?.lastError ??
+                issueRecord.retryEntry?.error ??
+                null),
           }
         : null,
     recovery: resolvedRun?.recovery ?? null,

@@ -263,11 +263,16 @@ function renderLegacyStatus(
     lines.push("  Retry Queue:");
     for (const retry of snapshot.retryQueue) {
       const runIdDisplay = truncate(retry.runId, 12);
+      const kind = retry.trackerRateLimited
+        ? "waiting for tracker rate limit reset"
+        : retry.retryKind;
       const nextRetryDisplay = retry.nextRetryAt
-        ? relativeTime(retry.nextRetryAt)
+        ? retry.trackerRateLimited
+          ? retry.nextRetryAt
+          : relativeTime(retry.nextRetryAt)
         : "pending";
       lines.push(
-        `    ${runIdDisplay}  ${retry.issueIdentifier}  ${apply(yellow(retry.retryKind))}  ${nextRetryDisplay}`
+        `    ${runIdDisplay}  ${retry.issueIdentifier}  ${apply(yellow(kind))}  ${nextRetryDisplay}`
       );
     }
     lines.push("");
