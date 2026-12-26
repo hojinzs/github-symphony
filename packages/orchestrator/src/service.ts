@@ -516,14 +516,10 @@ export class OrchestratorService {
   // separate from reconciliation so polling and dispatch are not blocked.
   private trackerStatePromise: Promise<void> = Promise.resolve();
   private readonly runWrites = new Map<string, Promise<void>>();
-  // Only snapshots taken by the current serialized operation can predate
-  // these confirmations. Subsequent operations load them from the store.
-  private readonly progressDuringReconcile = new Map<
+  // Only snapshots from this serialized operation can predate these writes.
+  private readonly diagnosticsDuringReconcile = new Map<
     string,
-    Pick<
-      OrchestratorRunRecord,
-      "trackerProgressConfirmedAt" | "trackerProgressConfirmedState"
-    >
+    { latest: OrchestratorRunRecord; priorErrors: Set<string | null> }
   >();
   private reconcileRequested = false;
   private workerOrchestratorUrl: string | null = null;
@@ -1016,6 +1012,7 @@ export class OrchestratorService {
               : (latestRun.trackerProgressConfirmedState ?? null),
           };
           await this.persistTrackerStateDiagnostics(
+            latestRun,
             diagnosticRun,
             input.request,
             result
@@ -1049,7 +1046,7 @@ export class OrchestratorService {
             rateLimits: rateLimits ?? latestRun.rateLimits ?? null,
             lastError: result.error,
           };
-          await this.store.saveRun(failedRun);
+          await this.saveTrackerDiagnostics(latestRun, failedRun);
           await this.appendTrackerStateEvent(failedRun, input.request, result);
         });
         return result;
@@ -1087,19 +1084,29 @@ export class OrchestratorService {
     });
   }
 
+  private async saveTrackerDiagnostics(
+    previous: OrchestratorRunRecord,
+    run: OrchestratorRunRecord
+  ): Promise<void> {
+    await this.store.saveRun(run);
+    const priorErrors =
+      this.diagnosticsDuringReconcile.get(run.runId)?.priorErrors ??
+      new Set<string | null>();
+    priorErrors.add(previous.lastError ?? null);
+    this.diagnosticsDuringReconcile.set(run.runId, {
+      latest: run,
+      priorErrors,
+    });
+  }
+
   private async persistTrackerStateDiagnostics(
+    previous: OrchestratorRunRecord,
     run: OrchestratorRunRecord,
     request: TrackerStateRequest,
     result: TrackerStateResult
   ): Promise<void> {
     try {
-      await this.store.saveRun(run);
-      if (run.trackerProgressConfirmedAt) {
-        this.progressDuringReconcile.set(run.runId, {
-          trackerProgressConfirmedAt: run.trackerProgressConfirmedAt,
-          trackerProgressConfirmedState: run.trackerProgressConfirmedState,
-        });
-      }
+      await this.saveTrackerDiagnostics(previous, run);
     } catch (error) {
       this.reportDiagnosticWriteFailure(run, "saveRun", error);
     }
@@ -2931,7 +2938,35 @@ export class OrchestratorService {
 
   private async saveLifecycleRun(run: OrchestratorRunRecord): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
-      await this.store.saveRun(this.withLatestProgress(run));
+      const diagnostics = this.diagnosticsDuringReconcile.get(run.runId);
+      if (!diagnostics) {
+        await this.store.saveRun(run);
+        return;
+      }
+
+      // A tick may stamp updatedAt on a stale snapshot. Order events by
+      // their own time, and keep a new lifecycle error even without an event.
+      const { latest, priorErrors } = diagnostics;
+      const laterEvent =
+        (parseTimestampMs(run.lastEventAt) ?? -Infinity) >
+        (parseTimestampMs(latest.lastEventAt) ?? -Infinity);
+      const merged = {
+        ...this.withLatestProgress(run),
+        trackerItemId: latest.trackerItemId,
+        ...(!laterEvent && {
+          lastEvent: latest.lastEvent,
+          lastEventAt: latest.lastEventAt,
+          lastEventAtSource: latest.lastEventAtSource,
+        }),
+        lastError:
+          !laterEvent &&
+          run.status === latest.status &&
+          priorErrors.has(run.lastError ?? null)
+            ? latest.lastError
+            : run.lastError,
+      };
+      await this.store.saveRun(merged);
+      diagnostics.latest = merged;
     });
   }
 
@@ -2940,8 +2975,14 @@ export class OrchestratorService {
   private withLatestProgress(
     run: OrchestratorRunRecord
   ): OrchestratorRunRecord {
-    const progress = this.progressDuringReconcile.get(run.runId);
-    return progress ? { ...run, ...progress } : run;
+    const latest = this.diagnosticsDuringReconcile.get(run.runId)?.latest;
+    return latest?.trackerProgressConfirmedAt
+      ? {
+          ...run,
+          trackerProgressConfirmedAt: latest.trackerProgressConfirmedAt,
+          trackerProgressConfirmedState: latest.trackerProgressConfirmedState,
+        }
+      : run;
   }
 
   private async runSerialized<T>(operation: () => Promise<T>): Promise<T> {
@@ -2952,7 +2993,7 @@ export class OrchestratorService {
     });
 
     await previous;
-    this.progressDuringReconcile.clear();
+    this.diagnosticsDuringReconcile.clear();
     try {
       return await operation();
     } finally {
