@@ -55,6 +55,13 @@ normal delay before an edit is observed is five minutes. A change that lowers
 `polling.interval_ms` first waits for the outstanding tick at the old interval,
 then uses the new interval.
 
+For each repository the orchestrator reports a reload failure immediately,
+then repeats it on the first failing tick at least 60 seconds after the last
+warning. A different workflow revision or message triggers a new warning.
+A valid reload clears suppression. Normal stderr and the reload error in
+`status.json` use a one-line summary with absolute paths redacted. Only
+`--verbose` stderr includes available validation stacks.
+
 There is intentionally no `fs.watch`/`chokidar` watcher. This is a
 repository-local divergence from upstream Symphony §6.2 and §16.1: the
 repository meets the defensive detection/re-read acceptance behavior but does
@@ -967,6 +974,12 @@ Committed project status and `/api/v1/state` have an additive `telemetry` field:
 are visible; header values and remote error bodies are excluded. Exporter health
 never changes coordination `lastError`. Existing CLI JSON status preserves the
 extension; single-shot and TTY-watch CLI status render applied/pending settings and restart warnings.
+
+For both logs and metrics, a `transport` diagnostic signals a transient failure.
+The `timeout` drop counter covers exhausted attempts or an expired retry budget,
+including non-HTTP transport failures (connection refused, DNS errors and
+resets), request timeouts and repeated HTTP 429, 502, 503 or 504 responses.
+An immediate refusal can therefore increment `timeout` even on a fast network.
 
 Shutdown closes offers and stops both signal timers, flushing providers
 concurrently with one shared deadline of at most five seconds. Expired requests
