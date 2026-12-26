@@ -139,6 +139,9 @@ issue, state, failure count, and recovery hint. A poll that observes a different
 state clears the suppression and persists a zero count before redispatch.
 For example, leave an issue in Backlog until its warning disappears before
 returning it to Ready. Missing tracker results do not reset the budget.
+A missing GitHub Project state field or inaccessible node during workspace
+refresh also leaves the affected budget unchanged. Check the skipped items
+in `project status` before moving the issue back to Ready.
 Rate-limited retry and worker-exit reads preserve the attempt and failure
 count. The next read uses the provider's retry deadline (including
 `Retry-After`). If none is supplied, the primary reset applies only when
