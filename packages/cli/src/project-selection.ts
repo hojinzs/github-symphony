@@ -41,7 +41,7 @@ function explicitProjectRequiredMessage(): string {
 }
 
 function diagnosticProjectRequiredMessage(): string {
-  return "Multiple managed projects are configured, cwd has no cached standalone runtime config, and no active project is set. Run the diagnostic from a configured project folder or pass '--project-id <project-id>' to select one. Run 'gh-symphony project list' to see configured project ids. For doctor, you can also pass '--project-dir <path>'.";
+  return "Multiple managed projects are configured, cwd has no cached standalone runtime config, and no active project is set. Choose a configured project folder and run the diagnostic from that folder, or pass '--project-id <project-id>' to select one. Run 'gh-symphony project list' to see configured project ids. For doctor, you can also pass '--project-dir <path>'.";
 }
 
 function projectConfigRemediation(): string {
