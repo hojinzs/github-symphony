@@ -318,10 +318,13 @@ type OrchestratorTickHandler = (
 function summarizeReloadError(error: string | null): string {
   const firstLine = error?.trim().split(/[\r\n]/, 1)[0];
   return (
-    firstLine?.replace(
-      /(^|[\s("'=:])(?:[A-Za-z]:[\\/]|\\\\|\/)[^\s"')]+/g,
-      "$1[path]"
-    ) || "Invalid repository WORKFLOW.md"
+    firstLine
+      // Node quotes filesystem paths, which may contain spaces and parentheses.
+      ?.replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\|\/).*?\1/g, "$1[path]$1")
+      .replace(
+        /(^|[\s("'=]|:(?!\/\/[^/]))(?:[A-Za-z]:[\\/]|\\\\|\/)[^\s"')]+/g,
+        "$1[path]"
+      ) || "Invalid repository WORKFLOW.md"
   );
 }
 

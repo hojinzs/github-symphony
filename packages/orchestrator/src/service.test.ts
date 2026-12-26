@@ -9783,20 +9783,20 @@ Prefer focused changes.
     );
     const invalid = coreModule.createInvalidWorkflowResolution(
       null,
-      "Bad /opt/project/file and C:\\project\\file\n    at /opt/project/source.js:1"
+      String.raw`Bad /opt/project/file and C:\project\file access '/tmp/My Project (dev)/repo/WORKFLOW.md' or "C:\My Project (dev)\repo\WORKFLOW.md" at https://host/v1` +
+        "\n    at /opt/project/source.js:1"
     );
+    const summary = `Bad [path] and [path] access '[path]' or "[path]" at https://host/v1`;
     for (const revision of ["a", "a", "b"]) {
       const result = await service["resolveWorkflowResolution"](
         repository,
         root,
         { ...invalid, revision }
       );
-      expect(result.validationError).toBe("Bad [path] and [path]");
+      expect(result.validationError).toBe(summary);
     }
     expect(stderr.write).toHaveBeenCalledTimes(2);
-    expect(stderr.write).toHaveBeenCalledWith(
-      expect.stringContaining("Bad [path] and [path]")
-    );
+    expect(stderr.write).toHaveBeenCalledWith(expect.stringContaining(summary));
   });
 
   it("limits repeated reload warnings until a reminder, change or recovery", async () => {
