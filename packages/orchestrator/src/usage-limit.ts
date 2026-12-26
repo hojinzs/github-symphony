@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { writeFileAtomically } from "./durable-file.js";
 
 const CHECK_INTERVAL = 15 * 60_000;
+const CLOCK_GRACE = 5 * 60_000;
 type Pause = { reset: number | null; check: number; probes: string[] };
 
 export function usageLimit(
@@ -26,12 +27,15 @@ export function usageLimit(
       date?.toString().trim()
     );
     if (clock) {
-      const local = new Date(now);
+      // Start the search before now so a delayed message can still refer
+      // to the previous day. Codex omits seconds, so wait out the minute.
+      const earliest = now - CLOCK_GRACE;
+      const local = new Date(earliest);
       const hour =
         (Number(clock[1]) % 12) + (clock[3].toUpperCase() === "PM" ? 12 : 0);
       local.setHours(hour, Number(clock[2]), 0, 0);
-      if (local.getTime() <= now) local.setDate(local.getDate() + 1);
-      return { reset: local.getTime() };
+      if (local.getTime() < earliest) local.setDate(local.getDate() + 1);
+      return { reset: local.getTime() + 60_000 };
     }
     const reset =
       typeof date === "number"
@@ -65,10 +69,22 @@ export class UsagePause {
 
   private async read(): Promise<Pause | null> {
     try {
-      return JSON.parse(await readFile(this.path, "utf8"));
+      const pause = JSON.parse(await readFile(this.path, "utf8"));
+      if (
+        !Number.isFinite(pause?.check) ||
+        !Number.isFinite(new Date(pause.check).getTime()) ||
+        (pause.reset !== null &&
+          (!Number.isFinite(pause.reset) ||
+            !Number.isFinite(new Date(pause.reset).getTime()))) ||
+        !Array.isArray(pause.probes) ||
+        !pause.probes.every((probe: unknown) => typeof probe === "string")
+      )
+        throw new Error("Invalid pause");
+      return pause;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
+      console.warn("[codex-usage] pause=ignored reason=unreadable_pause_file");
+      return null;
     }
   }
 
@@ -100,19 +116,41 @@ export class UsagePause {
   }
 
   async pause(now: number, reset: number | null) {
+    if (reset !== null && reset <= now) return;
     const pause: Pause = {
-      reset: reset && reset > now ? reset : null,
+      reset,
       check: now + CHECK_INTERVAL,
       probes: [],
     };
-    await this.locked(() =>
-      writeFileAtomically(this.path, JSON.stringify(pause))
-    );
+    await this.locked(async () => {
+      await writeFileAtomically(this.path, JSON.stringify(pause));
+      console.info(
+        `[codex-usage] pause=started reset=${reset === null ? "unknown" : new Date(reset).toISOString()}`
+      );
+    });
+  }
+
+  private async clear(reason: "reset" | "probe") {
+    await rm(this.path, { force: true });
+    console.info(`[codex-usage] pause=ended reason=${reason}`);
+  }
+
+  private async active(now: number) {
+    const pause = await this.read();
+    if (!pause || pause.reset === null || now < pause.reset) return pause;
+    // Another daemon may have replaced the pause before we acquired the lock.
+    return this.locked(async () => {
+      const current = await this.read();
+      if (!current || current.reset === null || now < current.reset)
+        return current;
+      await this.clear("reset");
+      return null;
+    });
   }
 
   async warning(now: number): Promise<string[]> {
-    const pause = await this.read();
-    if (!pause || (pause.reset && now >= pause.reset)) return [];
+    const pause = await this.active(now);
+    if (!pause) return [];
     const until = pause.reset
       ? " until " + new Date(pause.reset).toISOString()
       : " (reset unknown)";
@@ -123,13 +161,13 @@ export class UsagePause {
 
   // Avoid polling the tracker every tick for retries that cannot run yet.
   async waiting(now: number): Promise<boolean> {
-    const pause = await this.read();
-    return !!pause && now < Math.min(pause.check, pause.reset ?? Infinity);
+    const pause = await this.active(now);
+    return !!pause && now < pause.check;
   }
 
   async allow(now: number, probe: string): Promise<boolean> {
-    const pause = await this.read();
-    if (!pause || (pause.reset && now >= pause.reset)) return true;
+    const pause = await this.active(now);
+    if (!pause) return true;
     if (now < pause.check) return false;
     return this.locked(async () => {
       const current = await this.read();
@@ -155,7 +193,7 @@ export class UsagePause {
     if (!(await this.read())?.probes?.includes(probe)) return;
     await this.locked(async () => {
       if ((await this.read())?.probes?.includes(probe)) {
-        await rm(this.path, { force: true });
+        await this.clear("probe");
       }
     });
   }
