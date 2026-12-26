@@ -39,6 +39,7 @@ const WORKSPACE_RUNTIME_DIR =
   process.env.WORKSPACE_RUNTIME_DIR ?? "/tmp/stub-worker";
 type Scenario =
   | "happy"
+  | "usage-limit"
   | "fail"
   | "stall"
   | "slow"
@@ -54,6 +55,7 @@ type Scenario =
   | "assigned-branch-publish";
 const VALID_SCENARIOS: ReadonlySet<string> = new Set([
   "happy",
+  "usage-limit",
   "fail",
   "stall",
   "slow",
@@ -81,6 +83,7 @@ const SCENARIO: Scenario = VALID_SCENARIOS.has(rawScenario)
 const SCENARIO_DURATIONS: Record<Scenario, { startMs: number; runMs: number }> =
   {
     happy: { startMs: 2000, runMs: 5000 },
+    "usage-limit": { startMs: 100, runMs: 100 },
     fail: { startMs: 2000, runMs: 3000 },
     stall: { startMs: 2000, runMs: Infinity },
     slow: { startMs: 2000, runMs: 30000 },
@@ -173,7 +176,15 @@ function emitOrchestratorEvent(event: string): void {
             : status === "completed"
               ? "succeeded"
               : null,
-      lastError: status === "failed" ? "Stub worker simulated failure" : null,
+      lastError:
+        status === "failed"
+          ? SCENARIO === "usage-limit"
+            ? JSON.stringify({
+                codexErrorInfo: "usageLimitExceeded",
+                resetsAt: Date.now() + 15000,
+              })
+            : "Stub worker simulated failure"
+          : null,
       unpublishedWorktree:
         SCENARIO === "dirty-unpublished-worktree" && status === "completed"
           ? {
@@ -656,8 +667,23 @@ async function run() {
   }
   await sleep(durations.runMs);
 
+  let limited = false;
+  if (SCENARIO === "usage-limit") {
+    const work = join(
+      process.env.WORKING_DIRECTORY ?? process.cwd(),
+      "pending.txt"
+    );
+    if (!existsSync(work)) {
+      await writeFile(work, RUN_ID);
+      limited = true;
+    } else if (
+      process.env.SYMPHONY_RECOVERY_KIND === "incomplete-turn-dirty-workspace"
+    ) {
+      await writeFile("/tmp/usage-resumed", await readFile(work));
+    }
+  }
   // Terminal phase
-  if (SCENARIO === "fail" || SCENARIO === "recovery-fail") {
+  if (limited || SCENARIO === "fail" || SCENARIO === "recovery-fail") {
     status = "failed";
     lastEventAt = new Date().toISOString();
     console.error(`[stub-worker] status=failed`);

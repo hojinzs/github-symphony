@@ -10110,6 +10110,78 @@ Prefer focused changes.
     expect(updatedRun?.retryKind).toBe("failure");
   });
 
+  it("pauses fresh and retry dispatch on usage exhaustion without spending the remaining failure", async () => {
+    process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+    const root = await mkdtemp(join(tmpdir(), "usage-"));
+    const repository = await createRepositoryFixture(root, "acme", "platform", {
+      maxFailureRetries: 3,
+    });
+    const store = new OrchestratorFsStore(root);
+    const config = createProjectConfig(root, repository);
+    await store.saveProjectConfig(config);
+    let now = Date.now();
+    const stamp = new Date(now).toISOString();
+    await store.saveProjectIssueOrchestrations("tenant-1", [
+      {
+        issueId: "issue-1",
+        identifier: "acme/platform#1",
+        workspaceKey: "acme_platform_1",
+        completedOnce: false,
+        failureRetryCount: 2,
+        state: "running",
+        currentRunId: "run-1",
+        retryEntry: null,
+        updatedAt: stamp,
+      },
+    ]);
+    await store.saveRun({
+      ...createConvergenceRunRecord(repository, root, { completedAt: stamp }),
+      status: "running",
+      attempt: 3,
+      completedAt: null,
+      runtimeSession: null,
+      lastError: null,
+    });
+    const spawnImpl = vi.fn();
+    const service = new OrchestratorService(store, config, {
+      now: () => new Date(now),
+      spawnImpl: spawnImpl as never,
+      fetchImpl: vi.fn(async () =>
+        createTrackerResponseWithItems(repository, [
+          { id: "issue-1", identifier: "acme/platform#1", state: "Todo" },
+          { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+        ])
+      ) as unknown as typeof fetch,
+    });
+    await service["applyWorkerChannelEvent"]("run-1", {
+      type: "turn_failed",
+      issueId: "issue-1",
+      startedAt: stamp,
+      failedAt: stamp,
+      durationMs: 0,
+      threadId: null,
+      turnId: null,
+      turnCount: 1,
+      sessionId: null,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      error: JSON.stringify({ codexErrorInfo: "usageLimitExceeded" }),
+    });
+    const status = await service.runOnce();
+    expect(status.warnings).toContainEqual(
+      expect.stringContaining("Codex usage limit (reset unknown)")
+    );
+    now += 120000;
+    await service.runOnce();
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(await store.loadRun("run-1")).toMatchObject({
+      status: "retrying",
+      attempt: 3,
+    });
+    expect(
+      await store.loadProjectIssueOrchestrations("tenant-1")
+    ).toMatchObject([{ state: "retry_queued", failureRetryCount: 2 }]);
+  });
+
   it("releases the issue when failure retry count reaches the configured limit", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
