@@ -1,3 +1,4 @@
+import { Script } from "node:vm";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generateLandSkill } from "./land.js";
@@ -69,6 +70,55 @@ describe("Land CI policy", () => {
     expect(policy).not.toContain(
       "takes precedence over any older injected copy"
     );
+  });
+
+  it.each(policies)("selects only verified Land sources in %s", (_, policy) => {
+    const decision = new Script(
+      section(policy, "function landPolicy(", "```") + "landPolicy(response)"
+    );
+    const blob = { text: "trusted", isTruncated: false };
+    const select = (workflow: unknown, skill: unknown, errors?: string[]) =>
+      decision.runInNewContext({
+        response: {
+          data: { repository: { workflow, skill } },
+          errors,
+          localSkill: "tracked PR override",
+          manifest: ["land"],
+        },
+      });
+
+    expect(select(blob, blob)).toEqual({
+      workflow: "base workflow",
+      skill: "base skill",
+    });
+    expect(select(blob, null)).toEqual({
+      workflow: "base workflow",
+      skill: "none",
+    });
+    expect(select(null, blob)).toEqual({
+      workflow: "host-rendered workflow",
+      skill: "base skill",
+    });
+    expect(select(null, null)).toEqual({
+      workflow: "host-rendered workflow",
+      skill: "none",
+    });
+    expect(select(null, null, ["read failed"])).toBe("stop");
+    for (const invalid of [
+      undefined,
+      {},
+      { ...blob, text: null },
+      { ...blob, isTruncated: true },
+    ]) {
+      expect(select(invalid, null)).toBe("stop");
+      expect(select(null, invalid)).toBe("stop");
+    }
+    expect(policy).toContain("Ignore all local skill paths and manifests");
+    expect(policy).toContain("ref(qualifiedName: $ref) { target { oid } }");
+    expect(policy).toContain(
+      "Immediately before merge recheck the branch and tip"
+    );
+    expect(policy).not.toContain("use the trusted host-injected skill");
   });
 
   it.each(policies)(
