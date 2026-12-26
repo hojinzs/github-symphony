@@ -17,6 +17,10 @@ and `OrchestratorService.instanceId` before daemon readiness. The service uses
 that same UUID for publication and OTLP resources. CLI `local-project-runtime.ts`
 resolves the canonical lifecycle directory for starts and preflight failures,
 including workflow errors during standalone project derivation.
+For enabled OTLP, CLI `project-lifecycle.ts` reads the prior instance before
+replacement and supplies the classified stop reason. Orchestrator
+`observability/lifecycle.ts` offers the records after provider creation and
+before shutdown through the bounded queue in `observability/log-pipeline.ts`.
 
 ## Spec components → implementation (spec §3.1)
 

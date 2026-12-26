@@ -35,6 +35,7 @@ import {
 import { recordWorkflowFailure } from "./local-project-runtime.js";
 import {
   lifecycleStatus,
+  previousLifecycle,
   signalWithIntent,
   fingerprint,
 } from "./project-lifecycle.js";
@@ -558,3 +559,61 @@ describe("expected-target local stop", () => {
     await assertRecordsPreserved();
   });
 });
+
+it("SL03 ignores a stale exit and filters invalid previous identity and reason", async () => {
+  const instanceId = crypto.randomUUID();
+  const save = async (id: string, reason: string) => {
+    await writeFile(
+      join(root, "start.json"),
+      JSON.stringify({ version: 1, instanceId: id })
+    );
+    await writeFile(
+      join(root, "last-exit.json"),
+      JSON.stringify({ version: 1, instanceId, reason })
+    );
+  };
+  const newer = crypto.randomUUID();
+  await save(newer, "completed");
+  expect(previousLifecycle(root)).toEqual({
+    previousInstanceId: newer,
+    previousExitReason: undefined,
+  });
+  await save(instanceId, "private text");
+  expect(previousLifecycle(root).previousExitReason).toBeUndefined();
+  await save("private text", "signal");
+  expect(previousLifecycle(root).previousInstanceId).toBeUndefined();
+});
+
+it.each([
+  { scenario: "normal stop", force: false, signaled: true },
+  { scenario: "forced stop", force: true, signaled: true },
+  { scenario: "crash", force: false, signaled: false },
+])(
+  "SL03 separates a failed preflight after a $scenario",
+  async ({ force, signaled }) => {
+    const instanceId = crypto.randomUUID();
+    const time = (offset: number) =>
+      new Date(Date.now() + offset).toISOString();
+    const save = (file: string, record: object) =>
+      writeFile(join(root, file), JSON.stringify({ version: 1, ...record }));
+    await save("start.json", { instanceId, startedAt: time(-2000) });
+    if (signaled) {
+      await save("stop-intent.json", {
+        target: { ...target, instanceId },
+        force,
+        requestedBy: "local-cli",
+        requestedAt: time(-1000),
+        signaledAt: time(-900),
+      });
+    }
+    await save("last-exit.json", {
+      reason: "fatal_startup",
+      exitedAt: time(0),
+    });
+    expect(lifecycleStatus(root).lastExitReason).toBe("fatal_startup");
+    expect(previousLifecycle(root)).toEqual({
+      previousInstanceId: instanceId,
+      previousExitReason: signaled ? "operator_stop" : undefined,
+    });
+  }
+);
