@@ -519,7 +519,13 @@ export class OrchestratorService {
   // Only snapshots from this serialized operation can predate these writes.
   private readonly diagnosticsDuringReconcile = new Map<
     string,
-    { latest: OrchestratorRunRecord; priorErrors: Set<string | null> }
+    {
+      latest: OrchestratorRunRecord;
+      prior: Pick<
+        OrchestratorRunRecord,
+        "lastError" | "lastEvent" | "lastEventAt"
+      >[];
+    }
   >();
   private reconcileRequested = false;
   private workerOrchestratorUrl: string | null = null;
@@ -714,7 +720,6 @@ export class OrchestratorService {
       : null;
     await this.persistAssignedBranchPublishResult(run, {
       lastEvent: "assigned-branch-published",
-      lastError: run.lastError ?? null,
       unpublishedWorktree,
     });
     return {
@@ -729,15 +734,15 @@ export class OrchestratorService {
 
   private async persistAssignedBranchPublishResult(
     run: OrchestratorRunRecord,
-    result: Pick<OrchestratorRunRecord, "lastEvent" | "lastError"> &
-      Pick<Partial<OrchestratorRunRecord>, "unpublishedWorktree">
+    result: Pick<OrchestratorRunRecord, "lastEvent"> &
+      Pick<Partial<OrchestratorRunRecord>, "lastError" | "unpublishedWorktree">
   ): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
       const latest =
         (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
         run;
       const now = this.now().toISOString();
-      await this.store.saveRun({
+      await this.saveRunDiagnostics(latest, {
         ...latest,
         ...result,
         updatedAt: now,
@@ -1046,7 +1051,7 @@ export class OrchestratorService {
             rateLimits: rateLimits ?? latestRun.rateLimits ?? null,
             lastError: result.error,
           };
-          await this.saveTrackerDiagnostics(latestRun, failedRun);
+          await this.saveRunDiagnostics(latestRun, failedRun);
           await this.appendTrackerStateEvent(failedRun, input.request, result);
         });
         return result;
@@ -1084,19 +1089,15 @@ export class OrchestratorService {
     });
   }
 
-  private async saveTrackerDiagnostics(
+  private async saveRunDiagnostics(
     previous: OrchestratorRunRecord,
     run: OrchestratorRunRecord
   ): Promise<void> {
     await this.store.saveRun(run);
-    const priorErrors =
-      this.diagnosticsDuringReconcile.get(run.runId)?.priorErrors ??
-      new Set<string | null>();
-    priorErrors.add(previous.lastError ?? null);
-    this.diagnosticsDuringReconcile.set(run.runId, {
-      latest: run,
-      priorErrors,
-    });
+    const prior = this.diagnosticsDuringReconcile.get(run.runId)?.prior ?? [];
+    const { lastError, lastEvent, lastEventAt } = previous;
+    prior.push({ lastError, lastEvent, lastEventAt });
+    this.diagnosticsDuringReconcile.set(run.runId, { latest: run, prior });
   }
 
   private async persistTrackerStateDiagnostics(
@@ -1106,7 +1107,7 @@ export class OrchestratorService {
     result: TrackerStateResult
   ): Promise<void> {
     try {
-      await this.saveTrackerDiagnostics(previous, run);
+      await this.saveRunDiagnostics(previous, run);
     } catch (error) {
       this.reportDiagnosticWriteFailure(run, "saveRun", error);
     }
@@ -2946,10 +2947,16 @@ export class OrchestratorService {
 
       // A tick may stamp updatedAt on a stale snapshot. Order events by
       // their own time, and keep a new lifecycle error even without an event.
-      const { latest, priorErrors } = diagnostics;
+      const { latest, prior } = diagnostics;
       const laterEvent =
         (parseTimestampMs(run.lastEventAt) ?? -Infinity) >
-        (parseTimestampMs(latest.lastEventAt) ?? -Infinity);
+          (parseTimestampMs(latest.lastEventAt) ?? -Infinity) &&
+        // An inherited event can look newer after a wall clock adjustment.
+        !prior.some(
+          (entry) =>
+            entry.lastEvent === run.lastEvent &&
+            entry.lastEventAt === run.lastEventAt
+        );
       const merged = {
         ...this.withLatestProgress(run),
         trackerItemId: latest.trackerItemId,
@@ -2960,8 +2967,9 @@ export class OrchestratorService {
         }),
         lastError:
           !laterEvent &&
-          run.status === latest.status &&
-          priorErrors.has(run.lastError ?? null)
+          prior.some(
+            (entry) => (entry.lastError ?? null) === (run.lastError ?? null)
+          )
             ? latest.lastError
             : run.lastError,
       };

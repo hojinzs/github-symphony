@@ -1851,6 +1851,10 @@ Retry hook validation.
       path: tempRoot,
     };
     await writeWorkflowFixture(tempRoot);
+    await mkdir(join(tempRoot, "hooks"), { recursive: true });
+    await writeFile(join(tempRoot, "hooks", "after_create.sh"), "#!/bin/sh\n", {
+      mode: 0o755,
+    });
     const projectConfig = createProjectConfig(tempRoot, repository);
     await store.saveProjectConfig(projectConfig);
     await store.saveProjectIssueOrchestrations(projectConfig.projectId, [
@@ -1912,12 +1916,16 @@ Retry hook validation.
       reviveIssue: vi.fn(),
       requestState,
     });
+    const publishAssignedBranch = vi.fn();
     const service = new OrchestratorService(store, projectConfig, {
+      publishAssignedBranch,
+      isProcessRunning: () => true,
       now: () => new Date("2026-07-30T13:01:00.000Z"),
     });
     const loadWorkflowSpy = vi.spyOn(service as never, "loadProjectWorkflow");
 
     return {
+      publishAssignedBranch,
       service,
       store,
       projectConfig,
@@ -1998,6 +2006,120 @@ Retry hook validation.
           lastEvent: "worker-error",
           lastError: "worker crashed",
         });
+      });
+    }
+  );
+
+  it.each(["status change", "clock rollback"])(
+    "retains tracker diagnostics across a %s with inherited fields",
+    async (scenario) => {
+      const { service, store, projectConfig } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const initial = (await load())!;
+      await store.saveRun({
+        ...initial,
+        lastError: "old error",
+        lastEvent: "heartbeat",
+        lastEventAt:
+          scenario === "clock rollback"
+            ? new Date(Date.parse(initial.updatedAt) + 120_000).toISOString()
+            : initial.updatedAt,
+      });
+      await service["runSerialized"](async () => {
+        const snapshot = (await load())!;
+        await service.requestTrackerState({
+          runId: snapshot.runId,
+          request: { type: "state-read" },
+        });
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          status: scenario === "status change" ? "failed" : snapshot.status,
+        });
+        expect(await load()).toMatchObject({
+          lastError: "expected_state_mismatch",
+          lastEvent: "tracker-state-read",
+        });
+      });
+    }
+  );
+
+  it.each(["publication", "tracker", "successful publication"])(
+    "orders publication and tracker diagnostics when %s finishes last",
+    async (last) => {
+      const {
+        service,
+        store,
+        projectConfig,
+        listIssues,
+        publishAssignedBranch,
+      } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const branch = "symphony/acme-platform-1";
+      await store.saveRun({
+        ...(await load())!,
+        assignedBranch: branch,
+        processId: 5101,
+      });
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      publishAssignedBranch.mockImplementation(async () => {
+        await pending;
+        return last === "successful publication"
+          ? {
+              ok: true,
+              result: {
+                branch,
+                head: "abc123",
+                pushed: true,
+                unpublishedWorktreeChanges: null,
+              },
+            }
+          : { ok: false, error: "offline" };
+      });
+      const publishing = service.requestAssignedBranchPublish({
+        runId: "run-1",
+      });
+      await vi.waitFor(() =>
+        expect(publishAssignedBranch).toHaveBeenCalledOnce()
+      );
+      const updatedAt = (await load())!.updatedAt;
+      // Polling runs after the tick has captured the active run.
+      listIssues.mockImplementationOnce(async () => {
+        const completePublish = async () => {
+          finish();
+          await publishing;
+        };
+        if (last === "tracker") await completePublish();
+        await service.requestTrackerState({
+          runId: "run-1",
+          request: { type: "state-read" },
+        });
+        if (last !== "tracker") await completePublish();
+        return [
+          {
+            id: "issue-1",
+            identifier: "acme/platform#1",
+            state: "In progress",
+            updatedAt,
+            dispatchable: true,
+          },
+        ];
+      });
+      await service.runOnce();
+      expect(await load()).toMatchObject({
+        issueUpdatedAt: updatedAt,
+        lastEvent:
+          last === "tracker"
+            ? "tracker-state-read"
+            : last === "publication"
+              ? "assigned-branch-publish-failed"
+              : "assigned-branch-published",
+        lastError:
+          last === "publication"
+            ? "git_transport_failed: offline"
+            : "expected_state_mismatch",
       });
     }
   );
