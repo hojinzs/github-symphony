@@ -911,6 +911,14 @@ values from leaking into new runs.
 
 ### OTLP workflow policy
 
+Enabled CLI sessions emit `symphony.orchestrator.started` with `start.cause`
+and, when available, `previous_instance.id` and `previous_exit.reason`.
+On shutdown, `symphony.orchestrator.stopping` carries `stop.reason` and
+`stop.requested_by` for a matched operator stop (`local-cli` or `agent`).
+One-shot success reports `completed`. Each restart gets a fresh
+`service.instance.id`. A hard kill can prevent the stopping record from
+reaching the collector.
+
 Release decision: [accepted ADR](adr/2026-10-19_workflow-owned-otlp-export.md).
 Independent delivery, Collector and performance evidence is indexed in the
 [release verification record](reports/2026-10-19-otlp-release-verification.md).

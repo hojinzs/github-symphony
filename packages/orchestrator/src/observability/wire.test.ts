@@ -1,3 +1,6 @@
+import { parseOtlpPolicy, resolveOtlpConfiguration } from "@gh-symphony/core";
+import { createTelemetryLifecycle } from "./lifecycle.js";
+import { createProjectPipeline } from "./pipeline.js";
 import http from "node:http";
 import { once } from "node:events";
 import { describe, expect, it } from "vitest";
@@ -234,4 +237,105 @@ describe("OT-01 real HTTP/protobuf Logs wire", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+});
+
+it("SL03 exports one lifecycle pair per instance and links a restart", async () => {
+  const requests: Buffer[] = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    if (req.url === "/v1/logs") requests.push(Buffer.concat(chunks));
+    res.writeHead(200, { "content-type": "application/x-protobuf" });
+    res.end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const port = (server.address() as { port: number }).port;
+    const config = resolveOtlpConfiguration(
+      parseOtlpPolicy({
+        otlp: { enabled: true, endpoint: `http://127.0.0.1:${port}` },
+      }),
+      {}
+    );
+    const run = async (previousInstanceId?: string) => {
+      const owner = await createTelemetryLifecycle(config, {
+        createPipeline: async (applied) =>
+          createProjectPipeline(
+            {
+              version: "test",
+              projectId: "p",
+              projectSlug: "o/r",
+              trackerKind: "file",
+            },
+            applied
+          ),
+        startDetails: () =>
+          previousInstanceId
+            ? {
+                cause: "boot_recovery",
+                previousInstanceId,
+                previousExitReason: "signal",
+              }
+            : { cause: "operator" },
+        stopDetails: () =>
+          previousInstanceId
+            ? { reason: "operator_stop", requestedBy: "agent" }
+            : { reason: "signal" },
+      });
+      await Promise.all([owner.shutdown(), owner.shutdown()]);
+      return requests
+        .splice(0)
+        .flatMap((bytes) => nested(fields(bytes), 1))
+        .flatMap((resource) => {
+          const id = attributes(nested(resource, 1)[0]!, 1)[
+            "service.instance.id"
+          ];
+          return nested(resource, 2)
+            .flatMap((scope) => nested(scope, 2))
+            .map((log) => ({
+              id,
+              name: text(log, 12),
+              attrs: attributes(log, 6),
+            }));
+        });
+    };
+    const first = await run();
+    const id = first[0]!.id;
+    expect(id).toEqual(expect.any(String));
+    expect(first).toEqual([
+      {
+        id,
+        name: "symphony.orchestrator.started",
+        attrs: { "start.cause": "operator" },
+      },
+      {
+        id,
+        name: "symphony.orchestrator.stopping",
+        attrs: { "stop.reason": "signal" },
+      },
+    ]);
+    const restart = await run(id);
+    const next = restart[0]!.id;
+    expect(next).toEqual(expect.any(String));
+    expect(next).not.toBe(id);
+    expect(restart).toEqual([
+      {
+        id: next,
+        name: "symphony.orchestrator.started",
+        attrs: {
+          "start.cause": "boot_recovery",
+          "previous_exit.reason": "signal",
+          "previous_instance.id": id,
+        },
+      },
+      {
+        id: next,
+        name: "symphony.orchestrator.stopping",
+        attrs: { "stop.reason": "operator_stop", "stop.requested_by": "agent" },
+      },
+    ]);
+  } finally {
+    server.close();
+  }
 });

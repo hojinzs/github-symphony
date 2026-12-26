@@ -35,6 +35,7 @@ import {
 import { recordWorkflowFailure } from "./local-project-runtime.js";
 import {
   lifecycleStatus,
+  previousLifecycle,
   signalWithIntent,
   fingerprint,
 } from "./project-lifecycle.js";
@@ -557,4 +558,28 @@ describe("expected-target local stop", () => {
     expect(process.kill).not.toHaveBeenCalled();
     await assertRecordsPreserved();
   });
+});
+
+it("SL03 ignores a stale exit and filters invalid previous identity and reason", async () => {
+  const instanceId = crypto.randomUUID();
+  const save = async (id: string, reason: string) => {
+    await writeFile(
+      join(root, "start.json"),
+      JSON.stringify({ version: 1, instanceId: id })
+    );
+    await writeFile(
+      join(root, "last-exit.json"),
+      JSON.stringify({ version: 1, instanceId, reason })
+    );
+  };
+  const newer = crypto.randomUUID();
+  await save(newer, "completed");
+  expect(previousLifecycle(root)).toEqual({
+    previousInstanceId: newer,
+    previousExitReason: undefined,
+  });
+  await save(instanceId, "private text");
+  expect(previousLifecycle(root).previousExitReason).toBeUndefined();
+  await save("private text", "signal");
+  expect(previousLifecycle(root).previousInstanceId).toBeUndefined();
 });

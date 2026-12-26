@@ -337,6 +337,10 @@ restart; additive JSON status reports applied versus pending settings and safe
 exporter health separately from coordination errors. See the
 [OTLP configuration contract](docs/configuration.md#otlp-workflow-policy).
 
+With OTLP enabled, filter logs by `symphony.orchestrator.started` and
+`symphony.orchestrator.stopping` to see why a process started or stopped.
+Match `service.instance.id` to the UUID in `lifecycle/start.json`.
+
 OTLP release references: [accepted extension ADR](docs/adr/2026-10-19_workflow-owned-otlp-export.md) · [release checklist and independent evidence](docs/reports/2026-10-19-otlp-release-verification.md) · [token support, cardinality and loss expectations](docs/configuration.md#otlp-token-support-and-cardinality).
 
 Use `gh-symphony project start --project-dir <path> --web` when you want the browser-based
