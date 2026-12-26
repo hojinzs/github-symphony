@@ -211,6 +211,33 @@ cat > "$FIXTURE" <<EOF
 ]
 EOF
 
+# Two Ready issues, one slot. Preserve dirty work across an account pause.
+limited="$PROJECT_ROOT/project-limited"
+write_project "$limited" alpha
+sed -i "s/STUB_SCENARIO=happy/STUB_SCENARIO=usage-limit/" "$limited/.env"
+sed -i "/^agent:/i polling:\\n  interval_ms: 1000" "$limited/WORKFLOW.md"
+(cd "$limited" && unset STUB_SCENARIO && exec env GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-limit" project start > /tmp/limited.log 2>&1) &
+limited_pid=$!
+for _ in $(seq 1 40); do
+  test -f "$CONFIG_DIR-limit"/projects/*/issues.json &&
+    node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-limit" project status --project-dir "$limited" > /tmp/limited-status &&
+    grep -q "Dispatch paused for Codex usage limit until" /tmp/limited-status && break
+  sleep 1
+done
+cat /tmp/limited-status /tmp/limited.log
+grep -q "Dispatch paused for Codex usage limit until" /tmp/limited-status
+echo "reached: account pause, no second worker or failure charge"
+test "$(find "$CONFIG_DIR-limit" -name worker.log | wc -l)" -eq 1
+jq -e "length == 1 and .[0].failureRetryCount == 0 and .[0].state == \"retry_queued\"" "$CONFIG_DIR-limit"/projects/*/issues.json
+for _ in $(seq 1 90); do
+  test -f /tmp/usage-resumed && break
+  sleep 1
+done
+test -f /tmp/usage-resumed || { cat /tmp/limited.log; exit 1; }
+echo "reached: interrupted issue resumed with unpublished work"
+kill "$limited_pid"
+
 # Hold the second alpha dispatch beyond a single lease deadline. Require
 # the first worker to start its turn before the hook can finish.
 sed -i "s/max_concurrent_agents: 1/max_concurrent_agents: 2/" "$PROJECT_ROOT/project-alpha/WORKFLOW.md"
