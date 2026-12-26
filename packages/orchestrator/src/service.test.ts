@@ -12107,16 +12107,17 @@ Prefer focused changes.
     ]);
   });
 
-  it.each(["released", "active successor"])(
+  it.each(["released", "active successor", "suppressed"])(
     "does not restore an interrupted retry with %s",
     async (condition) => {
       const { store, service } =
         await createSuccessfulFinalizationFixture("Todo");
       await service.runOnce();
       const queued = (await store.loadRun("run-1"))!;
+      const status = condition === "suppressed" ? "suppressed" : "failed";
       await store.saveRun({
         ...queued,
-        status: "failed",
+        status,
         lastError: "Superseded by recovered run.",
         nextRetryAt: null,
         retryKind: null,
@@ -12126,11 +12127,11 @@ Prefer focused changes.
         await store.saveProjectIssueOrchestrations("tenant-1", [
           { ...record!, state: "released" },
         ]);
-      } else {
+      } else if (condition === "active successor") {
         await store.saveRun({ ...queued, runId: "successor" });
       }
       await service.recover();
-      expect((await store.loadRun("run-1"))?.status).toBe("failed");
+      expect((await store.loadRun("run-1"))?.status).toBe(status);
     }
   );
 
@@ -12140,6 +12141,7 @@ Prefer focused changes.
     "prepared",
     "hook failure",
     "spawn failure",
+    "redispatch spawn failure",
   ])(
     "recovers an interrupted retry at %s on the next start",
     async (boundary) => {
@@ -12175,6 +12177,33 @@ Prefer focused changes.
           metadata: {},
         },
       ]);
+      const redispatch = boundary === "redispatch spawn failure";
+      if (redispatch) {
+        // A previous restart failed and committed its retry without a run ID.
+        await store.saveRun({
+          ...queued,
+          status: "failed",
+          nextRetryAt: null,
+          retryKind: null,
+          lastError: "Run restart failed: hook failed",
+        });
+        const [record] = await store.loadProjectIssueOrchestrations("tenant-1");
+        await store.saveProjectIssueOrchestrations("tenant-1", [
+          {
+            ...record!,
+            currentRunId: null,
+            failureRetryCount: 1,
+            retryEntry: {
+              ...record!.retryEntry!,
+              attempt: 2,
+              error: "hook failed",
+            },
+          },
+        ]);
+      }
+      const failurePrefix = redispatch
+        ? "Worker spawn failed:"
+        : "Run restart failed:";
       const hook = coreModule.executeWorkspaceHook;
       const hookSpy = vi
         .spyOn(coreModule, "executeWorkspaceHook")
@@ -12187,7 +12216,7 @@ Prefer focused changes.
           }
           return hook(input);
         });
-      if (boundary === "spawn failure") {
+      if (boundary.endsWith("spawn failure")) {
         spawnImpl.mockImplementationOnce(() => {
           throw new Error("spawn failed");
         });
@@ -12201,7 +12230,7 @@ Prefer focused changes.
           await save(run);
           if (
             run.status === "failed" &&
-            run.lastError?.startsWith("Run restart failed:")
+            run.lastError?.startsWith(failurePrefix)
           ) {
             queue.mockResolvedValue(undefined);
             await service.shutdown();
@@ -12220,7 +12249,7 @@ Prefer focused changes.
       queue.mockRestore();
       hookSpy.mockRestore();
       expect(spawnImpl).toHaveBeenCalledTimes(
-        boundary === "spawn failure" ? 1 : 0
+        boundary.endsWith("spawn failure") ? 1 : 0
       );
       spawnImpl.mockClear();
       const runs = () => store.loadRuns({ projectId: "tenant-1" });
@@ -12245,11 +12274,11 @@ Prefer focused changes.
       }
       if (boundary.endsWith("failure")) {
         expect(owner?.state).toBe(
-          boundary === "spawn failure" ? "running" : "retry_queued"
+          boundary.endsWith("spawn failure") ? "running" : "retry_queued"
         );
         expect(await store.loadRun(owner!.currentRunId!)).toMatchObject({
           status: "failed",
-          lastError: expect.stringContaining("Run restart failed:"),
+          lastError: expect.stringContaining(failurePrefix),
         });
       }
       const repairs = vi.spyOn(store, "saveProjectIssueOrchestrations");
@@ -12272,7 +12301,7 @@ Prefer focused changes.
       expect(await active()).toMatchObject([
         {
           status: "running",
-          attempt: 1,
+          attempt: redispatch ? 2 : 1,
           retryKind: "continuation",
           processId: 4105,
         },

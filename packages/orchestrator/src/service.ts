@@ -444,6 +444,7 @@ function assertIssueWorkspaceRootIsOutsideRepository(
 }
 
 const RESTART_FAILURE_PREFIX = "Run restart failed: ";
+const SPAWN_FAILURE_PREFIX = "Worker spawn failed: ";
 const SUPERSEDED_RETRY = "Superseded by recovered run.";
 
 class RestartRunFailure extends Error {
@@ -1535,12 +1536,13 @@ export class OrchestratorService {
         continue;
       }
       // Before spawn the replacement owns the lease as running. Only a
-      // failed restart in this phase can stand in for a queued reservation.
+      // failed launch in this phase can stand in for a queued reservation.
       const failedLaunch =
         owner.state === "running" &&
         run.runPhase === "preparing_workspace" &&
         !run.processId &&
-        run.lastError?.startsWith(RESTART_FAILURE_PREFIX);
+        (run.lastError?.startsWith(RESTART_FAILURE_PREFIX) ||
+          run.lastError?.startsWith(SPAWN_FAILURE_PREFIX));
       const reservation =
         owner.state === "retry_queued" ? owner.retryEntry : null;
       if (!reservation && !failedLaunch) {
@@ -2164,7 +2166,7 @@ export class OrchestratorService {
             error instanceof Error
               ? error.message
               : this.formatErrorMessage(error);
-          const errorMessage = `Worker spawn failed: ${errorDetail}`;
+          const errorMessage = `${SPAWN_FAILURE_PREFIX}${errorDetail}`;
           lastError = errorMessage;
           const failedPreparedRun = preparedRun as OrchestratorRunRecord | null;
           const retryAttempt =
