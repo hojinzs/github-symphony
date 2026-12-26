@@ -315,6 +315,19 @@ type OrchestratorTickHandler = (
   snapshot: ProjectStatusSnapshot
 ) => void | Promise<void>;
 
+function summarizeReloadError(error: string | null): string {
+  const firstLine = error?.trim().split(/[\r\n]/, 1)[0];
+  return (
+    firstLine
+      // Node quotes filesystem paths, which may contain spaces and parentheses.
+      ?.replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\|\/).*?\1/g, "$1[path]$1")
+      .replace(
+        /(^|[\s("'=]|:(?!\/\/[^/]))(?:[A-Za-z]:[\\/]|\\\\|\/)[^\s"')]+/g,
+        "$1[path]"
+      ) || "Invalid repository WORKFLOW.md"
+  );
+}
+
 function isUsableWorkflowResolution(resolution: WorkflowResolution): boolean {
   return resolution.isValid || resolution.usedLastKnownGood;
 }
@@ -460,6 +473,10 @@ export class OrchestratorService {
   >();
   private readonly workerStderrBuffers = new Map<string, string>();
   private readonly workerStderrDecoders = new Map<string, StringDecoder>();
+  private readonly reloadFailures = new Map<
+    string,
+    { revision: string | null; message: string; reportedAt: number }
+  >();
   private readonly lastKnownGoodWorkflows = new Map<
     string,
     WorkflowResolution
@@ -3248,6 +3265,7 @@ export class OrchestratorService {
           trackerAdapter
         );
     let validatedResolution = resolution;
+    let verboseStack: string | undefined;
     if (resolution.isValid) {
       try {
         // Validate ownership before resolving values, and before persisting LKG.
@@ -3267,10 +3285,13 @@ export class OrchestratorService {
             attributes: config.resourceAttributes,
           });
       } catch (error) {
+        if (this.isVerboseLoggingEnabled() && error instanceof Error)
+          verboseStack = error.stack;
         validatedResolution = {
           ...resolution,
           isValid: false,
-          validationError: this.formatErrorMessage(error),
+          validationError:
+            error instanceof Error ? error.message : String(error),
         };
       }
     }
@@ -3289,7 +3310,8 @@ export class OrchestratorService {
     return this.resolveWorkflowResolution(
       repository,
       cacheRoot,
-      validatedResolution
+      validatedResolution,
+      verboseStack
     );
   }
 
@@ -6326,7 +6348,8 @@ export class OrchestratorService {
   private async resolveWorkflowResolution(
     repository: RepositoryRef,
     cacheRoot: string,
-    resolution: WorkflowResolution
+    resolution: WorkflowResolution,
+    verboseStack?: string
   ): Promise<WorkflowResolution> {
     const cacheKey = this.workflowCacheKey(repository);
     const dispatchResolution =
@@ -6340,6 +6363,7 @@ export class OrchestratorService {
         : resolution;
 
     if (dispatchResolution.isValid) {
+      this.reloadFailures.delete(cacheKey);
       const effectiveResolution: WorkflowResolution = {
         ...dispatchResolution,
         isValid: true,
@@ -6370,14 +6394,23 @@ export class OrchestratorService {
     }
 
     const cached = this.lastKnownGoodWorkflows.get(cacheKey);
-    const message =
-      dispatchResolution.validationError ?? "Invalid repository WORKFLOW.md";
-    this.writeStderr(
-      `[orchestrator] failed to reload WORKFLOW.md for ${repository.owner}/${repository.name}: ${message}`
-    );
+    const message = summarizeReloadError(dispatchResolution.validationError);
+    const { revision } = dispatchResolution;
+    const previous = this.reloadFailures.get(cacheKey);
+    const now = this.now().getTime();
+    if (
+      previous?.revision !== revision ||
+      previous.message !== message ||
+      now - previous.reportedAt >= 60_000
+    ) {
+      this.reloadFailures.set(cacheKey, { revision, message, reportedAt: now });
+      this.writeStderr(
+        `[orchestrator] failed to reload WORKFLOW.md for ${repository.owner}/${repository.name}: ${verboseStack ?? message}`
+      );
+    }
 
     if (!cached) {
-      return dispatchResolution;
+      return { ...dispatchResolution, validationError: message };
     }
 
     return {
