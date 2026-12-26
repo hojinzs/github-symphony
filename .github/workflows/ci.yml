@@ -143,6 +143,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check runtime profiles in Docker
+        run: ./e2e/run-runtime-profiles-e2e.sh
+
       - name: Run standalone project Docker E2E
         run: |
           runner_log="${RUNNER_TEMP}/standalone-docker-e2e.log"

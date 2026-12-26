@@ -247,7 +247,40 @@ Unknown routing targets fail validation. State names are trimmed and lowercased.
 Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
 Unmapped states resolve to `default`. Limits for unknown profiles or values
 other than positive YAML integers produce `runtime_concurrency_entry_ignored`
-and are discarded.
+and are discarded. Both `doctor` and `workflow validate` report these warnings
+with the ignored entry path and reason. In JSON, look for `details.code` and
+`details.path` in doctor checks or validation warnings.
+
+`gh-symphony repo explain` reads `WORKFLOW.md` in the current directory or
+the path supplied with `--file`. It lists the resolved profile, kind, model
+and `max_concurrent_agents_by_runtime` limit for each active state.
+An unset limit means there is no profile-specific cap. The global and
+per-state limits still apply. With `--json`, the `states` array uses
+`null` for an unset model or limit.
+
+`workflow validate` checks local binary and credential availability. With
+named profiles, both `doctor` and `workflow validate` check every profile,
+including `default` and unused profiles. Look for `details.profile` in
+`doctor --json` checks or `workflow validate --json` under `checks.runtimes`.
+A missing prerequisite fails `doctor`. Workflow validation reports it as
+`warn` and exits successfully when the workflow itself is valid. Doctor uses
+the managed project environment. Validation reads `.env` beside the workflow.
+Process variables take precedence except for `CODEX_HOME`, which uses the
+first nonblank value from the project file and then the shell. A key in the
+shell alone can pass diagnostics even if the worker never receives it.
+Relative executable paths resolve from
+the workflow directory. Single-runtime doctor output is unchanged.
+
+Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`
+(default `~/.codex/auth.json`). Bare Claude requires `ANTHROPIC_API_KEY`. Non-bare
+profiles also accept a local login in `~/.claude/.credentials.json`,
+`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or `AWS_BEARER_TOKEN_BEDROCK`.
+When macOS Keychain or a configured cloud provider could supply credentials,
+doctor warns if it cannot verify them offline. Doctor probes each Claude
+binary with `--version` and checks the shared `.mcp.json` once. Custom
+commands need the variable named by `auth.env` when configured.
+These checks inspect credential presence without contacting providers or
+refreshing logins. They do not verify whether a token has expired.
 
 ## WORKFLOW.md Front-matter Validation
 

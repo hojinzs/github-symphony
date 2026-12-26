@@ -37,6 +37,7 @@ export type CommandHandler = (
 type LoaderKey =
   | "agent"
   | "control-plane"
+  | "repo-explain"
   | "workflow"
   | "setup"
   | "doctor"
@@ -96,6 +97,7 @@ const COMMANDS: Record<LoaderKey, () => Promise<{ default: CommandHandler }>> =
   {
     agent: () => import("./commands/agent.js"),
     "control-plane": () => import("./commands/control-plane.js"),
+    "repo-explain": () => import("./commands/repo-explain.js"),
     workflow: () => import("./commands/workflow.js"),
     setup: () => import("./commands/setup.js"),
     doctor: () => import("./commands/doctor.js"),
@@ -727,19 +729,43 @@ function createProgram(): { program: Command; wasInvoked: () => boolean } {
     });
   }
 
-  addGlobalOptions(
+  const repoMigration =
+    "The 'repo' command has been removed. Use 'gh-symphony project start --project-dir <path>'.\nMigration: packages/cli/README.md#repository-command-migration";
+  const repo = addGlobalOptions(
     program
       .command("repo")
-      .description("Deprecated repository command surface")
+      .description("Inspect local workflow runtime profiles")
       .helpOption(false)
       .argument("[args...]")
+      .allowUnknownOption(true)
+  ).action(async function (this: Command) {
+    markInvoked();
+    await invokeRemovedCommand(
+      repoMigration,
+      this.optsWithGlobals<CliOptionValues>()
+    );
+  });
+
+  addGlobalOptions(
+    repo
+      .command("explain")
+      .helpOption("-h, --help", "Show help")
+      .description("Show the runtime profile and limit for each active state")
+      .option("--file <path>", "Read a custom WORKFLOW.md path")
       .allowUnknownOption(true)
       .allowExcessArguments(true)
   ).action(async function (this: Command) {
     markInvoked();
-    await invokeRemovedCommand(
-      "The 'repo' command has been removed. Use 'gh-symphony project start --project-dir <path>'.\nMigration: packages/cli/README.md#repository-command-migration",
-      this.optsWithGlobals<CliOptionValues>()
+    const values = this.optsWithGlobals<CliOptionValues>();
+    // The old issue-based form remains retired.
+    if (this.args.length > 0) {
+      await invokeRemovedCommand(repoMigration, values);
+      return;
+    }
+    await invokeHandler(
+      "repo-explain",
+      values.file ? [values.file] : [],
+      values
     );
   });
 

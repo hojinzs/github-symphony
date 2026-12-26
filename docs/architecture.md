@@ -76,6 +76,13 @@ the tracker adapter:
   dirty-workspace attribution; `packages/orchestrator/src/service.ts` consumes
   that evidence. Core and orchestrator unit suites are the authoritative
   coverage for this attribution boundary.
+- **Configuration, execution and observability** — `packages/cli/src/runtime-readiness.ts`
+  checks local commands and credentials for workflow validation and multi-profile
+  doctor reports. Validation treats missing prerequisites as warnings.
+  Doctor uses `packages/runtime-claude/src/preflight.ts` for bounded Claude
+  version probes and the shared MCP configuration check. `packages/cli/src/commands/repo-explain.ts` uses the core
+  `resolveRuntimeForState` resolver to display local policy without probing
+  runtimes. These checks leave parsing and dispatch unchanged.
 - **Configuration and execution** — CLI `doctor --fix` reuses the managed project
   check’s recovery choice. A lost local cache with valid policy goes through
   `project start --once`. Doctor leaves invalid policy for manual repair. Setup requires

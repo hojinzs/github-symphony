@@ -29,6 +29,26 @@ export function buildStateConcurrencyDiagnostics(
     }));
 }
 
+export function buildRuntimeDiagnostics(
+  workflow: ParsedWorkflow
+): PriorityDiagnostic[] {
+  return workflow.diagnostics
+    .filter(
+      ({ code }) =>
+        code === "state_runtime_entry_ignored" ||
+        code === "runtime_concurrency_entry_ignored"
+    )
+    .map(({ code, path, reason, remediation }) => ({
+      title:
+        code === "state_runtime_entry_ignored"
+          ? "Ignored state runtime mapping"
+          : "Ignored runtime concurrency limit",
+      summary: `[${code}] ${path} is ignored: ${reason}.`,
+      remediation,
+      details: { code, path, reason },
+    }));
+}
+
 type RepositoryLabelSnapshot = {
   repository: string;
   labels: string[];

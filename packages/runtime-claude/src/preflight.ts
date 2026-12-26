@@ -43,6 +43,11 @@ export type ClaudePreflightOptions = {
    * "./bin/claude", or "/usr/local/bin/claude").
    */
   command?: string;
+  /** Structured runtime commands are literal executable paths. */
+  executable?: string;
+  /** Only diagnostics opt into a deadline for --version. */
+  versionTimeoutMs?: number;
+  includeMcpConfig?: boolean;
   includeGhAuth?: boolean;
   /**
    * `local-or-api-key` allows Claude Code's local OAuth/keychain login path
@@ -67,12 +72,18 @@ export async function runClaudePreflight(
 ): Promise<ClaudePreflightReport> {
   const deps = { ...DEFAULT_DEPENDENCIES, ...dependencies };
   const env = options.env ?? process.env;
-  const command = resolveRuntimeCommandBinary(options.command) ?? "claude";
+  const command =
+    options.executable ??
+    resolveRuntimeCommandBinary(options.command) ??
+    "claude";
   const checks: ClaudePreflightCheck[] = [];
 
-  checks.push(checkClaudeBinary(command, options.cwd, deps));
+  checks.push(
+    checkClaudeBinary(command, options.cwd, deps, options.versionTimeoutMs)
+  );
   checks.push(checkClaudeAuthentication(env, options));
-  checks.push(await checkWorkspaceMcpConfig(options.cwd, deps));
+  if (options.includeMcpConfig !== false)
+    checks.push(await checkWorkspaceMcpConfig(options.cwd, deps));
   if (options.includeGhAuth) {
     checks.push(checkGhAuthentication(options.cwd, deps));
   }
@@ -135,13 +146,18 @@ function fail(
 function checkClaudeBinary(
   command: string,
   cwd: string,
-  deps: Pick<ClaudePreflightDependencies, "execFileSync" | "platform">
+  deps: Pick<ClaudePreflightDependencies, "execFileSync" | "platform">,
+  versionTimeoutMs?: number
 ): ClaudePreflightCheck {
   const executable = resolveExecutableCommand(command, cwd);
   try {
     const locatedPath = locateClaudeBinary(executable, cwd, deps);
     const version = deps
       .execFileSync(executable, ["--version"], {
+        ...(versionTimeoutMs !== undefined && {
+          timeout: versionTimeoutMs,
+          killSignal: "SIGKILL" as const,
+        }),
         encoding: "utf8",
         cwd,
         stdio: ["pipe", "pipe", "pipe"],
@@ -158,6 +174,18 @@ function checkClaudeBinary(
       { command: executable, path: locatedPath, version }
     );
   } catch (error) {
+    if (
+      versionTimeoutMs !== undefined &&
+      (error as NodeJS.ErrnoException)?.code === "ETIMEDOUT"
+    ) {
+      return fail(
+        "claude_binary",
+        "Claude CLI binary",
+        `${executable} --version timed out after ${versionTimeoutMs} ms.`,
+        "Check how long the Claude CLI takes to start and retry doctor.",
+        { command: executable, timeoutMs: versionTimeoutMs }
+      );
+    }
     return fail(
       "claude_binary",
       "Claude CLI binary",
