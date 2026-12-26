@@ -344,6 +344,9 @@ shell commands are rejected; use an executable repository script instead.
 `project start` enforces script-path validity when this flag enables execution,
 while `doctor` reports invalid declared paths even when hooks are disabled.
 
+A slow `after_create` hook delays startup for that workspace. Other workers
+can still receive tracker state reads and transition confirmations during the hook.
+
 Env precedence during hook execution and worker spawn is:
 
 - `project .env` as the base

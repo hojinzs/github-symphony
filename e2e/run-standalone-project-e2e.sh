@@ -60,6 +60,7 @@ tracker:
         - $(test "$label" = alpha && printf beta || printf alpha)
   active_states:
     - Ready
+    - In progress
 hooks:
   after_create: hooks/after_create.sh
 agent:
@@ -322,7 +323,7 @@ if ! test -f /tmp/lease-before-hook-finished; then
   echo "first turn did not run during the slow workspace hook" >&2
   exit 1
 fi
-echo "first turn ran during the slow workspace hook"
+echo "tracker transition, read and first turn ran during the slow workspace hook"
 for project in project-alpha project-beta; do
   label=${project#project-}
   issue=101

@@ -545,6 +545,9 @@ the host publication transport can fetch the branch from the workspace. The
 orchestrator itself creates and removes directories without cloning repositories
 or maintaining Git worktrees.
 
+Workers already running in the project can read and transition tracker state
+while another issue’s `after_create` hook runs.
+
 ```bash
 cd <projectDir> && gh-symphony project start   # Start the project in this folder
 gh-symphony project start --project-dir <dir>  # ...or name the folder explicitly
