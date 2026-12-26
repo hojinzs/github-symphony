@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generateLandSkill } from "./land.js";
 import type { SkillTemplateContext } from "../types.js";
@@ -41,6 +42,46 @@ describe("generateLandSkill", () => {
     expect(generated).toContain("never send `comment_body`");
     expect(generated).not.toMatch(/\{\{/);
   });
+});
+
+describe("Land CI policy", () => {
+  it.each([
+    ["generated skill", generateLandSkill(context)],
+    ...["WORKFLOW.md", ".agent/skills/land/SKILL.md"].map(
+      (path) =>
+        [
+          path,
+          readFileSync(
+            new URL("../../../../../" + path, import.meta.url),
+            "utf8"
+          ),
+        ] as const
+    ),
+  ] as const)(
+    "waits for unprotected heads and routes failures in %s",
+    (_, policy) => {
+      expect(policy).toContain(
+        "If none are marked required, treat every reported check as required"
+      );
+      expect(policy).toContain("SUCCESS`/`NEUTRAL`/`SKIPPED");
+      expect(policy).toContain(
+        "Never merge while a gated CheckRun is incomplete"
+      );
+      expect(policy).toContain("an empty list on the updated head is pending");
+      expect(policy).toContain("including an initially empty head");
+      expect(policy).toContain("empty throughout the full 5-minute window");
+      expect(policy).toContain("stay in `Land` for one continuation");
+      expect(policy).toContain("30 minutes total or before ending turn two");
+      expect(policy).toContain("send `Land` → `In review`");
+      expect(policy).toContain("`CANCELLED` is a failure");
+      expect(policy).toContain(
+        "Any terminal failure triggers Land-return rework"
+      );
+      expect(policy).not.toMatch(
+        /passes without waiting|passes without a registration wait|CI wait that exceeded/
+      );
+    }
+  );
 });
 
 describe("merged-PR lifecycle guards", () => {
