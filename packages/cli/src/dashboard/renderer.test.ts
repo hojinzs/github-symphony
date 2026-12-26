@@ -211,6 +211,18 @@ describe("renderDashboard", () => {
     }
   });
 
+  it("identifies the tracker rate limit in the dashboard queue", () => {
+    const snapshot = loadFixture("backoff");
+    snapshot.retryQueue[0]!.trackerRateLimited = true;
+    expect(
+      renderDashboard([snapshot], {
+        terminalWidth: 115,
+        noColor: true,
+        now: NOW,
+      })
+    ).toContain("tracker rate limit");
+  });
+
   it("renders backoff queue with retry symbol", () => {
     const snapshot = loadFixture("backoff");
     const output = renderDashboard([snapshot], {

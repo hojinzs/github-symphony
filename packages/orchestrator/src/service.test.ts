@@ -9808,7 +9808,35 @@ Prefer focused changes.
     );
   });
 
-  it("reports the same invalid WORKFLOW.md on every reconciliation tick", async () => {
+  it("redacts paths in reload summaries and reports each new revision", async () => {
+    const root = await mkdtemp(join(tmpdir(), "reload-summary-"));
+    const repository = await createRepositoryFixture(root, "acme", "platform");
+    const config = createProjectConfig(root, repository);
+    const stderr = { write: vi.fn() };
+    const service = new OrchestratorService(
+      new OrchestratorFsStore(root),
+      config,
+      { stderr }
+    );
+    const invalid = coreModule.createInvalidWorkflowResolution(
+      null,
+      String.raw`Bad /opt/project/file and C:\project\file access '/tmp/My Project (dev)/repo/WORKFLOW.md' or "C:\My Project (dev)\repo\WORKFLOW.md" at https://host/v1` +
+        "\n    at /opt/project/source.js:1"
+    );
+    const summary = `Bad [path] and [path] access '[path]' or "[path]" at https://host/v1`;
+    for (const revision of ["a", "a", "b"]) {
+      const result = await service["resolveWorkflowResolution"](
+        repository,
+        root,
+        { ...invalid, revision }
+      );
+      expect(result.validationError).toBe(summary);
+    }
+    expect(stderr.write).toHaveBeenCalledTimes(2);
+    expect(stderr.write).toHaveBeenCalledWith(expect.stringContaining(summary));
+  });
+
+  it("limits repeated reload warnings until a reminder, change or recovery", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-workflow-invalid-observability-")
@@ -9822,11 +9850,12 @@ Prefer focused changes.
     const projectConfig = createProjectConfig(tempRoot, repository);
     await store.saveProjectConfig(projectConfig);
 
+    let now = Date.now();
     const stderrWrite = vi.fn(() => true);
     const service = new OrchestratorService(store, projectConfig, {
       fetchImpl: vi.fn().mockResolvedValue(createEmptyTrackerResponse()),
       stderr: { write: stderrWrite },
-      now: () => new Date("2026-03-08T00:00:00.000Z"),
+      now: () => new Date(now),
     });
 
     await service.runOnce();
@@ -9837,11 +9866,26 @@ Prefer focused changes.
     await service.runOnce();
     await service.runOnce();
 
-    expect(
+    const warnings = () =>
       stderrWrite.mock.calls.filter(([message]) =>
         String(message).includes("failed to reload WORKFLOW.md")
-      )
-    ).toHaveLength(2);
+      );
+    expect(warnings()).toHaveLength(1);
+    now += 60_000;
+    await service.runOnce();
+    expect(warnings()).toHaveLength(2);
+    await commitWorkflowFixture(repository.path, {
+      rawWorkflow: "---\ntracker: false\n---\n",
+    });
+    await service.runOnce();
+    expect(warnings()).toHaveLength(3);
+    await commitWorkflowFixture(repository.path);
+    await service.runOnce();
+    await commitWorkflowFixture(repository.path, {
+      rawWorkflow: "---\ntracker: false\n---\n",
+    });
+    await service.runOnce();
+    expect(warnings()).toHaveLength(4);
   });
 
   it("keeps a readable workflow snapshot when WORKFLOW.md is deleted", async () => {
@@ -11365,7 +11409,7 @@ Prefer focused changes.
 
   async function createSuccessfulFinalizationFixture(
     trackerState: string | null | Error,
-    options: { processId?: number | null } = {}
+    options: { processId?: number | null; maxFailureRetries?: number } = {}
   ) {
     let currentTime = new Date("2026-03-08T00:00:00.000Z");
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
@@ -11378,6 +11422,7 @@ Prefer focused changes.
       "platform",
       {
         retryBaseDelayMs: 7000,
+        maxFailureRetries: options.maxFailureRetries,
         retryMaxDelayMs: 7000,
       }
     );
@@ -11478,6 +11523,9 @@ Prefer focused changes.
       fetchIssueStatesByIds,
       resolveWorkerCredentials,
       spawnImpl,
+      advanceClock: (ms: number) => {
+        currentTime = new Date(currentTime.getTime() + ms);
+      },
       advanceToRetryDue: () => {
         currentTime = new Date("2026-03-08T00:00:07.000Z");
       },
@@ -11980,6 +12028,166 @@ Prefer focused changes.
       (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
         ?.failureRetryCount
     ).toBe(queuedRecord?.failureRetryCount);
+  });
+
+  it("still suppresses repeated ordinary retry read failures at the configured limit", async () => {
+    const { store, service, fetchIssueStatesByIds, advanceClock } =
+      await createSuccessfulFinalizationFixture("Todo", {
+        maxFailureRetries: 3,
+      });
+    await service.runOnce();
+    fetchIssueStatesByIds.mockRejectedValue(new Error("tracker unavailable"));
+    for (let count = 1; count <= 3; count++) {
+      advanceClock(7000);
+      await service.runOnce();
+      expect(
+        (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
+      ).toMatchObject({
+        failureRetryCount: count,
+        state: count === 3 ? "released" : "retry_queued",
+      });
+    }
+    expect(await store.loadRun("run-1")).toMatchObject({
+      status: "suppressed",
+      lastError: expect.stringContaining("max_failure_retries_exceeded"),
+    });
+  });
+
+  it("waits through repeated tracker rate limits and restarts the same attempt", async () => {
+    const { store, service, fetchIssueStatesByIds, spawnImpl, advanceClock } =
+      await createSuccessfulFinalizationFixture("Todo", {
+        maxFailureRetries: 3,
+      });
+    await store.saveRun({
+      ...(await store.loadRun("run-1"))!,
+      runPhase: "failed",
+      workerExitCode: 1,
+    });
+    await service.runOnce();
+    const queued = (await store.loadRun("run-1"))!;
+    advanceClock(7000);
+    for (let i = 0; i < 4; i++) {
+      const dueAt = new Date(
+        Date.parse(queued.createdAt) + (i + 2) * 7000
+      ).toISOString();
+      fetchIssueStatesByIds.mockRejectedValueOnce(
+        new coreModule.TrackerRateLimitError("quota", { resetAt: dueAt }, null)
+      );
+      const snapshot = await service.runOnce();
+      expect(snapshot.retryQueue[0]).toMatchObject({
+        trackerRateLimited: true,
+        attempt: queued.attempt,
+        nextRetryAt: dueAt,
+      });
+      expect(
+        (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
+      ).toMatchObject({
+        failureRetryCount: 1,
+        retryEntry: { attempt: queued.attempt, dueAt },
+      });
+      advanceClock(7000);
+    }
+    fetchIssueStatesByIds.mockResolvedValueOnce([
+      {
+        id: "issue-1",
+        identifier: queued.issueIdentifier,
+        number: 1,
+        title: "Test issue",
+        description: null,
+        state: "Todo",
+        labels: [],
+        blockedBy: [],
+        dispatchable: true,
+        repository: queued.repository,
+        tracker: {
+          adapter: "github-project",
+          itemId: "item-1",
+          bindingId: "project-123",
+        },
+        metadata: {},
+      },
+    ]);
+    expect((await service.runOnce()).summary.recovered).toBe(1);
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Done", "In Review"])(
+    "resumes rate-limited finalization for %s without another worker",
+    async (state) => {
+      const { store, service, fetchIssueStatesByIds, spawnImpl, advanceClock } =
+        await createSuccessfulFinalizationFixture(state);
+      const dueAt = new Date(
+        Date.parse((await store.loadRun("run-1"))!.createdAt) + 7000
+      ).toISOString();
+      fetchIssueStatesByIds.mockRejectedValueOnce(
+        new coreModule.TrackerRateLimitError("quota", null, dueAt)
+      );
+      expect((await service.runOnce()).retryQueue[0]).toMatchObject({
+        trackerRateLimited: true,
+        nextRetryAt: dueAt,
+        attempt: 1,
+      });
+      advanceClock(6999);
+      await service.runOnce();
+      expect(fetchIssueStatesByIds).toHaveBeenCalledOnce();
+      advanceClock(1);
+      await service.runOnce();
+      expect(await store.loadRun("run-1")).toMatchObject({
+        status: "succeeded",
+        completedAt: new Date(Date.parse(dueAt) - 7000).toISOString(),
+        nextRetryAt: null,
+        attempt: 1,
+      });
+      expect(
+        (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
+      ).toMatchObject({ state: "released", failureRetryCount: 0 });
+      expect(spawnImpl).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([true, false])(
+    "ignores an unrelated primary reset on secondary quota waits with retry time %s",
+    async (hasRetryTime) => {
+      const { store, service, fetchIssueStatesByIds } =
+        await createSuccessfulFinalizationFixture("Done");
+      const now = Date.parse((await store.loadRun("run-1"))!.createdAt);
+      const resetAt = new Date(now + 3600000).toISOString();
+      const retryAt = hasRetryTime
+        ? new Date(now + 120000).toISOString()
+        : null;
+      fetchIssueStatesByIds.mockRejectedValueOnce(
+        new coreModule.TrackerRateLimitError(
+          "quota",
+          { remaining: 4000, resetAt },
+          retryAt
+        )
+      );
+      const due = (await service.runOnce()).retryQueue[0]!.nextRetryAt!;
+      if (retryAt) expect(due).toBe(retryAt);
+      else {
+        expect(Date.parse(due)).toBeGreaterThan(now);
+        expect(Date.parse(due)).toBeLessThan(Date.parse(resetAt));
+      }
+    }
+  );
+
+  it("waits for a rate-limited eligibility read without counting a worker failure", async () => {
+    const { store, service, projectConfig } =
+      await createSuccessfulFinalizationFixture("Todo");
+    const adapter = trackerAdapters.resolveTrackerAdapter(
+      projectConfig.tracker
+    );
+    vi.spyOn(adapter, "listIssues").mockRejectedValueOnce(
+      new coreModule.TrackerRateLimitError("quota", null, null)
+    );
+    const result = await service.runOnce();
+    expect(result.retryQueue[0]).toMatchObject({
+      trackerRateLimited: true,
+      attempt: 1,
+    });
+    expect(Date.parse(result.retryQueue[0]!.nextRetryAt!)).toBeGreaterThan(
+      Date.parse((await store.loadRun("run-1"))!.createdAt)
+    );
   });
 
   it("recovers a transient unknown finalization read and later succeeds", async () => {
@@ -18317,17 +18525,19 @@ Prefer focused changes.
     }
   });
 
-  it("OT-09 dispatches with LKG after enabled exporter auth disappears", async () => {
-    process.env.GITHUB_GRAPHQL_TOKEN = "tracker-token";
-    const tempRoot = await mkdtemp(
-      join(tmpdir(), "orchestrator-otlp-auth-loss-")
-    );
-    const repository = await createRepositoryFixture(
-      tempRoot,
-      "acme",
-      "platform",
-      {
-        rawWorkflow: `---
+  it.each(["normal", "verbose"] as const)(
+    "OT-09 %s dispatches with LKG after enabled exporter auth disappears",
+    async (logLevel) => {
+      process.env.GITHUB_GRAPHQL_TOKEN = "tracker-token";
+      const tempRoot = await mkdtemp(
+        join(tmpdir(), "orchestrator-otlp-auth-loss-")
+      );
+      const repository = await createRepositoryFixture(
+        tempRoot,
+        "acme",
+        "platform",
+        {
+          rawWorkflow: `---
 tracker:
   kind: github-project
   provider:
@@ -18344,70 +18554,83 @@ observability:
       Authorization: $OTLP_AUTH
 ---
 Prompt`,
-      }
-    );
-    const store = new OrchestratorFsStore(tempRoot);
-    const projectConfig = createProjectConfig(tempRoot, repository);
-    await store.saveProjectConfig(projectConfig);
-    const envPath = join(store.projectDir(projectConfig.projectId), ".env");
-    await writeFile(
-      envPath,
-      "OTLP_AUTH=export-secret\nOTEL_EXPORTER_OTLP_HEADERS=x=secret\nOTEL_EXPORTER_OTLP_LOGS_HEADERS=x=secret\n"
-    );
-    const fetchImpl = vi.fn().mockResolvedValue(createEmptyTrackerResponse());
-    const spawnImpl = vi.fn().mockReturnValue({ pid: 4306, unref: vi.fn() });
-    const createPipeline = vi
-      .fn()
-      .mockResolvedValue({ shutdown: async () => {} });
-    const stderr = { write: vi.fn() };
-    const service = new OrchestratorService(store, projectConfig, {
-      telemetry: { createPipeline },
-      fetchImpl,
-      spawnImpl: spawnImpl as never,
-      stderr,
-    });
-    const loader = service as unknown as {
-      loadProjectWorkflow: (
-        project: typeof projectConfig,
-        repo: RepositoryRef
-      ) => Promise<WorkflowResolution>;
-    };
-    await service.runOnce();
-    expect(createPipeline).toHaveBeenCalledTimes(1);
-    expect(spawnImpl).not.toHaveBeenCalled();
-    const original = await loader.loadProjectWorkflow(
-      projectConfig,
-      repository
-    );
-    expect(original.isValid).toBe(true);
+        }
+      );
+      const store = new OrchestratorFsStore(tempRoot);
+      const projectConfig = createProjectConfig(tempRoot, repository);
+      await store.saveProjectConfig(projectConfig);
+      const envPath = join(store.projectDir(projectConfig.projectId), ".env");
+      await writeFile(
+        envPath,
+        "OTLP_AUTH=export-secret\nOTEL_EXPORTER_OTLP_HEADERS=x=secret\nOTEL_EXPORTER_OTLP_LOGS_HEADERS=x=secret\n"
+      );
+      const fetchImpl = vi.fn().mockResolvedValue(createEmptyTrackerResponse());
+      const spawnImpl = vi.fn().mockReturnValue({ pid: 4306, unref: vi.fn() });
+      const createPipeline = vi
+        .fn()
+        .mockResolvedValue({ shutdown: async () => {} });
+      const stderr = { write: vi.fn() };
+      const service = new OrchestratorService(store, projectConfig, {
+        logLevel,
+        telemetry: { createPipeline },
+        fetchImpl,
+        spawnImpl: spawnImpl as never,
+        stderr,
+      });
+      const loader = service as unknown as {
+        loadProjectWorkflow: (
+          project: typeof projectConfig,
+          repo: RepositoryRef
+        ) => Promise<WorkflowResolution>;
+      };
+      await service.runOnce();
+      expect(createPipeline).toHaveBeenCalledTimes(1);
+      expect(spawnImpl).not.toHaveBeenCalled();
+      const original = await loader.loadProjectWorkflow(
+        projectConfig,
+        repository
+      );
+      expect(original.isValid).toBe(true);
 
-    await writeFile(
-      envPath,
-      "OTEL_EXPORTER_OTLP_HEADERS=x=secret\nOTEL_EXPORTER_OTLP_LOGS_HEADERS=x=secret\n"
-    );
-    const invalid = await loader.loadProjectWorkflow(projectConfig, repository);
-    expect(invalid).toMatchObject({
-      isValid: false,
-      usedLastKnownGood: true,
-      workflow: original.workflow,
-      validationError: expect.stringContaining("OTLP_AUTH"),
-    });
-    fetchImpl.mockResolvedValue(createTrackerResponse(repository));
-    await service.runOnce();
+      await writeFile(
+        envPath,
+        "OTEL_EXPORTER_OTLP_HEADERS=x=secret\nOTEL_EXPORTER_OTLP_LOGS_HEADERS=x=secret\n"
+      );
+      const invalid = await loader.loadProjectWorkflow(
+        projectConfig,
+        repository
+      );
+      expect(invalid).toMatchObject({
+        isValid: false,
+        usedLastKnownGood: true,
+        workflow: original.workflow,
+        validationError: expect.stringContaining("OTLP_AUTH"),
+      });
+      fetchImpl.mockResolvedValue(createTrackerResponse(repository));
+      await service.runOnce();
 
-    expect(spawnImpl).toHaveBeenCalledTimes(1);
-    const env = spawnImpl.mock.calls[0]?.[2]?.env;
-    expect(env?.OTLP_AUTH).toBeUndefined();
-    expect(env?.OTEL_EXPORTER_OTLP_HEADERS).toBeUndefined();
-    expect(env?.OTEL_EXPORTER_OTLP_LOGS_HEADERS).toBeUndefined();
-    expect(createPipeline).toHaveBeenCalledTimes(1);
-    expect(stderr.write).toHaveBeenCalledWith(
-      expect.stringContaining("failed to reload WORKFLOW.md")
-    );
-    const runs = await store.loadAllRuns();
-    expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ status: "running", lastError: null });
-  });
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      const env = spawnImpl.mock.calls[0]?.[2]?.env;
+      expect(env?.OTLP_AUTH).toBeUndefined();
+      expect(env?.OTEL_EXPORTER_OTLP_HEADERS).toBeUndefined();
+      expect(env?.OTEL_EXPORTER_OTLP_LOGS_HEADERS).toBeUndefined();
+      expect(createPipeline).toHaveBeenCalledTimes(1);
+      expect(stderr.write).toHaveBeenCalledWith(
+        expect.stringContaining("failed to reload WORKFLOW.md")
+      );
+      const status = await store.loadProjectStatus(projectConfig.projectId);
+      expect(status?.lastError).toBe(invalid.validationError);
+      expect(status?.lastError).not.toMatch(/[\r\n]|\/.*\.js/);
+      const warnings = stderr.write.mock.calls.filter(([line]) =>
+        line.includes("failed to reload WORKFLOW.md")
+      );
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0][0].includes("\n    at ")).toBe(logLevel === "verbose");
+      const runs = await store.loadAllRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ status: "running", lastError: null });
+    }
+  );
 
   it.each(["shared-name", "missing-endpoint"])(
     "OT-09 preserves LKG across exporter %s reload faults",

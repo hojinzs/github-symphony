@@ -247,8 +247,9 @@ EOF
 lock_dir="$CONFIG_DIR-lock/projects/$beta_id/runs/locked"
 mkdir -p "$lock_dir"
 stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-jq --arg project "$beta_id" --arg stamp "$stamp" "
-  .[1] | {runId:\"locked\", projectId:\$project, issueId:.id,
+jq -e --arg project "$beta_id" --arg stamp "$stamp" "
+  .[] | select(.id == \"standalone-beta\") |
+  {runId:\"locked\", projectId:\$project, issueId:.id,
     issueSubjectId:.id, issueIdentifier:.identifier, issueState:.state,
     repository, status:\"failed\", createdAt:\$stamp, updatedAt:\$stamp,
     completedAt:\$stamp, runtimeSession:{exitClassification:\"convergence-detected\"}}

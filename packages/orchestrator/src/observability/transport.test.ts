@@ -3,6 +3,26 @@ import { exportLogBatch } from "./transport.js";
 
 afterEach(() => vi.useRealTimers());
 describe("bounded OTLP transport", () => {
+  it("reports refused connections as transient before counting exhausted retries as timeout", async () => {
+    vi.useFakeTimers();
+    const transient = vi.fn();
+    const result = exportLogBatch(
+      { endpoint: "http://receiver/v1/logs", headers: {} },
+      new Uint8Array(),
+      2,
+      new AbortController().signal,
+      async () => {
+        throw Object.assign(new Error("connect refused"), {
+          code: "ECONNREFUSED",
+        });
+      },
+      () => 0,
+      transient
+    );
+    await vi.runAllTimersAsync();
+    expect(await result).toEqual({ reason: "timeout", rejected: 2 });
+    expect(transient).toHaveBeenCalledTimes(3);
+  });
   it("honors a Retry-After delay within the lifetime", async () => {
     vi.useFakeTimers();
     const started = Date.now();

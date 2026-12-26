@@ -1086,6 +1086,72 @@ describe("runDoctorDiagnostics", () => {
     });
   });
 
+  it.each([
+    ["linear", null, [], "warn", "no required checks"],
+    ["unprotected", null, [], "warn", "no required checks"],
+    [
+      "classic protection",
+      { requiredStatusCheckContexts: ["build"] },
+      [],
+      "pass",
+      "requires",
+    ],
+    ["ruleset", null, [{ type: "REQUIRED_STATUS_CHECKS" }], "pass", "requires"],
+    ["unavailable", null, null, "warn", "Could not verify"],
+  ] as const)(
+    "checks default branch CI for %s",
+    async (scenario, refUpdateRule, nodes, status, message) => {
+      const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
+      const workspaceDir = join(configDir, "workspaces");
+      await prepareDoctorPaths(configDir, workspaceDir);
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const detail = createProjectDetail();
+      const report = await withCwd(repoDir, () =>
+        runDoctorDiagnostics(baseOptions(configDir), [], {
+          ...authDependencies(),
+          inspectManagedProjectSelection: async () => ({
+            kind: "resolved",
+            projectId: "tenant-a",
+            projectConfig:
+              scenario === "linear"
+                ? createLinearProjectConfig(workspaceDir)
+                : createProjectConfig(
+                    workspaceDir,
+                    detail.id,
+                    detail.linkedRepositories
+                  ),
+          }),
+          getProjectDetail: async () => detail,
+          createClient: (token) => ({
+            token,
+            apiUrl: "https://api.github.test/graphql",
+            fetchImpl: async () =>
+              nodes
+                ? Response.json({
+                    data: {
+                      repository: {
+                        defaultBranchRef: {
+                          name: "trunk",
+                          refUpdateRule,
+                          rules: { nodes, pageInfo: { hasNextPage: false } },
+                        },
+                      },
+                    },
+                  })
+                : new Response(null, { status: 403 }),
+          }),
+          pathEnv,
+        })
+      );
+      expect(
+        report.checks.find((check) => check.id === "github_required_checks")
+      ).toMatchObject({
+        status,
+        summary: expect.stringContaining(message),
+      });
+    }
+  );
+
   it("snapshots provider deprecation guidance for flat GitHub keys", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
     const workspaceDir = join(configDir, "workspaces");

@@ -48,6 +48,8 @@ gh-symphony project start --project-dir "$PWD" --once
 
 Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. If the workflow references a missing runtime or hook, fix it before starting. Run `doctor` again after starting for full project checks.
 
+For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
+
 If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for safe local remediation guidance. After the one-shot run succeeds, start continuous orchestration with:
 
 ```bash
@@ -84,6 +86,7 @@ gh-symphony
   doctor
   config show | set | edit
   project list | start | status | stop
+  control-plane run --config <file>
   agent setup | enroll | run
   agent service install | start | stop | restart | status | uninstall
   agent project add <folder> | list | remove <local-project-id>
@@ -95,12 +98,12 @@ gh-symphony
 
 ### Current project and management compatibility
 
-| Surface               | Current scope                                                                                                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `project`             | Local orchestration of an existing project folder; `--project-dir <path>` selects the folder.                                                                                        |
-| `project start --web` | Existing per-project dashboard and API; separate from aggregate fleet management.                                                                                                    |
-| `agent`               | Host enrollment, user service and allowlist registration of existing prepared folders. It does not provision project folders or replace their `WORKFLOW.md`.                         |
-| `control-plane`       | Approved aggregate-management design, but no public CLI command or fleet listener assembly is currently shipped. Internal fleet packages are separate from `packages/control-plane`. |
+| Surface               | Current scope                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `project`             | Local orchestration of an existing project folder; `--project-dir <path>` selects the folder.                                                                |
+| `project start --web` | Existing per-project dashboard and API; separate from aggregate fleet management.                                                                            |
+| `agent`               | Host enrollment, user service and allowlist registration of existing prepared folders. It does not provision project folders or replace their `WORKFLOW.md`. |
+| `control-plane run`   | Runs the [fleet HTTPS service](docs/control-plane.md) in the foreground. It rejects public and wildcard binds and has no human login.                        |
 
 Existing local commands remain valid:
 
@@ -295,6 +298,10 @@ detect project `.env` changes; Symphony never exposes environment names or
 values through this surface.
 
 ### Observability Surfaces
+
+An invalid workflow reload produces one warning and at most one reminder per
+minute while the same error persists. Use `--verbose` to see available validation
+stacks. Project status keeps a one-line summary.
 
 Doctor shares the runtime’s SDK-free OTLP credential ownership and resource validation.
 Remediation reports fixed validation reasons without endpoint or header values; unknown
@@ -1127,6 +1134,10 @@ when that state is inactive. A round trip between polls can go unnoticed.
 Healthy continuations and runs that exhaust connection or timeout retries
 before acquiring their first turn lease leave the failure budget unchanged.
 Workers retry a lease twice on transport failure. A denial ends the run immediately.
+
+When a tracker read hits a rate limit, `gh-symphony project status` shows
+the wait and its UTC deadline in the retry queue. The orchestrator resumes
+the read automatically without advancing the attempt or failure count.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.
 

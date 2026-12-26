@@ -3,7 +3,7 @@
 ## Setup
 
 Run `pnpm build`, then `node e2e/otlp-lifecycle-contract.mjs` locally, or
-`./e2e/run-otlp-lifecycle-e2e.sh` for the isolated Docker run and all three probes.
+`./e2e/run-otlp-lifecycle-e2e.sh` for the isolated Docker run and all eight probes.
 The fixture creates temporary project state, an empty file tracker, a real
 HTTP control-plane listener and a local receiver. Explicit injection enables
 the built owned pipeline; default production startup still rejects enablement.
@@ -21,7 +21,8 @@ the CLI package audit; this loopback fixture is not Epic Collector dogfood proof
    Verify applied enablement remains true, pending disable/restart is visible,
    construction occurs once, and exporter degradation leaves `lastError` null.
 4. Reload an invalid credential-bearing endpoint. Verify last-known-good workflow
-   and unchanged applied/pending status.
+   and unchanged applied/pending status. Repeat the tick and verify a single warning
+   and the same one-line HTTP lastError.
 5. Revert to startup policy; verify pending clears and secret sentinels from
    credentials/receiver/invalid URLs are absent from HTTP output and diagnostics.
 6. Shutdown and verify the shared telemetry operation completes in five seconds
@@ -30,6 +31,7 @@ the CLI package audit; this loopback fixture is not Epic Collector dogfood proof
    enablement, then query JSON status. Verify the CLI supplies production capability,
    applied enablement is true, coordination remains healthy and credentials stay absent.
 8. Plant each forbidden condition and require failure after its reached marker:
+   `--probe=duplicate-reload` adds a duplicate warning after the second invalid tick.
    `--probe=pending-disable` discards the applied owner before the disable reload;
    `--probe=secret-diagnostic` writes a credential sentinel into persisted status.
    `--probe=cli-capability` removes applied enablement from the CLI result.
@@ -38,8 +40,7 @@ the CLI package audit; this loopback fixture is not Epic Collector dogfood proof
 
 The normal run prints `OTLP H/I lifecycle contract passed`. Every named assertion
 prints `reached:` before evaluation. Each probe fails with `AssertionError` after
-its matching marker. The Docker runner validates all three conditions rather than
-accepting any arbitrary non-zero process exit.
+its matching marker. The Docker runner checks the marker and assertion failure for every probe.
 
 Real-provider unit fixtures separately verify both concurrent flushes start,
 abort pending requests and clear timers within the same five-second deadline;
