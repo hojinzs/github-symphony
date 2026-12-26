@@ -1660,24 +1660,49 @@ Prompt body`
     });
   });
 
-  it("reports actionable failures for missing authentication and managed project config", async () => {
+  it.each([false, true])(
+    "checks prerequisites before first start (workflow present: %s)",
+    async (present) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const cwd = present
+        ? repoDir
+        : await mkdtemp(join(tmpdir(), "doctor-empty-"));
+      const stdout = captureWrites(process.stdout);
+      try {
+        await withCwd(cwd, () =>
+          runDoctorCommand(
+            [],
+            baseOptions(join(cwd, "missing")),
+            authDependencies({ pathEnv })
+          )
+        );
+      } finally {
+        stdout.restore();
+      }
+      expect(process.exitCode).toBe(0);
+      expect(stdout.output()).toContain(
+        present ? "gh-symphony project start" : "gh-symphony setup"
+      );
+      expect(stdout.output()).not.toContain(
+        present ? "gh-symphony setup" : "project start"
+      );
+      expect(stdout.output()).not.toContain("FAIL");
+    }
+  );
+
+  it("keeps missing authentication fatal before project registration", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
-    const { repoDir } = await createWorkflowFixture();
-
+    const { repoDir, pathEnv } = await createWorkflowFixture();
     const report = await withCwd(repoDir, () =>
-      runDoctorDiagnostics(baseOptions(configDir), [], {
-        ...authDependencies({
+      runDoctorDiagnostics(
+        baseOptions(configDir),
+        [],
+        authDependencies({
           checkGhAuthenticated: () => ({ authenticated: false }),
-        }),
-        inspectManagedProjectSelection: async () => ({
-          kind: "no_projects",
-          message:
-            "No repository runtime config is configured. Run 'gh-symphony repo init' first.",
-        }),
-        pathEnv: "",
-      })
+          pathEnv,
+        })
+      )
     );
-
     expect(report.ok).toBe(false);
     expect(
       report.checks.find((check) => check.id === "gh_authentication")
@@ -1685,16 +1710,38 @@ Prompt body`
       status: "fail",
       remediation: expect.stringContaining("gh auth login"),
     });
-    expect(
-      report.checks.find((check) => check.id === "managed_project")
-    ).toMatchObject({
-      status: "fail",
-      summary: expect.stringContaining("repo init"),
-      remediation: expect.stringContaining("--project-dir <path>"),
-    });
-    expect(
-      report.checks.find((check) => check.id === "managed_project")?.remediation
-    ).toContain("project start");
+    expect(report.checks.map((check) => check.id)).toEqual([
+      "node_runtime",
+      "git_installation",
+      "gh_installation",
+      "gh_authentication",
+      "gh_scopes",
+    ]);
+  });
+
+  it("fails when a configured project has lost its cache", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const stdout = captureWrites(process.stdout);
+    try {
+      await withCwd(repoDir, () =>
+        runDoctorCommand(
+          [],
+          baseOptions(repoDir),
+          authDependencies({
+            pathEnv,
+            inspectManagedProjectSelection: async () => ({
+              kind: "configured_project_missing",
+              projectId: "lost",
+              message: "Missing cached project.",
+            }),
+          })
+        )
+      );
+    } finally {
+      stdout.restore();
+    }
+    expect(process.exitCode).toBe(1);
+    expect(stdout.output()).toContain("FAIL Managed project selection");
   });
 
   it("no longer emits the worker GitHub credential check", async () => {
@@ -2938,7 +2985,7 @@ describe("doctor command handler", () => {
 
   it("reports manual remediation commands in non-interactive fix mode", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
-    const { repoDir } = await createWorkflowFixture();
+    const repoDir = await mkdtemp(join(tmpdir(), "doctor-empty-"));
     const stdout = captureWrites(process.stdout);
 
     try {
@@ -2963,6 +3010,7 @@ describe("doctor command handler", () => {
       stdout.restore();
     }
 
+    expect(stdout.output()).not.toContain("workflow init");
     const report = JSON.parse(stdout.output()) as {
       ok: boolean;
       remediation?: {
@@ -3046,7 +3094,7 @@ describe("doctor command handler", () => {
 
   it("does not launch remediation subprocesses while preserving JSON-only stdout", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-json-fix-"));
-    const { repoDir } = await createWorkflowFixture();
+    const repoDir = await mkdtemp(join(tmpdir(), "doctor-empty-"));
     const stdout = captureWrites(process.stdout);
     const spawnSync = vi.fn(() => ({
       status: 0,
@@ -3081,6 +3129,7 @@ describe("doctor command handler", () => {
     }
 
     expect(spawnSync).not.toHaveBeenCalled();
+    expect(stdout.output()).not.toContain("workflow init");
     const report = JSON.parse(stdout.output()) as {
       remediation?: { steps: Array<{ checkId: string; status: string }> };
     };
@@ -3100,7 +3149,7 @@ describe("doctor command handler", () => {
 
   it("forwards config context to interactive remediation subprocesses", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-fix-config-"));
-    const { repoDir } = await createWorkflowFixture();
+    const repoDir = await mkdtemp(join(tmpdir(), "doctor-empty-"));
     const stdout = captureWrites(process.stdout);
     const spawnSync = vi
       .fn()
@@ -3141,6 +3190,7 @@ describe("doctor command handler", () => {
       stdout.restore();
     }
 
+    expect(spawnSync).toHaveBeenCalledTimes(1);
     expect(spawnSync).toHaveBeenCalledWith(
       process.execPath,
       ["/tmp/gh-symphony.js", "--config", configDir, "setup"],

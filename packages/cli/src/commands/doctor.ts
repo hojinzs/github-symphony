@@ -163,6 +163,7 @@ export type DoctorReport = {
   authSource: GitHubAuthSource | null;
   authLogin: string | null;
   checks: DoctorCheckResult[];
+  nextStep?: "setup" | "project start --once";
   remediation?: {
     attempted: boolean;
     steps: DoctorRemediationStep[];
@@ -718,16 +719,19 @@ async function checkWorkflow(
 
   try {
     markdown = await deps.readFile(workflowPath, "utf8");
-  } catch {
+  } catch (error) {
     return {
       status: "fail",
-      reason: "missing",
+      reason:
+        (error as NodeJS.ErrnoException).code === "ENOENT"
+          ? "missing"
+          : "invalid",
       workflowPath,
       summary: externalWorkflowPath
         ? `WORKFLOW.md was not found at the registered project path ${workflowPath}.`
         : "WORKFLOW.md was not found in the repository root.",
       remediation: externalWorkflowPath
-        ? `Restore ${workflowPath}; the folder's workflow is derived on every 'gh-symphony project start'.`
+        ? `Restore ${workflowPath} or run 'gh-symphony setup' in the project folder.`
         : "Run 'gh-symphony workflow init' in this repository or add a valid WORKFLOW.md at the repo root.",
     };
   }
@@ -1984,21 +1988,6 @@ export async function runDoctorDiagnostics(
       });
       checks.push(buildGitHubGraphqlEndpointCheck(githubGraphqlEndpoint));
     }
-  } else {
-    checks.push(
-      failCheck(
-        "managed_project",
-        "Managed project selection",
-        resolvedProjectConfig.message,
-        "Run 'gh-symphony project start --project-dir <path>' to refresh the standalone project config, then run this command from that folder or pass '--project-dir <path>'.",
-        {
-          reason: resolvedProjectConfig.kind,
-          ...(resolvedProjectConfig.projectId
-            ? { projectId: resolvedProjectConfig.projectId }
-            : {}),
-        }
-      )
-    );
   }
 
   const externalWorkflowPath =
@@ -2123,6 +2112,53 @@ export async function runDoctorDiagnostics(
         `Missing required scopes: ${missingScopes.join(", ")}.`,
         `Run '${ghRefreshCommand}' and confirm 'gh auth status${ghHostnameArg}' shows the updated scopes.`,
         { missing: missingScopes, scopes: ghScopes.scopes }
+      )
+    );
+  }
+
+  function buildReport(): DoctorReport {
+    return {
+      ok: checks.every((check) => check.status !== "fail"),
+      checkedAt: new Date().toISOString(),
+      configDir: options.configDir,
+      projectId: resolvedProjectId,
+      authSource,
+      authLogin,
+      checks,
+    };
+  }
+
+  if (resolvedProjectConfig.kind !== "resolved") {
+    // Explicit targets and live probes still require a registered project.
+    if (
+      !parsedArgs.projectId &&
+      !parsedArgs.smoke &&
+      !parsedArgs.otlpProbe &&
+      !parsedArgs.bundle &&
+      (resolvedProjectConfig.kind === "missing_global_config" ||
+        resolvedProjectConfig.kind === "no_projects") &&
+      (workflow.status === "pass" || workflow.reason === "missing")
+    ) {
+      return {
+        ...buildReport(),
+        nextStep: workflow.status === "pass" ? "project start --once" : "setup",
+      };
+    }
+
+    checks.push(
+      failCheck(
+        "managed_project",
+        "Managed project selection",
+        resolvedProjectConfig.message,
+        workflow.status === "pass"
+          ? "Run 'gh-symphony project start --once' from the project folder to refresh its configuration."
+          : "Check the project selection or run 'gh-symphony setup' in a new project folder.",
+        {
+          reason: resolvedProjectConfig.kind,
+          ...(resolvedProjectConfig.projectId
+            ? { projectId: resolvedProjectConfig.projectId }
+            : {}),
+        }
       )
     );
   }
@@ -2616,15 +2652,7 @@ export async function runDoctorDiagnostics(
     );
   }
 
-  return {
-    ok: checks.every((check) => check.status !== "fail"),
-    checkedAt: new Date().toISOString(),
-    configDir: options.configDir,
-    projectId: resolvedProjectId,
-    authSource,
-    authLogin,
-    checks,
-  };
+  return buildReport();
 }
 
 function buildRuntimeInstallGuidance(
@@ -2825,6 +2853,17 @@ async function runDoctorFixes(
 ): Promise<DoctorRemediationStep[]> {
   const steps: DoctorRemediationStep[] = [];
   const interactive = !options.json && isInteractiveTerminal(deps);
+  function runSetup(details?: Record<string, unknown>) {
+    return runCliRemediation(
+      "Standalone project setup",
+      "managed_project",
+      ["setup"],
+      deps,
+      options,
+      interactive,
+      details
+    );
+  }
   const failed = new Map(
     report.checks
       .filter((check) => check.status === "fail")
@@ -2909,31 +2948,7 @@ async function runDoctorFixes(
         break;
       }
       case "managed_project":
-        if (check.details?.reason === "multiple_projects_require_selection") {
-          steps.push(
-            runCliRemediation(
-              "Standalone project setup",
-              check.id,
-              ["setup"],
-              deps,
-              options,
-              interactive,
-              check.details
-            )
-          );
-          break;
-        }
-        steps.push(
-          runCliRemediation(
-            "Standalone project setup",
-            check.id,
-            ["setup"],
-            deps,
-            options,
-            interactive,
-            check.details
-          )
-        );
+        steps.push(runSetup(check.details));
         break;
       case "github_project_resolution": {
         if (failed.has("managed_project")) {
@@ -3079,6 +3094,9 @@ async function runDoctorFixes(
     }
   }
 
+  if (report.nextStep === "setup") {
+    steps.push(runSetup());
+  }
   return steps;
 }
 
@@ -3121,6 +3139,12 @@ function renderTextReport(report: DoctorReport): string {
       ? "Doctor completed successfully."
       : "Doctor found required checks that need attention."
   );
+  if (report.nextStep) {
+    lines.push(
+      "Project checks deferred until first start.",
+      `Next step: gh-symphony ${report.nextStep}`
+    );
+  }
   return lines.join("\n");
 }
 

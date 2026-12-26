@@ -29,6 +29,17 @@ PROJECT_ROOT=/tmp/standalone-projects
 FIXTURE=/tmp/standalone-issues.json
 
 mkdir -p "$HOME"
+(
+  cd "$HOME"
+  doctor_status=0
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" --json doctor > first-run.json || doctor_status=$?
+  # This image lacks GitHub authentication. Only machine checks should run.
+  test "$doctor_status" -eq 1
+  jq -e ".nextStep == \"setup\" and
+    ([.checks[].id] | sort) == [\"gh_authentication\", \"gh_installation\", \"gh_scopes\", \"git_installation\", \"node_runtime\"]" first-run.json
+  echo "First-run doctor suggested setup and checked only machine prerequisites"
+)
+
 write_project() {
   project_dir=$1
   label=$2

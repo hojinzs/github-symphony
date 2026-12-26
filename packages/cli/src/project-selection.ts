@@ -41,11 +41,11 @@ function explicitProjectRequiredMessage(): string {
 }
 
 function diagnosticProjectRequiredMessage(): string {
-  return "Multiple managed projects are configured, cwd has no cached standalone runtime config, and no active project is set. Run 'gh-symphony project start' from the standalone project folder to refresh its runtime config, run the diagnostic from that folder, or pass '--project-id <project-id>' to select one. Run 'gh-symphony project list' to see configured project ids. For doctor, you can also pass '--project-dir <path>'.";
+  return "Multiple managed projects are configured, cwd has no cached standalone runtime config, and no active project is set. Run the diagnostic from a configured project folder or pass '--project-id <project-id>' to select one. Run 'gh-symphony project list' to see configured project ids. For doctor, you can also pass '--project-dir <path>'.";
 }
 
 function projectConfigRemediation(): string {
-  return "Run 'gh-symphony project start --project-dir <path>' to refresh the standalone project config, then run diagnostics from that folder or select it explicitly.";
+  return "Check the project id with 'gh-symphony project list' or select an existing project folder.";
 }
 
 function missingProjectConfigMessage(projectId: string): string {
@@ -104,7 +104,7 @@ export async function inspectManagedProjectSelection(
     return {
       kind: "missing_global_config",
       message:
-        "No standalone project config found. Run 'gh-symphony project start --project-dir <path>' first.",
+        "No standalone project config found. Run 'gh-symphony setup' in a new project folder.",
     };
   }
 
@@ -113,7 +113,7 @@ export async function inspectManagedProjectSelection(
     return {
       kind: "no_projects",
       message:
-        "No standalone project config is configured. Run 'gh-symphony project start --project-dir <path>' first.",
+        "No standalone project config is configured. Run 'gh-symphony setup' in a new project folder.",
     };
   }
 

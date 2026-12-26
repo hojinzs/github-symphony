@@ -180,7 +180,7 @@ describe("deriveStandaloneProject", () => {
 
       await expect(
         deriveStandaloneProject(projectDir, { configDir })
-      ).rejects.toThrow("No WORKFLOW.md in");
+      ).rejects.toThrow(/No WORKFLOW\.md in .*gh-symphony setup/);
       const exitPath = join(
         configDir,
         "projects",

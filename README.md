@@ -40,12 +40,13 @@ Prerequisites: Node.js 24+, Git, GitHub auth with `repo`, `read:org`, and `proje
 
 ```bash
 npm install -g @gh-symphony/cli
-gh-symphony doctor
-
 mkdir my-symphony-project && cd my-symphony-project
+gh-symphony doctor
 gh-symphony setup
 gh-symphony project start --project-dir "$PWD" --once
 ```
+
+Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. Run `doctor` again after starting to check the project and runtime.
 
 If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for safe local remediation guidance. After the one-shot run succeeds, start continuous orchestration with:
 
