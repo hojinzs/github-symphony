@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { matchesWorkflowState } from "@gh-symphony/core";
 
 export const DEFAULT_REFRESH_FAILURE_THRESHOLD = 3;
@@ -24,7 +25,11 @@ export type TrackerRefreshResult = {
 export type TurnLeaseResult =
   | { status: "acquired"; expiresAt: string }
   | { status: "denied"; reason: string }
-  | { status: "unavailable"; reason: string };
+  | {
+      status: "unavailable";
+      reason: string;
+      exitClassification?: "first-lease-unavailable";
+    };
 
 export function resolveRefreshFailureThreshold(
   value: string | undefined
@@ -267,48 +272,64 @@ export async function acquireTurnLease(
     };
   }
 
-  try {
-    const response = await fetchImpl(
-      `${orchestratorUrl}/api/v1/worker-turn-lease`,
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${apiToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ issueId, runId, turn }),
-        signal: AbortSignal.timeout(ORCHESTRATOR_REQUEST_TIMEOUT_MS),
-      }
-    );
-    const payload = (await response.json().catch(() => null)) as {
-      acquired?: boolean;
-      expiresAt?: string;
-      reason?: string;
-    } | null;
+  const backoffMs = [250, 500];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetchImpl(
+        `${orchestratorUrl}/api/v1/worker-turn-lease`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${apiToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ issueId, runId, turn }),
+          signal: AbortSignal.timeout(ORCHESTRATOR_REQUEST_TIMEOUT_MS),
+        }
+      );
+      const payload = (await response.json().catch((error: unknown) => {
+        // A denial is final even if the response body was interrupted.
+        if (!response.ok || error instanceof SyntaxError) return null;
+        throw error;
+      })) as {
+        acquired?: boolean;
+        expiresAt?: string;
+        reason?: string;
+      } | null;
 
-    if (!response.ok) {
-      if (response.status === 409 || response.status === 403) {
+      if (!response.ok) {
+        if (response.status === 409 || response.status === 403) {
+          return {
+            status: "denied",
+            reason:
+              payload?.reason ?? `lease request rejected (${response.status})`,
+          };
+        }
         return {
-          status: "denied",
+          status: "unavailable",
           reason:
-            payload?.reason ?? `lease request rejected (${response.status})`,
+            payload?.reason ?? `lease endpoint returned ${response.status}`,
         };
+      }
+
+      if (payload?.acquired !== true || !payload.expiresAt) {
+        return { status: "unavailable", reason: "invalid lease response" };
+      }
+
+      return { status: "acquired", expiresAt: payload.expiresAt };
+    } catch (error) {
+      const wait = backoffMs[attempt];
+      if (wait !== undefined) {
+        await delay(wait);
+        continue;
       }
       return {
         status: "unavailable",
-        reason: payload?.reason ?? `lease endpoint returned ${response.status}`,
+        reason: error instanceof Error ? error.message : String(error),
+        ...(turn === 1
+          ? { exitClassification: "first-lease-unavailable" as const }
+          : {}),
       };
     }
-
-    if (payload?.acquired !== true || !payload.expiresAt) {
-      return { status: "unavailable", reason: "invalid lease response" };
-    }
-
-    return { status: "acquired", expiresAt: payload.expiresAt };
-  } catch (error) {
-    return {
-      status: "unavailable",
-      reason: error instanceof Error ? error.message : String(error),
-    };
   }
 }
