@@ -32,30 +32,34 @@ export function generateLandSkill(_ctx: SkillTemplateContext): string {
   lines.push(
     "   Read the pull request through `github_graphql` with `headRefOid reviews(last:30){nodes{state body author{login __typename} submittedAt commit{oid}}}`. A qualifying human approval has `state == APPROVED`, `author.__typename != Bot`, and `commit.oid == headRefOid`; save the latest such review and its `submittedAt`. Read review threads with `comments(first: 1) { nodes { createdAt } }`. An unresolved actionable thread created after the approval fails Land as rework; a thread created at or before that approval is absorbed by the approval and does not block Land."
   );
-  lines.push("2. **All CI checks are green**:");
-  lines.push("   ```bash");
-  lines.push("   gh pr checks");
-  lines.push("   ```");
+  lines.push("2. **Head CI gate**");
+  lines.push(
+    "   Use `github_graphql` to read the PR head and `commits(last:1)`. Request `isRequired(pullRequestNumber: $number)` on both CheckRun and StatusContext, along with name/status/conclusion or context/state."
+  );
+  lines.push(
+    "   Read all pages of `statusCheckRollup.contexts` for the commit matching `headRefOid`. Gate on entries with `isRequired: true`. If none are marked required, treat every reported check as required. Only a `COMPLETED` CheckRun with `SUCCESS`/`NEUTRAL`/`SKIPPED` or a StatusContext with `SUCCESS` passes. Any terminal failure triggers Land-return rework, even while other checks are pending. Re-evaluate the full gate on every poll."
+  );
+  lines.push(
+    "   Before updating the branch, record the gated check names and status contexts in the workpad. After any update (including conflict resolution), discard old results and wait for those checks to register again on the new SHA. A missing rollup or an empty list on the updated head is pending, even on retry. Poll every 10 seconds for registration (up to 5 minutes) and completion (up to 30 minutes). Never merge while a gated CheckRun is incomplete or a gated StatusContext is `EXPECTED` or `PENDING`. If either limit or the turn budget expires, record the SHA and outstanding checks, stay in `Land` and resume on a later run without a status transition. When green, restart the merged guard and full pre-flight."
+  );
   lines.push("3. **Branch is up-to-date with base**:");
   lines.push("   ```bash");
   lines.push(
     "   git fetch origin && git merge-base --is-ancestor origin/main HEAD"
   );
   lines.push("   ```");
-  lines.push("   If not up-to-date, run the `/pull` skill first.");
+  lines.push(
+    "   If not up-to-date, run the `/pull` skill, publish the updated branch and restart pre-flight with the CI wait in step 2."
+  );
   lines.push("");
   lines.push("## Flow");
   lines.push("");
   lines.push(
     "1. Run the Merged-PR Precedence Guard, then run pre-flight checks only if the PR remains open. The human-owned `In review` → `Land` transition is already confirmed before this skill runs; do not replay it or post a duplicate status comment."
   );
-  lines.push("2. If all checks pass, merge the PR:");
-  lines.push("   ```bash");
-  lines.push("   gh pr merge --squash    # squash merge (default)");
-  lines.push("   # or: gh pr merge --merge   # merge commit");
-  lines.push("   # or: gh pr merge --rebase  # rebase merge");
-  lines.push("   ```");
-  lines.push("   Use squash merge per project policy.");
+  lines.push(
+    "2. If all checks pass, use `mergePullRequest` through `github_graphql` with `mergeMethod: SQUASH` and `expectedHeadOid` set to the verified SHA. Restart pre-flight if the head changed."
+  );
   lines.push("3. On merge success:");
   lines.push(
     "   - Prepare the policy-authored `Land → Done` body, then send transition intent through the **gh-project skill**"

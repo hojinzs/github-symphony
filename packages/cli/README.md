@@ -87,6 +87,8 @@ gh-symphony doctor --bundle
 GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token gh-symphony doctor --json
 ```
 
+For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. After a branch update, Land waits for checks to register again and stays in Land if CI outlasts the turn.
+
 Enable shell completion:
 
 ```bash

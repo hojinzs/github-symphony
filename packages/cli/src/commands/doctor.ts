@@ -44,6 +44,7 @@ import {
   findLinkedRepository,
   getProjectDetail,
   GitHubApiError,
+  getDefaultBranchChecks,
   listRepositoryLabels,
   type ProjectDetail,
 } from "../github/client.js";
@@ -97,6 +98,7 @@ type DoctorCheckId =
   | "managed_project"
   | "github_graphql_endpoint"
   | "github_project_resolution"
+  | "github_required_checks"
   | "linear_tracker_resolution"
   | "config_directory"
   | "runtime_root"
@@ -416,6 +418,34 @@ function warnCheck(
     remediation,
     details,
   };
+}
+
+async function checkRequiredChecks(
+  client: ReturnType<typeof createClient>,
+  { owner, name }: { owner: string; name: string }
+): Promise<DoctorCheckResult> {
+  const id = "github_required_checks";
+  const title = "Default branch CI";
+  const result = await getDefaultBranchChecks(client, owner, name).catch(
+    () => null
+  );
+  if (!result) {
+    return warnCheck(
+      id,
+      title,
+      `Could not verify required checks for ${owner}/${name}.`,
+      "Confirm access to the default branch protection and rulesets."
+    );
+  }
+  const branch = `${owner}/${name} (${result.branch})`;
+  return result.required
+    ? passCheck(id, title, `${branch} requires status checks.`)
+    : warnCheck(
+        id,
+        title,
+        `${branch} has no required checks. Land waits for every reported check on the PR head.`,
+        "Configure required status checks in branch protection or a ruleset to select which checks gate merges."
+      );
 }
 
 function formatAuthSource(source: GitHubAuthSource): string {
@@ -2196,6 +2226,10 @@ export async function runDoctorDiagnostics(
       });
       const detail = await deps.getProjectDetail(client, bindingId);
       resolvedGithubProjectDetail = detail;
+      const repository = resolvedProjectConfig.projectConfig.repository;
+      if (repository) {
+        checks.push(await checkRequiredChecks(client, repository));
+      }
       checks.push(
         passCheck(
           "github_project_resolution",

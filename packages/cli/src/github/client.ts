@@ -144,6 +144,63 @@ export function createClient(
   };
 }
 
+export async function getDefaultBranchChecks(
+  client: GitHubClient,
+  owner: string,
+  name: string
+): Promise<{ branch: string; required: boolean } | null> {
+  const data = await graphql<{
+    repository: {
+      defaultBranchRef: {
+        name: string;
+        branchProtectionRule: {
+          requiresStatusChecks: boolean;
+          requiredStatusCheckContexts: string[] | null;
+        } | null;
+        rules: {
+          nodes: { type: string }[];
+          pageInfo: { hasNextPage: boolean };
+        };
+      } | null;
+    } | null;
+  }>(
+    client,
+    `
+      query DefaultBranchChecks($owner: String!, $name: String!) {
+        repository(owner: $owner, name: $name) {
+          defaultBranchRef {
+            name
+            branchProtectionRule {
+              requiresStatusChecks
+              requiredStatusCheckContexts
+            }
+            rules(first: 100) {
+              nodes {
+                type
+              }
+              pageInfo {
+                hasNextPage
+              }
+            }
+          }
+        }
+      }
+    `,
+    { owner, name }
+  );
+  const ref = data.repository?.defaultBranchRef;
+  if (!ref) return null;
+  const protection = ref.branchProtectionRule;
+  const required = Boolean(
+    (protection?.requiresStatusChecks &&
+      protection.requiredStatusCheckContexts?.length) ||
+    ref.rules.nodes.some((rule) => rule.type === "REQUIRED_STATUS_CHECKS")
+  );
+  // A partial rule list cannot establish the absence of required checks.
+  if (!required && ref.rules.pageInfo.hasNextPage) return null;
+  return { branch: ref.name, required };
+}
+
 export function deriveGitHubRestApiUrl(graphqlApiUrl: string): string {
   try {
     const url = new URL(graphqlApiUrl);

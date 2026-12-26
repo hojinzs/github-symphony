@@ -47,6 +47,8 @@ gh-symphony setup
 gh-symphony project start --project-dir "$PWD" --once
 ```
 
+For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. After a branch update, Land waits for checks to register again and stays in Land if CI outlasts the turn.
+
 If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for safe local remediation guidance. After the one-shot run succeeds, start continuous orchestration with:
 
 ```bash
