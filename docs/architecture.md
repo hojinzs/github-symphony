@@ -205,8 +205,11 @@ the tracker adapter:
 - The original retry remains active through `before_run`. Coordination retires
   it before saving the replacement, which stays retryable until the worker
   PID is saved. If a stop separates those writes, reconciliation restores
-  the superseded run only when the queued reservation still names it and
-  the issue has no active successor. Normal tracker and capacity checks apply.
+  the failed run named by the queued reservation. A failed launch can also
+  leave the issue pointing to a prepared replacement as running. Recovery
+  requeues that replacement if it failed during restart before acquiring a
+  PID. Both paths require no active successor and retain normal tracker and
+  capacity checks.
 - The repository intentionally diverges from the upstream `on_retry_timer`
   pseudocode for rate limits only. Instead of incrementing the attempt on
   every failed refresh, Coordination treats a typed

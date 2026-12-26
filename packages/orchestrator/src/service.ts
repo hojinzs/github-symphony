@@ -443,6 +443,7 @@ function assertIssueWorkspaceRootIsOutsideRepository(
   );
 }
 
+const RESTART_FAILURE_PREFIX = "Run restart failed: ";
 const SUPERSEDED_RETRY = "Superseded by recovered run.";
 
 class RestartRunFailure extends Error {
@@ -1518,34 +1519,39 @@ export class OrchestratorService {
     const activeRuns = allRuns.filter((run) =>
       isActiveRunRecordStatus(run.status)
     );
-    // Older daemons could stop after retiring the retry but before writing
-    // its successor. Only the outstanding reservation can authorize replay.
+    // A crash can separate retiring a retry (or recording a restart
+    // failure) from committing its successor or updating the queue.
     const activeIssues = new Set(activeRuns.map((run) => run.issueId));
-    const reservations = new Map(
-      issueRecords
-        .filter(
-          (record) =>
-            record.state === "retry_queued" &&
-            record.currentRunId &&
-            record.retryEntry
-        )
-        .map((record) => [record.currentRunId, record])
+    const owners = new Map(
+      issueRecords.map((record) => [record.currentRunId, record])
     );
     for (const run of allRuns) {
-      const reservation = reservations.get(run.runId);
+      const owner = owners.get(run.runId);
       if (
         run.status !== "failed" ||
-        run.lastError !== SUPERSEDED_RETRY ||
-        !reservation?.retryEntry ||
-        reservation.issueId !== run.issueId ||
+        owner?.issueId !== run.issueId ||
         activeIssues.has(run.issueId)
       ) {
         continue;
       }
-      const { dueAt, error } = reservation.retryEntry;
+      // Before spawn the replacement owns the lease as running. Only a
+      // failed restart in this phase can stand in for a queued reservation.
+      const failedLaunch =
+        owner.state === "running" &&
+        run.runPhase === "preparing_workspace" &&
+        !run.processId &&
+        run.lastError?.startsWith(RESTART_FAILURE_PREFIX);
+      const reservation =
+        owner.state === "retry_queued" ? owner.retryEntry : null;
+      if (!reservation && !failedLaunch) {
+        continue;
+      }
+      const dueAt = reservation?.dueAt ?? now.toISOString();
+      const error = reservation?.error ?? null;
       const restored: OrchestratorRunRecord = {
         ...run,
         status: "retrying",
+        startedAt: null,
         nextRetryAt: dueAt,
         retryKind: run.recovery
           ? "recovery"
@@ -1555,6 +1561,9 @@ export class OrchestratorService {
         lastError: error,
       };
       await this.saveLifecycleRun(restored);
+      this.writeStderr(
+        `[retry-restored] ${run.runId} owner=${owner.state} nextAt=${dueAt}`
+      );
       activeRuns.push(restored);
       activeIssues.add(run.issueId);
     }
@@ -6123,6 +6132,7 @@ export class OrchestratorService {
           await this.saveLifecycleRun({
             ...candidate,
             status: "retrying",
+            startedAt: null,
             nextRetryAt: run.nextRetryAt ?? now.toISOString(),
             retryKind: run.retryKind,
             cumulativeTurnCount: resolvePersistedCumulativeTurnCount(run),
@@ -6235,7 +6245,7 @@ export class OrchestratorService {
     recovered: boolean;
     lastError: string;
   }> {
-    const errorMessage = `Run restart failed: ${this.formatErrorMessage(error)}`;
+    const errorMessage = `${RESTART_FAILURE_PREFIX}${this.formatErrorMessage(error)}`;
     const existingIssueRecord = issueRecords.find(
       (record) =>
         record.issueId === run.issueId ||

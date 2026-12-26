@@ -12107,7 +12107,40 @@ Prefer focused changes.
     ]);
   });
 
-  it.each(["before_run", "between saves", "prepared"])(
+  it.each(["released", "active successor"])(
+    "does not restore an interrupted retry with %s",
+    async (condition) => {
+      const { store, service } =
+        await createSuccessfulFinalizationFixture("Todo");
+      await service.runOnce();
+      const queued = (await store.loadRun("run-1"))!;
+      await store.saveRun({
+        ...queued,
+        status: "failed",
+        lastError: "Superseded by recovered run.",
+        nextRetryAt: null,
+        retryKind: null,
+      });
+      if (condition === "released") {
+        const [record] = await store.loadProjectIssueOrchestrations("tenant-1");
+        await store.saveProjectIssueOrchestrations("tenant-1", [
+          { ...record!, state: "released" },
+        ]);
+      } else {
+        await store.saveRun({ ...queued, runId: "successor" });
+      }
+      await service.recover();
+      expect((await store.loadRun("run-1"))?.status).toBe("failed");
+    }
+  );
+
+  it.each([
+    "before_run",
+    "between saves",
+    "prepared",
+    "hook failure",
+    "spawn failure",
+  ])(
     "recovers an interrupted retry at %s on the next start",
     async (boundary) => {
       const {
@@ -12143,19 +12176,36 @@ Prefer focused changes.
         },
       ]);
       const hook = coreModule.executeWorkspaceHook;
-      vi.spyOn(coreModule, "executeWorkspaceHook").mockImplementation(
-        async (input) => {
+      const hookSpy = vi
+        .spyOn(coreModule, "executeWorkspaceHook")
+        .mockImplementation(async (input) => {
           if (boundary === "before_run" && input.kind === "before_run") {
             await service.shutdown();
           }
+          if (boundary === "hook failure" && input.kind === "before_run") {
+            throw new Error("hook failed");
+          }
           return hook(input);
-        }
-      );
+        });
+      if (boundary === "spawn failure") {
+        spawnImpl.mockImplementationOnce(() => {
+          throw new Error("spawn failed");
+        });
+      }
+      // Freeze the queue at the crash point, before failure accounting commits.
+      const queue = vi.spyOn(store, "saveProjectIssueOrchestrations");
       const save = store.saveRun.bind(store);
       const writes = vi
         .spyOn(store, "saveRun")
         .mockImplementation(async (run) => {
           await save(run);
+          if (
+            run.status === "failed" &&
+            run.lastError?.startsWith("Run restart failed:")
+          ) {
+            queue.mockResolvedValue(undefined);
+            await service.shutdown();
+          }
           if (
             (boundary === "between saves" &&
               run.runId === "run-1" &&
@@ -12167,13 +12217,20 @@ Prefer focused changes.
         });
       await service.runOnce();
       writes.mockRestore();
-      expect(spawnImpl).not.toHaveBeenCalled();
+      queue.mockRestore();
+      hookSpy.mockRestore();
+      expect(spawnImpl).toHaveBeenCalledTimes(
+        boundary === "spawn failure" ? 1 : 0
+      );
+      spawnImpl.mockClear();
       const runs = () => store.loadRuns({ projectId: "tenant-1" });
       const active = async () =>
         (await runs()).filter(
           (run) => run.status === "running" || run.status === "retrying"
         );
-      expect(await active()).toHaveLength(boundary === "between saves" ? 0 : 1);
+      expect(await active()).toHaveLength(
+        boundary === "before_run" || boundary === "prepared" ? 1 : 0
+      );
       if (boundary === "between saves") {
         expect(await store.loadRun("run-1")).toMatchObject({
           status: "failed",
@@ -12182,12 +12239,35 @@ Prefer focused changes.
           nextRetryAt: null,
         });
       }
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      if (boundary === "prepared") {
+        expect((await active())[0]?.startedAt).toBeNull();
+      }
+      if (boundary.endsWith("failure")) {
+        expect(owner?.state).toBe(
+          boundary === "spawn failure" ? "running" : "retry_queued"
+        );
+        expect(await store.loadRun(owner!.currentRunId!)).toMatchObject({
+          status: "failed",
+          lastError: expect.stringContaining("Run restart failed:"),
+        });
+      }
+      const repairs = vi.spyOn(store, "saveProjectIssueOrchestrations");
       const restarted = new OrchestratorService(store, projectConfig, {
         spawnImpl: spawnImpl as never,
         fetchImpl,
         now: () => new Date("2026-03-08T00:00:08.000Z"),
       });
       expect((await restarted.recover()).summary.recovered).toBe(1);
+      if (boundary === "prepared") {
+        expect(repairs).toHaveBeenCalledWith("tenant-1", [
+          expect.objectContaining({
+            currentRunId: owner?.currentRunId,
+            state: "retry_queued",
+            retryEntry: expect.objectContaining({ attempt: 1 }),
+          }),
+        ]);
+      }
       expect(spawnImpl).toHaveBeenCalledTimes(1);
       expect(await active()).toMatchObject([
         {
