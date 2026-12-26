@@ -10203,6 +10203,100 @@ agent:
     expect(updatedRun?.retryKind).toBe("failure");
   });
 
+  it.each([
+    ["claude-print", "codex-app-server", false],
+    ["custom", "codex-app-server", false],
+    ["codex-app-server", "claude-print", true],
+  ] as const)(
+    "keeps non-Codex dispatch and retries running during a Codex pause (default %s, profile %s, mapped %s)",
+    async (kind, profile, mapped) => {
+      process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+      const root = await mkdtemp(join(tmpdir(), "profile-pause-"));
+      const repository = await createRepositoryFixture(
+        root,
+        "acme",
+        "platform",
+        {
+          rawWorkflow: createReadyStateWorkflow()
+            .replace(
+              "active_states:\n    - Ready",
+              "active_states: [Ready, In progress]"
+            )
+            .replace(
+              "agent:",
+              `runtime:
+  kind: ${kind}
+  command: default-agent
+runtimes:
+  alternate:
+    kind: ${profile}
+    command: alternate-agent
+agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
+            ),
+        }
+      );
+      const store = new OrchestratorFsStore(root);
+      const config = createProjectConfig(root, repository);
+      await store.saveProjectConfig(config);
+      let now = Date.now();
+      let state = "Ready";
+      const spawnImpl = vi.fn(() =>
+        Object.assign(new EventEmitter(), { pid: 4310, unref: vi.fn() })
+      );
+      const service = new OrchestratorService(store, config, {
+        now: () => new Date(now),
+        spawnImpl: spawnImpl as never,
+        isProcessRunning: () => false,
+        fetchImpl: vi.fn(async (_url, init) => {
+          if (
+            JSON.parse(String(init?.body)).query.includes(
+              "query IssueStatesByIds"
+            )
+          ) {
+            return Response.json({
+              data: {
+                nodes: [makeTrackerIssueStateLookupNode(repository, state)],
+              },
+            });
+          }
+          return createTrackerResponseWithState(repository, state) as Response;
+        }) as never,
+      });
+      const pause = service["codexPause"]();
+      await pause.pause(now, null);
+      const success = vi.spyOn(UsagePause.prototype, "succeeded");
+      await service.runOnce();
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      const [run] = await store.loadAllRuns();
+      const stamp = new Date(now).toISOString();
+      await service["applyWorkerChannelEvent"](run!.runId, {
+        type: "turn_completed",
+        issueId: run!.issueId,
+        startedAt: stamp,
+        completedAt: stamp,
+        durationMs: 0,
+        threadId: null,
+        turnId: null,
+        turnCount: 1,
+        sessionId: null,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      });
+      spawnImpl.mock.results[0]!.value.emit("close", 0, null);
+      await service.runOnce();
+      expect(success).not.toHaveBeenCalled();
+      now += 1000;
+      if (mapped) {
+        state = "In progress";
+        await service.runOnce();
+        expect(spawnImpl).toHaveBeenCalledTimes(1);
+        state = "Ready";
+      }
+      await service.runOnce();
+      expect(spawnImpl).toHaveBeenCalledTimes(2);
+      expect(await pause.waiting(now)).toBe(true);
+    }
+  );
+
   it("pauses fresh and retry dispatch on usage exhaustion without spending the remaining failure", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const root = await mkdtemp(join(tmpdir(), "usage-"));

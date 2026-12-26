@@ -15,13 +15,14 @@ Every removed `repo` subcommand exits non-zero. Start the project explicitly:
 gh-symphony project start --project-dir /path/to/project
 ```
 
-After upgrading, restart daemonized projects so their process command line uses
-`project start` rather than the legacy `repo start`. A daemon started by an
+Stop daemonized projects before installing the new CLI. After installation,
+start them with `project start`. A daemon started by an
 older CLI can still be stopped safely with the new project command, even when
 its saved process identity differs from the platform-reported command line:
 
 ```bash
 gh-symphony project stop --project-dir /path/to/project
+# Install the new CLI here.
 gh-symphony project start --daemon --project-dir /path/to/project
 ```
 
@@ -709,8 +710,10 @@ gh-symphony agent setup --help
 
 Help is available on each command group and leaf. `--version` and `version`
 report the installed package version; source-built features may precede the
-published npm release. After upgrading, check that version and restart existing
-daemons as described in the [CLI migration note](#repository-command-migration).
+published npm release. **Stop project daemons before installing the upgrade.**
+Older daemons omit `SYMPHONY_RUNTIME_PROFILE`, so new workers fail to start even
+for workflows without profiles. Check the installed version and start the daemons
+again as described in the [CLI migration note](#repository-command-migration).
 
 ```text
 gh-symphony

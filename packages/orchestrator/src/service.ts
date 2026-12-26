@@ -222,6 +222,11 @@ function formatFatalHookError(result: HookResult): string {
   return `${result.kind} hook ${result.outcome}: ${result.error ?? "unknown hook failure"}`;
 }
 
+// Legacy workflows and run records omit the runtime kind and use Codex.
+function usesCodex(kind: OrchestratorRunRecord["runtimeKind"]): boolean {
+  return kind === undefined || kind === "codex-app-server";
+}
+
 export function clampPollInterval(intervalMs: number): number {
   return Math.min(
     MAX_POLL_INTERVAL_MS,
@@ -1488,13 +1493,12 @@ export class OrchestratorService {
 
   private dispatchPause(resolution: WorkflowResolution) {
     const { runtime, runtimeProfiles } = resolution.workflow;
-    const usesCodex =
-      !runtime ||
-      runtime.kind === "codex-app-server" ||
+    const hasCodex =
+      usesCodex(runtime?.kind) ||
       Object.values(runtimeProfiles).some(
         (profile) => profile.kind === "codex-app-server"
       );
-    return usesCodex ? this.codexPause() : null;
+    return hasCodex ? this.codexPause() : null;
   }
 
   private async reconcileProject(
@@ -2032,8 +2036,10 @@ export class OrchestratorService {
         }
         if (
           pause &&
-          (resolveRuntimeForState(workflowResolution.workflow, issue.state)
-            ?.runtime.kind ?? "codex-app-server") === "codex-app-server" &&
+          usesCodex(
+            resolveRuntimeForState(workflowResolution.workflow, issue.state)
+              ?.runtime.kind
+          ) &&
           !(await pause.allow(now.getTime(), tenant.projectId + "/" + issue.id))
         ) {
           continue;
@@ -4355,6 +4361,7 @@ export class OrchestratorService {
 
       const pause = this.dispatchPause(retryWorkflow);
       if (
+        usesCodex(retryWorkflow.workflow.runtime?.kind) &&
         Object.keys(retryWorkflow.workflow.agent.runtimeByState).length === 0 &&
         (await pause?.waiting(now.getTime()))
       ) {
@@ -4423,8 +4430,12 @@ export class OrchestratorService {
 
       if (
         pause &&
-        (resolveRuntimeForState(retryWorkflow.workflow, retryAction.issue.state)
-          ?.runtime.kind ?? "codex-app-server") === "codex-app-server" &&
+        usesCodex(
+          resolveRuntimeForState(
+            retryWorkflow.workflow,
+            retryAction.issue.state
+          )?.runtime.kind
+        ) &&
         !(await pause.allow(
           now.getTime(),
           tenant.projectId + "/" + run.issueId
@@ -4547,12 +4558,14 @@ export class OrchestratorService {
       };
     }
 
-    const limit =
-      runWithTokens.usageLimit ??
-      usageLimit(runWithTokens.lastError, now.getTime());
+    const isCodex = usesCodex(runWithTokens.runtimeKind);
+    const limit = isCodex
+      ? (runWithTokens.usageLimit ??
+        usageLimit(runWithTokens.lastError, now.getTime()))
+      : null;
     if (limit && !runWithTokens.usageLimit) {
       await this.codexPause().pause(now.getTime(), limit.reset);
-    } else if (runWithTokens.runPhase === "succeeded") {
+    } else if (isCodex && runWithTokens.runPhase === "succeeded") {
       await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
     }
     const finalizationExhausted = currentTrackerProgress?.state === "unknown";
@@ -4968,8 +4981,9 @@ export class OrchestratorService {
               ? {}
               : { tokenUsageMeasured: event.tokenUsageMeasured }),
           };
+    const isCodex = usesCodex(provenance.runtimeKind ?? run.runtimeKind);
     const limit =
-      event.type === "turn_failed"
+      isCodex && event.type === "turn_failed"
         ? usageLimit(event.error, this.now().getTime())
         : null;
     if (
@@ -5054,7 +5068,8 @@ export class OrchestratorService {
     }
 
     if (event.type === "turn_completed") {
-      await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
+      if (isCodex)
+        await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
       await this.store.appendRunEvent(runId, {
         at: event.completedAt,
         event: "turn_completed",

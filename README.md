@@ -3,7 +3,7 @@
 > **CLI migration:** `The 'repo' command has been removed. Use 'gh-symphony
 project start --project-dir <path>'.` See the
 > [CLI migration note](packages/cli/README.md#repository-command-migration),
-> including the required daemon restart after upgrading.
+> including how to stop daemons before upgrading.
 
 [![CI](https://github.com/hojinzs/github-symphony/actions/workflows/ci.yml/badge.svg)](https://github.com/hojinzs/github-symphony/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@gh-symphony/cli?logo=npm)](https://www.npmjs.com/package/@gh-symphony/cli)
@@ -83,8 +83,10 @@ gh-symphony agent setup --help
 
 Help is available on each command group and leaf. `--version` and `version`
 report the installed package version; source-built features may precede the
-published npm release. After upgrading, check that version and restart existing
-daemons as described in the [CLI migration note](packages/cli/README.md#repository-command-migration).
+published npm release. **Stop project daemons before installing the upgrade.**
+Older daemons omit `SYMPHONY_RUNTIME_PROFILE`, so new workers fail to start even
+for workflows without profiles. Check the installed version and start the daemons
+again as described in the [CLI migration note](packages/cli/README.md#repository-command-migration).
 
 ```text
 gh-symphony

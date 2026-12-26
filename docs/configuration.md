@@ -213,7 +213,12 @@ run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 In progress. Per-profile concurrency limits are validated but not enforced yet.
 
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
-`run.json` and the `run-dispatched` event. It passes `SYMPHONY_RUNTIME_PROFILE`,
+`run.json` and the `run-dispatched` event. Each retry emits its own event, so
+event counts include repeat attempts for the same issue. A Codex usage pause
+applies only to dispatches and retries that select Codex. Claude and custom runs
+leave that pause in place.
+
+The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`,
 `SYMPHONY_AGENT_COMMAND`, `SYMPHONY_READ_TIMEOUT_MS` and `SYMPHONY_TURN_TIMEOUT_MS`
 to the worker. The worker looks up that profile in its own copy of `WORKFLOW.md`.
 A missing profile ID or a named profile removed before launch fails startup.
