@@ -215,19 +215,32 @@ export function previousLifecycle(directory: string) {
   const previousInstanceId = validUuid(start?.instanceId)
     ? start.instanceId
     : undefined;
-  const { lastExitReason } = readStatus(directory, start);
+  if (!previousInstanceId)
+    return { previousInstanceId, previousExitReason: undefined };
+  // A rejected preflight can overwrite last-exit without ever owning start.json.
+  // Keep matching signaled intent available even when that exit is unrelated.
+  const exit = readRecord<ExitRecord>(join(directory, "last-exit.json"));
+  const { lastExitReason } = readStatus(
+    directory,
+    start,
+    exit?.instanceId === previousInstanceId ? exit : null
+  );
   return { previousInstanceId, previousExitReason: lastExitReason };
 }
 
 export function lifecycleStatus(directory: string) {
   return readStatus(
     directory,
-    readRecord<StartRecord>(join(directory, "start.json"))
+    readRecord<StartRecord>(join(directory, "start.json")),
+    readRecord<ExitRecord>(join(directory, "last-exit.json"))
   );
 }
 
-function readStatus(directory: string, start: StartRecord | null) {
-  const exit = readRecord<ExitRecord>(join(directory, "last-exit.json"));
+function readStatus(
+  directory: string,
+  start: StartRecord | null,
+  exit: ExitRecord | null
+) {
   const startCause = START_CAUSES.find((cause) => cause === start?.startCause);
   const intent = readRecord<StopIntent>(join(directory, "stop-intent.json"));
   if (

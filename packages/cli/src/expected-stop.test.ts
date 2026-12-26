@@ -583,3 +583,37 @@ it("SL03 ignores a stale exit and filters invalid previous identity and reason",
   await save("private text", "signal");
   expect(previousLifecycle(root).previousInstanceId).toBeUndefined();
 });
+
+it.each([
+  { scenario: "normal stop", force: false, signaled: true },
+  { scenario: "forced stop", force: true, signaled: true },
+  { scenario: "crash", force: false, signaled: false },
+])(
+  "SL03 separates a failed preflight after a $scenario",
+  async ({ force, signaled }) => {
+    const instanceId = crypto.randomUUID();
+    const time = (offset: number) =>
+      new Date(Date.now() + offset).toISOString();
+    const save = (file: string, record: object) =>
+      writeFile(join(root, file), JSON.stringify({ version: 1, ...record }));
+    await save("start.json", { instanceId, startedAt: time(-2000) });
+    if (signaled) {
+      await save("stop-intent.json", {
+        target: { ...target, instanceId },
+        force,
+        requestedBy: "local-cli",
+        requestedAt: time(-1000),
+        signaledAt: time(-900),
+      });
+    }
+    await save("last-exit.json", {
+      reason: "fatal_startup",
+      exitedAt: time(0),
+    });
+    expect(lifecycleStatus(root).lastExitReason).toBe("fatal_startup");
+    expect(previousLifecycle(root)).toEqual({
+      previousInstanceId: instanceId,
+      previousExitReason: signaled ? "operator_stop" : undefined,
+    });
+  }
+);

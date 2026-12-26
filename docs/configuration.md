@@ -912,10 +912,16 @@ values from leaking into new runs.
 ### OTLP workflow policy
 
 Enabled CLI sessions emit `symphony.orchestrator.started` with `start.cause`
+(`operator`, `control_plane`, `agent_cli`, `boot_recovery` or `crash_recovery`)
 and, when available, `previous_instance.id` and `previous_exit.reason`.
+An ID without a reason means no matching exit or signaled stop was found.
+This can happen after a crash or when a later workflow check overwrites the
+exit record before an instance starts.
+
 On shutdown, `symphony.orchestrator.stopping` carries `stop.reason` and
 `stop.requested_by` for a matched operator stop (`local-cli` or `agent`).
-One-shot success reports `completed`. Each restart gets a fresh
+Both reason fields use `operator_stop`, `signal`, `lease_lost`, `fatal_startup`,
+`fatal_runtime` or `completed` (one-shot success). Each restart gets a fresh
 `service.instance.id`. A hard kill can prevent the stopping record from
 reaching the collector.
 
