@@ -215,7 +215,13 @@ the tracker adapter:
   publication diagnostics can replace the error. `orchestrator/src/usage-limit.ts`
   stores a pause per login under the shared configuration root and uses an
   OS-backed SQLite lock to serialize pause replacement, probe claims and
-  cleanup. Only eligible workers claim a check. Any successful check since
+  cleanup. Minute-precision messages expire after the displayed minute. A
+  five-minute lookback keeps delayed clock-only reports on the correct date
+  across midnight. A limit reported after its reset schedules a single shared
+  probe in one minute. The daemon timestamps pause starts, reset changes
+  and ends and warns once per unreadable record until a valid or missing
+  file is observed.
+  Only eligible workers claim a check. Any successful check since
   the latest exhaustion can clear the pause. This gate covers fresh
   and queued workers while reconciliation continues. The interrupted issue
   retains its attempt, failure budget and dirty-workspace recovery context.
