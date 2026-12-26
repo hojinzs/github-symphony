@@ -563,6 +563,10 @@ the host publication transport can fetch the branch from the workspace. The
 orchestrator itself creates and removes directories without cloning repositories
 or maintaining Git worktrees.
 
+When a workflow combines Codex and Claude profiles, Symphony copies layered
+skills into both `.codex/skills/` and `.claude/skills/` in each issue workspace.
+Local Git exclusions keep both sets of injected files out of `git status`.
+
 Workers already running in the project can read and transition tracker state
 while another issue’s `after_create` hook runs.
 
