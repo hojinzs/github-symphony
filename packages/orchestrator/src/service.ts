@@ -1324,8 +1324,11 @@ export class OrchestratorService {
               due_at:
                 currentRun?.nextRetryAt ?? issueRecord.retryEntry?.dueAt ?? "",
               kind: currentRun?.retryKind ?? null,
-              error:
-                currentRun?.lastError ?? issueRecord.retryEntry?.error ?? null,
+              error: currentRun?.trackerRateLimited
+                ? "Waiting for tracker rate limit reset"
+                : (currentRun?.lastError ??
+                  issueRecord.retryEntry?.error ??
+                  null),
             }
           : null,
       recovery: currentRun?.recovery ?? null,
@@ -1614,7 +1617,9 @@ export class OrchestratorService {
         ...new Set(
           currentActiveRuns
             .filter(
-              (run) => !trackedIssuesByIdentifier.has(run.issueIdentifier)
+              (run) =>
+                !run.trackerRateLimited &&
+                !trackedIssuesByIdentifier.has(run.issueIdentifier)
             )
             .map((run) => run.issueId)
         ),
@@ -2182,6 +2187,8 @@ export class OrchestratorService {
           syncedActiveRuns.find((run) =>
             isMatchingIssueRun(run, issueRecord.issueId, issueRecord.identifier)
           ) ?? persistedRun;
+        // A broad poll must not cancel a pending canonical read.
+        if (activeRun?.trackerRateLimited) continue;
         const issue = trackedIssuesByIdentifier.get(issueRecord.identifier);
         if (!issue) {
           if (
@@ -4009,6 +4016,13 @@ export class OrchestratorService {
       return { issueRecords, recovered: false };
     }
 
+    if (
+      run.trackerRateLimited &&
+      (parseTimestampMs(run.nextRetryAt) ?? 0) > now.getTime()
+    ) {
+      return { issueRecords, recovered: false };
+    }
+
     if (this.isRunProcessRunning(run)) {
       const retryPolicy = await this.loadRetryPolicy(tenant, run.repository);
       const configuredStallTimeoutMs = retryPolicy?.stallTimeoutMs ?? null;
@@ -4088,6 +4102,9 @@ export class OrchestratorService {
     const workerInfo = await this.fetchWorkerRunInfo(run);
     const runWithTokens: OrchestratorRunRecord = {
       ...run,
+      ...(run.trackerRateLimited
+        ? { trackerRateLimited: false, nextRetryAt: null }
+        : {}),
       // The pid was retired above; the process is confirmed dead past this point.
       processId: null,
       runtimeSession: buildRuntimeSession(
@@ -4198,6 +4215,15 @@ export class OrchestratorService {
         run,
         trackerDependencies
       );
+      if (retryAction instanceof TrackerRateLimitError) {
+        return this.waitForTrackerReset(
+          tenant,
+          runWithTokens,
+          issueRecords,
+          now,
+          retryAction
+        );
+      }
       if (retryAction.action === "requeue") {
         return this.requeueRetryingRun(
           tenant,
@@ -4247,7 +4273,7 @@ export class OrchestratorService {
 
       return this.restartRun(
         tenant,
-        run,
+        run.trackerRateLimited ? runWithTokens : run,
         issueRecords,
         now,
         workerSessionId,
@@ -4255,7 +4281,9 @@ export class OrchestratorService {
       );
     }
 
-    await this.runAfterRunHook(tenant, run);
+    if (!run.trackerRateLimited) {
+      await this.runAfterRunHook(tenant, run);
+    }
 
     const gitTransportFailed = isGitTransportFailure(runWithTokens);
     await this.recordGitTransportWorkspaceState(tenant, runWithTokens, now);
@@ -4269,6 +4297,15 @@ export class OrchestratorService {
             { requireMatchingTerminalState: gitTransportFailed }
           )
         : null;
+    if (classifiedTrackerProgress instanceof TrackerRateLimitError) {
+      return this.waitForTrackerReset(
+        tenant,
+        runWithTokens,
+        issueRecords,
+        now,
+        classifiedTrackerProgress
+      );
+    }
     const currentTrackerProgress =
       gitTransportFailed && classifiedTrackerProgress?.state === "unknown"
         ? null
@@ -4404,6 +4441,15 @@ export class OrchestratorService {
       currentTrackerProgress?.state === "unknown"
         ? "failure"
         : await this.classifyRetryKind(tenant, run, trackerDependencies);
+    if (retryKind instanceof TrackerRateLimitError) {
+      return this.waitForTrackerReset(
+        tenant,
+        runWithTokens,
+        issueRecords,
+        now,
+        retryKind
+      );
+    }
     const maxFailureRetries = await this.loadMaxFailureRetries(
       tenant,
       run.repository
@@ -4974,7 +5020,7 @@ export class OrchestratorService {
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
     trackerDependencies: OrchestratorTrackerDependencies = {}
-  ): Promise<"continuation" | "failure"> {
+  ): Promise<"continuation" | "failure" | TrackerRateLimitError> {
     try {
       const eligibleContext = await this.fetchTrackedIssueEligibilityContext(
         tenant,
@@ -4994,9 +5040,48 @@ export class OrchestratorService {
       )
         ? "continuation"
         : "failure";
-    } catch {
-      return "failure";
+    } catch (error) {
+      return error instanceof TrackerRateLimitError ? error : "failure";
     }
+  }
+
+  // Keep the current phase so a completed worker resumes finalization, while
+  // an already queued retry resumes its eligibility check.
+  private async waitForTrackerReset(
+    tenant: OrchestratorProjectConfig,
+    run: OrchestratorRunRecord,
+    issueRecords: IssueOrchestrationRecord[],
+    now: Date,
+    error: TrackerRateLimitError
+  ) {
+    const reset = error.rateLimits?.resetAt;
+    const deadline = Math.max(
+      parseTimestampMs(error.retryAt) ?? 0,
+      typeof reset === "string" ? (parseTimestampMs(reset) ?? 0) : 0
+    );
+    const dueAt = new Date(
+      deadline > now.getTime()
+        ? deadline
+        : now.getTime() + (await this.loadProjectPollInterval(tenant))
+    ).toISOString();
+    await this.store.saveRun({
+      ...run,
+      trackerRateLimited: true,
+      updatedAt: now.toISOString(),
+      nextRetryAt: dueAt,
+    });
+    return {
+      issueRecords: issueRecords.map((record) =>
+        record.currentRunId === run.runId && record.retryEntry
+          ? {
+              ...record,
+              updatedAt: now.toISOString(),
+              retryEntry: { ...record.retryEntry, dueAt },
+            }
+          : record
+      ),
+      recovered: false,
+    };
   }
 
   private async classifyCurrentTrackerProgress(
@@ -5004,7 +5089,7 @@ export class OrchestratorService {
     run: OrchestratorRunRecord,
     trackerDependencies: OrchestratorTrackerDependencies = {},
     options: { requireMatchingTerminalState?: boolean } = {}
-  ): Promise<FinalTrackerProgress> {
+  ): Promise<FinalTrackerProgress | TrackerRateLimitError> {
     try {
       const resolution = await this.loadProjectWorkflow(tenant, run.repository);
       if (!isUsableWorkflowResolution(resolution)) {
@@ -5054,6 +5139,7 @@ export class OrchestratorService {
             : "non-actionable",
       };
     } catch (error) {
+      if (error instanceof TrackerRateLimitError) return error;
       const errorMessage =
         error instanceof Error ? error.message : this.formatErrorMessage(error);
       this.logVerbose(
@@ -5072,6 +5158,7 @@ export class OrchestratorService {
     run: OrchestratorRunRecord,
     trackerDependencies: OrchestratorTrackerDependencies = {}
   ): Promise<
+    | TrackerRateLimitError
     | { action: "restart"; issue: TrackedIssue }
     | {
         action: "release";
@@ -5124,6 +5211,7 @@ export class OrchestratorService {
                 : undefined,
           };
     } catch (error) {
+      if (error instanceof TrackerRateLimitError) return error;
       const detail =
         error instanceof Error ? error.message : this.formatErrorMessage(error);
       return {

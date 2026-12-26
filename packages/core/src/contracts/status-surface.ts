@@ -251,6 +251,8 @@ export type OrchestratorRunRecord = TokenMeasurementProvenance & {
   /** Successful branch publication with worktree edits still unpublished. */
   unpublishedWorktree?: UnpublishedWorktree | null;
   nextRetryAt: string | null;
+  /** A pending tracker read, independent of worker failure accounting. */
+  trackerRateLimited?: boolean;
   /** Last capacity postponement already surfaced for this retry reservation. */
   retryPostponed?: {
     attempt: number;
@@ -420,6 +422,7 @@ export type ProjectStatusSnapshot = {
     issueUrl?: string | null;
     attempt: number;
     error: string | null;
+    trackerRateLimited?: boolean;
     retryKind: RetryKind;
     nextRetryAt: string | null;
   }>;

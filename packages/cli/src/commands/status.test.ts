@@ -209,6 +209,37 @@ afterEach(() => {
 });
 
 describe("status command", () => {
+  it("shows the tracker rate limit reset deadline in the retry queue", async () => {
+    const configDir = await createConfigFixture();
+    const statusPath = join(configDir, "status.json");
+    const status = JSON.parse(await readFile(statusPath, "utf8"));
+    const nextRetryAt = new Date(Date.now() + 60000).toISOString();
+    status.retryQueue = [
+      {
+        runId: "run-1",
+        issueIdentifier: "acme/repo#1",
+        retryKind: "failure",
+        trackerRateLimited: true,
+        nextRetryAt,
+      },
+    ];
+    await writeFile(statusPath, JSON.stringify(status));
+    const stdout = captureWrites(process.stdout);
+    try {
+      await statusCommand([], {
+        configDir,
+        verbose: false,
+        json: false,
+        noColor: true,
+      });
+    } finally {
+      stdout.restore();
+    }
+    expect(stdout.output()).toContain(
+      `waiting for tracker rate limit reset  ${nextRetryAt}`
+    );
+  });
+
   it("shows the opaque project-environment digest for active runs", async () => {
     const configDir = await createConfigFixture();
     const stdout = captureWrites(process.stdout);

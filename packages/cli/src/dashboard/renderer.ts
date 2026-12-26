@@ -349,7 +349,9 @@ function retryRow(
   c: Colors
 ): string {
   const id = entry.issueIdentifier;
-  const kind = entry.retryKind;
+  const kind = entry.trackerRateLimited
+    ? "tracker rate limit"
+    : entry.retryKind;
   const timeStr = fmtRetryTime(entry.nextRetryAt, now);
 
   const matchingRun = snapshot.activeRuns.find((r) => r.runId === entry.runId);

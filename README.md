@@ -1122,6 +1122,9 @@ move the issue to Backlog and wait for a poll to observe it before returning
 it to Ready. Observing any different state resets the budget durably, even
 when that state is inactive. A round trip between polls can go unnoticed.
 Healthy continuation retries do not consume the failure budget.
+When a tracker read hits a rate limit, `gh-symphony project status` shows
+the wait and its UTC deadline in the retry queue. The orchestrator resumes
+the read automatically without advancing the attempt or failure count.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.
 

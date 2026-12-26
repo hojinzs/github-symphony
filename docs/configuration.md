@@ -127,6 +127,9 @@ issue, state, failure count, and recovery hint. A poll that observes a different
 state clears the suppression and persists a zero count before redispatch.
 For example, leave an issue in Backlog until its warning disappears before
 returning it to Ready. Missing tracker results do not reset the budget.
+Rate-limited retry and worker-exit reads preserve the attempt and failure
+count. The next read waits for the later of the provider's retry and reset
+times. Without a valid future deadline it waits one project poll interval.
 Healthy continuation retries do not
 consume this failure budget. `agent.retry_base_delay_ms` is the initial retry
 delay; later delays use exponential backoff bounded by
