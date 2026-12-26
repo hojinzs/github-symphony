@@ -744,31 +744,31 @@ export class OrchestratorService {
   }): Promise<
     { acquired: true; expiresAt: string } | { acquired: false; reason: string }
   > {
-    return this.runSerialized(async () => {
-      const issueRecords = await this.store.loadProjectIssueOrchestrations(
-        this.projectConfig.projectId
-      );
-      const record = issueRecords.find(
-        (candidate) => candidate.issueId === input.issueId
-      );
+    // onPrepared commits ownership atomically before spawn. Reading that
+    // snapshot need not wait for unrelated workspace hooks in this tick.
+    const issueRecords = await this.store.loadProjectIssueOrchestrations(
+      this.projectConfig.projectId
+    );
+    const record = issueRecords.find(
+      (candidate) => candidate.issueId === input.issueId
+    );
 
-      if (!record || record.state !== "running") {
-        return { acquired: false, reason: "issue_not_running" };
-      }
-      if (record.currentRunId !== input.runId) {
-        return { acquired: false, reason: "run_not_current" };
-      }
-      if (!Number.isSafeInteger(input.turn) || input.turn < 1) {
-        return { acquired: false, reason: "invalid_turn" };
-      }
+    if (!record || record.state !== "running") {
+      return { acquired: false, reason: "issue_not_running" };
+    }
+    if (record.currentRunId !== input.runId) {
+      return { acquired: false, reason: "run_not_current" };
+    }
+    if (!Number.isSafeInteger(input.turn) || input.turn < 1) {
+      return { acquired: false, reason: "invalid_turn" };
+    }
 
-      return {
-        acquired: true,
-        expiresAt: new Date(
-          this.now().getTime() + WORKER_TURN_LEASE_TTL_MS
-        ).toISOString(),
-      };
-    });
+    return {
+      acquired: true,
+      expiresAt: new Date(
+        this.now().getTime() + WORKER_TURN_LEASE_TTL_MS
+      ).toISOString(),
+    };
   }
 
   // A daemon restart after repairing repository instructions clears the pause.
@@ -841,11 +841,13 @@ export class OrchestratorService {
         rateLimits: null,
         error,
       });
-      const authorization: {
+      // Keep provider requests ordered with each other. Only diagnostic
+      // writes below need to join the reconcile queue.
+      const authorize = async (): Promise<{
         run?: OrchestratorRunRecord;
         trackerAdapter?: OrchestratorTrackerAdapter;
         result?: TrackerStateResult;
-      } = await this.runSerialized(async () => {
+      }> => {
         const run = await this.store.loadRun(
           input.runId,
           this.projectConfig.projectId
@@ -875,7 +877,8 @@ export class OrchestratorService {
           };
         }
         return { run, trackerAdapter };
-      });
+      };
+      const authorization = await authorize();
       if (authorization.result !== undefined) {
         if (authorization.run) {
           await this.runSerialized(() =>
@@ -1752,7 +1755,12 @@ export class OrchestratorService {
             rateLimits: eventRateLimits,
           });
         }
-        if (!currentIssue || currentIssue.state === run.issueState) {
+        if (
+          !currentIssue ||
+          (currentIssue.state === run.issueState &&
+            (!currentIssue.updatedAt ||
+              currentIssue.updatedAt === run.issueUpdatedAt))
+        ) {
           syncedActiveRuns.push(run);
           continue;
         }
@@ -1760,6 +1768,7 @@ export class OrchestratorService {
         const updatedRun: OrchestratorRunRecord = {
           ...run,
           issueState: currentIssue.state,
+          issueUpdatedAt: currentIssue.updatedAt ?? run.issueUpdatedAt,
           updatedAt: now.toISOString(),
         };
         await this.store.saveRun(updatedRun);
@@ -1825,6 +1834,17 @@ export class OrchestratorService {
 
       const unscheduledCandidates = actionableCandidates.filter((issue) => {
         if (this.repositoryDispatchPaused(issue.repository)) return false;
+        if (
+          issueRecords.some(
+            (record) =>
+              record.issueId === issue.id &&
+              isIssueOrchestrationClaimedState(record.state) &&
+              (record.state !== "retry_queued" || record.currentRunId !== null)
+          )
+        ) {
+          return false;
+        }
+
         const convergenceLock = getConvergenceLockStatus(
           projectRunsAfterReconcile,
           issue.id,
@@ -1838,15 +1858,13 @@ export class OrchestratorService {
             expiredConvergenceLocks.set(issue.id, expiredRun);
           }
         } else if (convergenceLock.run) {
+          dispatchWarnings.push(
+            `${issue.identifier} is held by a convergence lock. Change the tracker state and return the issue to an active state, or wait for the lock to expire.`
+          );
           return false;
         }
 
-        return !issueRecords.some(
-          (record) =>
-            record.issueId === issue.id &&
-            isIssueOrchestrationClaimedState(record.state) &&
-            (record.state !== "retry_queued" || record.currentRunId !== null)
-        );
+        return true;
       });
       // Sort candidates by priority (asc, null last) → createdAt (oldest) → identifier (lexicographic)
       const sortedCandidates = sortCandidatesForDispatch(unscheduledCandidates);
@@ -3759,6 +3777,7 @@ export class OrchestratorService {
       issueTitle: issue.title,
       issueUrl: issue.url,
       issueState: issue.state,
+      issueUpdatedAt: issue.updatedAt,
       repository: issue.repository,
       status: "running",
       attempt: options.attempt ?? 1,
@@ -4384,6 +4403,7 @@ export class OrchestratorService {
         const completedRun: OrchestratorRunRecord = {
           ...runWithTokens,
           issueState: trackerRecovery.state ?? runWithTokens.issueState,
+          convergenceRetryConfirmed: true,
           status: "failed",
           processId: null,
           updatedAt: now.toISOString(),
@@ -4432,6 +4452,7 @@ export class OrchestratorService {
     );
     const retryPlan = planCompletedRunRetry({
       retryKind,
+      countFailure: workerInfo.exitClassification !== "first-lease-unavailable",
       recoveryPresent: recovery !== null,
       currentAttempt: runWithTokens.attempt,
       durableFailureCount:

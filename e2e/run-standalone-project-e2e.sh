@@ -194,8 +194,21 @@ rm -rf "$CONFIG_DIR/projects/$broken_id"
 cat > "$FIXTURE" <<EOF
 [
   {"id":"standalone-alpha","identifier":"test-owner/test-repo#101","number":101,"title":"alpha","description":null,"priority":null,"state":"Ready","branchName":null,"url":null,"labels":["alpha"],"blockedBy":[],"createdAt":null,"updatedAt":null,"repository":{"owner":"test-owner","name":"test-repo","cloneUrl":"file:///e2e/repos/test-owner/test-repo"},"tracker":{"adapter":"file","bindingId":"standalone-e2e","itemId":"standalone-alpha"},"metadata":{}},
+  {"id":"standalone-slow","identifier":"test-owner/test-repo#103","number":103,"title":"alpha","description":null,"priority":null,"state":"Ready","branchName":null,"url":null,"labels":["alpha"],"blockedBy":[],"createdAt":null,"updatedAt":null,"repository":{"owner":"test-owner","name":"test-repo","cloneUrl":"file:///e2e/repos/test-owner/test-repo"},"tracker":{"adapter":"file","bindingId":"standalone-e2e","itemId":"standalone-slow"},"metadata":{}},
   {"id":"standalone-beta","identifier":"test-owner/test-repo#102","number":102,"title":"beta","description":null,"priority":null,"state":"Ready","branchName":null,"url":null,"labels":["beta"],"blockedBy":[],"createdAt":null,"updatedAt":null,"repository":{"owner":"test-owner","name":"test-repo","cloneUrl":"file:///e2e/repos/test-owner/test-repo"},"tracker":{"adapter":"file","bindingId":"standalone-e2e","itemId":"standalone-beta"},"metadata":{}}
 ]
+EOF
+
+# Hold the second alpha dispatch beyond a single lease deadline. Require
+# the first worker to start its turn before the hook can finish.
+sed -i "s/max_concurrent_agents: 1/max_concurrent_agents: 2/" "$PROJECT_ROOT/project-alpha/WORKFLOW.md"
+echo STUB_EXPECT_FIRST_LEASE=1 >> "$PROJECT_ROOT/project-alpha/.env"
+cat >> "$PROJECT_ROOT/project-alpha/hooks/after_create.sh" <<\EOF
+if [[ "$SYMPHONY_ASSIGNED_BRANCH" == *-103 ]]; then
+  touch /tmp/slow-hook-started
+  sleep 7
+  if test -f /tmp/first-turn-running; then touch /tmp/lease-before-hook-finished; fi
+fi
 EOF
 
 # Seed project alpha with a persisted, clean checkout on another issue branch.
@@ -218,6 +231,26 @@ alpha_foreign_head=$(git -C "$alpha_original_repo" rev-parse HEAD)
 cat > "$CONFIG_DIR/projects/$alpha_id/$alpha_workspace_key/workspace.json" <<EOF
 {"workspaceKey":"$alpha_workspace_key","projectId":"$alpha_id","adapter":"file","issueSubjectId":"standalone-alpha","issueIdentifier":"test-owner/test-repo#101","workspacePath":"$alpha_workspace","repositoryPath":"$alpha_original_repo","status":"active","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z","lastError":null}
 EOF
+
+# A persisted convergence with no tracker change must explain the idle tick.
+lock_dir="$CONFIG_DIR-lock/projects/$beta_id/runs/locked"
+mkdir -p "$lock_dir"
+stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+jq -e --arg project "$beta_id" --arg stamp "$stamp" "
+  .[] | select(.id == \"standalone-beta\") |
+  {runId:\"locked\", projectId:\$project, issueId:.id,
+    issueSubjectId:.id, issueIdentifier:.identifier, issueState:.state,
+    repository, status:\"failed\", createdAt:\$stamp, updatedAt:\$stamp,
+    completedAt:\$stamp, runtimeSession:{exitClassification:\"convergence-detected\"}}
+" "$FIXTURE" > "$lock_dir/run.json"
+(cd "$PROJECT_ROOT/project-beta" &&
+  GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-lock" project start --once)
+node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-lock" project status \
+  --project-dir "$PROJECT_ROOT/project-beta" > /tmp/locked-status.txt
+echo "reached: convergence lock status assertion"
+cat /tmp/locked-status.txt
+grep -qi "test-owner/test-repo#102.*convergence lock.*change the tracker state" /tmp/locked-status.txt
 
 # Both projects run at once against one repository, addressed only by their
 # folder: no registration step, no shared active-project state.
@@ -263,10 +296,10 @@ grep -q "is already running" /tmp/duplicate-project.log
 
 for _ in $(seq 1 60); do
   completed_logs=$(find "$CONFIG_DIR/projects" -path "*/runs/*/worker.log" -type f -exec grep -l "\\[stub-worker\\] status=completed" {} + 2>/dev/null | wc -l | tr -d " " || true)
-  test "$completed_logs" = 2 && break
+  test "$completed_logs" = 3 && break
   sleep 1
 done
-if [ "${completed_logs:-0}" != 2 ]; then
+if [ "${completed_logs:-0}" != 3 ]; then
   cat /tmp/project-alpha.log /tmp/project-beta.log >&2 || true
   for log in $(find "$CONFIG_DIR/projects" -path "*/runs/*/worker.log" -type f); do
     echo "--- $log" >&2
@@ -274,6 +307,11 @@ if [ "${completed_logs:-0}" != 2 ]; then
   done
   exit 1
 fi
+if ! test -f /tmp/lease-before-hook-finished; then
+  echo "first turn did not run during the slow workspace hook" >&2
+  exit 1
+fi
+echo "first turn ran during the slow workspace hook"
 for project in project-alpha project-beta; do
   label=${project#project-}
   issue=101

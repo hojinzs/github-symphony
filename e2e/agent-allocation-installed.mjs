@@ -30,7 +30,7 @@ try {
     stdio: "inherit",
     env: {
       ...process.env,
-      C1061_ALLOCATION: "1",
+      C1061_ALLOCATION: process.env.C21_DOGFOOD === "1" ? "0" : "1",
       C23_CLI: join(scratch, "node_modules/@gh-symphony/cli/dist/index.js"),
     },
   });

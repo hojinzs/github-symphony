@@ -405,6 +405,8 @@ Backlog and wait for its warning to clear before returning it to Ready.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
+If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
+
 ## 4. Run the Orchestrator
 
 ### Foreground
@@ -490,6 +492,11 @@ and absolute hook paths immediately, report their resolved absolute paths, and
 surface repository-relative run/remove hooks as deferred until an issue
 workspace exists. Invalid hook configuration stops the project before issue
 retry accounting begins.
+
+A worker can acquire its turn lease while another issue's workspace hook runs.
+It retries timeouts and connection failures twice. If all three attempts fail
+before the first turn, the orchestrator backs off without charging the issue's
+failure budget. A superseded worker stops on the first denial.
 
 Only one orchestrator may own an accessible canonical project folder, even when
 separate `--config` runtime roots, temporary directories, users, or mount

@@ -157,6 +157,12 @@ the tracker adapter:
   calculations to the pure, explicitly typed decisions in
   `packages/orchestrator/src/retained-decisions.ts`; queue ownership,
   persistence, events, metrics, and provider access remain in the façade.
+- Before spawn, the orchestrator commits the running issue and its run ID.
+  Turn leases and tracker authorization read that snapshot outside the reconcile
+  queue. Dispatch and tracker diagnostic writes remain serialized.
+  The worker reports exhausted first-lease transport retries through the
+  `first-lease-unavailable` session exit classification. This repository's
+  failure budget excludes that exit while retaining failure backoff.
 - Worker spawn isolation: each worker process uses its persisted run directory
   as cwd while `WORKING_DIRECTORY` continues to identify the issue repository.
 - Run records pair the spawning orchestrator's owner token with its project-lock
@@ -200,6 +206,14 @@ the tracker adapter:
   concurrent reads for both APIs. This compatibility lookup does not migrate,
   rewrite, or delete legacy records; JSON remains the authoritative storage
   format.
+- The repository's convergence lock is a coordination safeguard. A confirmed
+  clean-workspace retry records its release on the completed run. For tracker
+  updates in the same whole second as completion, dispatch requires the
+  timestamp to advance from the last observation on the active run. Older
+  records without that observation retain the strict timestamp check. Held
+  candidates appear in project snapshot warnings with recovery instructions.
+  Dispatch excludes claimed issues, including queued retries with a current
+  run, before checking for locks.
 - `OrchestratorService` owns run-query freshness during reconciliation. Each
   project tick takes one project-scoped historical inventory for cumulative
   token metrics, retry/convergence recovery, and unpublished-work evidence.
