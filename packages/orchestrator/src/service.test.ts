@@ -1,3 +1,4 @@
+import { UsagePause } from "./usage-limit.js";
 import { execSync, spawn as spawnChild } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -15,7 +16,15 @@ import {
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   deriveIssueWorkspaceKey,
   resolveIssueWorkspaceDirectory,
@@ -1817,6 +1826,19 @@ Retry hook validation.
     ).resolves.toEqual({ acquired: false, reason: "run_not_current" });
   });
 
+  function holdReconciliation(service: OrchestratorService) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const blocked = service["runSerialized"](() => gate);
+    onTestFinished(() => release());
+    return async () => {
+      release();
+      await blocked;
+    };
+  }
+
   it("authorizes tracker transitions against the current run and persists diagnosable results", async () => {
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-tracker-state-")
@@ -1895,12 +1917,8 @@ Retry hook validation.
     });
     const loadWorkflowSpy = vi.spyOn(service as never, "loadProjectWorkflow");
 
-    // Simulate a hook holding the reconcile queue. Only diagnostics must wait.
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const blocked = service["runSerialized"](() => gate);
+    // Simulate a hook holding the reconcile queue until all responses arrive.
+    const release = holdReconciliation(service);
     const pending = service.requestTrackerState({
       runId: "run-1",
       request: {
@@ -1911,12 +1929,7 @@ Retry hook validation.
       },
     });
 
-    try {
-      await vi.waitFor(() => expect(requestState).toHaveBeenCalledOnce());
-    } finally {
-      release();
-      await blocked;
-    }
+    await vi.waitFor(() => expect(requestState).toHaveBeenCalledOnce());
     const result = await pending;
     expect(result.outcome).toBe("expected_state_mismatch");
     expect(requestState).toHaveBeenCalledWith(
@@ -2057,7 +2070,15 @@ Retry hook validation.
         rateLimits: expect.objectContaining({ remaining: 0 }),
       }),
     ]);
-
+    // A tick that started before the transition must retain its confirmation.
+    await service["saveLifecycleRun"]({ ...persistedRun!, workerExitCode: 0 });
+    await expect(
+      store.loadRun("run-1", projectConfig.projectId)
+    ).resolves.toMatchObject({
+      workerExitCode: 0,
+      trackerProgressConfirmedState: "Done",
+    });
+    await release();
     listIssues.mockResolvedValueOnce([
       {
         id: "issue-1",
@@ -2335,6 +2356,7 @@ Retry hook validation.
     });
     const service = new OrchestratorService(store, projectConfig);
 
+    holdReconciliation(service);
     await expect(
       service.requestTrackerState({
         runId: "run-old",
@@ -10110,6 +10132,92 @@ Prefer focused changes.
     expect(updatedRun?.retryKind).toBe("failure");
   });
 
+  it("pauses fresh and retry dispatch on usage exhaustion without spending the remaining failure", async () => {
+    process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+    const root = await mkdtemp(join(tmpdir(), "usage-"));
+    const repository = await createRepositoryFixture(root, "acme", "platform", {
+      maxFailureRetries: 3,
+    });
+    const store = new OrchestratorFsStore(root);
+    const config = createProjectConfig(root, repository);
+    await store.saveProjectConfig(config);
+    let now = Date.now();
+    const stamp = new Date(now).toISOString();
+    await store.saveProjectIssueOrchestrations("tenant-1", [
+      {
+        issueId: "issue-1",
+        identifier: "acme/platform#1",
+        workspaceKey: "acme_platform_1",
+        completedOnce: false,
+        failureRetryCount: 2,
+        state: "running",
+        currentRunId: "run-1",
+        retryEntry: null,
+        updatedAt: stamp,
+      },
+    ]);
+    await store.saveRun({
+      ...createConvergenceRunRecord(repository, root, { completedAt: stamp }),
+      status: "running",
+      attempt: 3,
+      completedAt: null,
+      runtimeSession: null,
+      lastError: null,
+    });
+    let state = "Todo";
+    const spawnImpl = vi.fn().mockReturnValue({
+      pid: 4100,
+      stderr: null,
+      on: vi.fn(),
+      unref: vi.fn(),
+    });
+    const service = new OrchestratorService(store, config, {
+      now: () => new Date(now),
+      spawnImpl: spawnImpl as never,
+      fetchImpl: vi.fn(async () =>
+        createTrackerResponseWithItems(repository, [
+          { id: "issue-1", identifier: "acme/platform#1", state },
+          { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+        ])
+      ) as unknown as typeof fetch,
+    });
+    await service["applyWorkerChannelEvent"]("run-1", {
+      type: "turn_failed",
+      issueId: "issue-1",
+      startedAt: stamp,
+      failedAt: stamp,
+      durationMs: 0,
+      threadId: null,
+      turnId: null,
+      turnCount: 1,
+      sessionId: null,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      error: JSON.stringify({ codexErrorInfo: "usageLimitExceeded" }),
+    });
+    const status = await service.runOnce();
+    expect(status.warnings).toContainEqual(
+      expect.stringContaining("Codex usage limit (reset unknown)")
+    );
+    now += 120000;
+    await service.runOnce();
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(await store.loadRun("run-1")).toMatchObject({
+      status: "retrying",
+      attempt: 3,
+    });
+    expect(
+      await store.loadProjectIssueOrchestrations("tenant-1")
+    ).toMatchObject([{ state: "retry_queued", failureRetryCount: 2 }]);
+
+    now += 15 * 60_000;
+    state = "Done";
+    const claim = vi.spyOn(UsagePause.prototype, "allow");
+    await service.runOnce();
+    expect(claim).not.toHaveBeenCalledWith(now, "tenant-1/issue-1");
+    expect(claim).toHaveBeenCalledWith(now, "tenant-1/issue-2");
+    expect(spawnImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("releases the issue when failure retry count reaches the configured limit", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
@@ -11715,6 +11823,58 @@ Prefer focused changes.
     ).toMatchObject({ state: "released", currentRunId: null });
   });
 
+  it("finalizes with progress confirmed after the exit snapshot was taken", async () => {
+    const { store, service, projectConfig } =
+      await createSuccessfulFinalizationFixture("Done");
+    const run = (await store.loadRun("run-1"))!;
+    await store.saveRun({
+      ...run,
+      trackerItemId: "item-1",
+      trackerProgressConfirmedAt: null,
+      trackerProgressConfirmedState: null,
+      workerExitCode: 1,
+      runPhase: "failed",
+      lastError: "git_transport_failed: refusing to push feat/assigned",
+    });
+    const adapter = trackerAdapters.resolveTrackerAdapter(
+      projectConfig.tracker
+    );
+    vi.mocked(trackerAdapters.resolveTrackerAdapter).mockReturnValue({
+      ...adapter,
+      requestState: vi.fn().mockResolvedValue({
+        ok: true,
+        outcome: "confirmed",
+        state: "Done",
+        expectedState: "Todo",
+        targetState: "Done",
+        reason: "landed",
+        rateLimits: null,
+        error: null,
+      }),
+    });
+    vi.spyOn(service as never, "runAfterRunHook").mockImplementationOnce(
+      async () => {
+        await expect(
+          service.requestTrackerState({
+            runId: run.runId,
+            request: {
+              type: "transition-request",
+              expectedState: "Todo",
+              targetState: "Done",
+              reason: "landed",
+            },
+          })
+        ).resolves.toMatchObject({ ok: true });
+      }
+    );
+    await service.runOnce();
+    expect(await store.loadRun(run.runId)).toMatchObject({
+      status: "succeeded",
+      trackerProgressConfirmedAt: expect.any(String),
+      trackerProgressConfirmedState: "Done",
+    });
+  });
+
   it("does not let a post-Land host Git transport failure override confirmed completion", async () => {
     const { store, service } =
       await createSuccessfulFinalizationFixture("Done");
@@ -12109,6 +12269,57 @@ Prefer focused changes.
     ]);
     expect((await service.runOnce()).summary.recovered).toBe(1);
     expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it("preserves confirmed Done during a rate-limited finalization read", async () => {
+    const { store, service, projectConfig, fetchIssueStatesByIds } =
+      await createSuccessfulFinalizationFixture("Done");
+    const run = (await store.loadRun("run-1"))!;
+    await store.saveRun({ ...run, trackerItemId: "item-1" });
+    const adapter = trackerAdapters.resolveTrackerAdapter(
+      projectConfig.tracker
+    );
+    vi.spyOn(adapter, "requestState").mockResolvedValue({
+      ok: true,
+      outcome: "confirmed",
+      state: "Done",
+      expectedState: "Todo",
+      targetState: "Done",
+      reason: "landed",
+      rateLimits: null,
+      error: null,
+    });
+    fetchIssueStatesByIds.mockImplementationOnce(async () => {
+      await expect(
+        service.requestTrackerState({
+          runId: run.runId,
+          request: {
+            type: "transition-request",
+            expectedState: "Todo",
+            targetState: "Done",
+            reason: "landed",
+          },
+        })
+      ).resolves.toMatchObject({ ok: true, outcome: "confirmed" });
+      throw new coreModule.TrackerRateLimitError("quota", null, null);
+    });
+
+    // A later lifecycle save can repair a stale write. Check the first
+    // persisted quota wait as well, since a restart can observe it.
+    const saves = vi.spyOn(store, "saveRun");
+    await service.runOnce();
+    const firstWait = saves.mock.calls.find(
+      ([record]) => record.trackerRateLimited
+    );
+    expect(firstWait?.[0]).toMatchObject({
+      trackerProgressConfirmedAt: run.createdAt,
+      trackerProgressConfirmedState: "Done",
+    });
+    expect(await store.loadRun(run.runId)).toMatchObject({
+      trackerRateLimited: true,
+      trackerProgressConfirmedAt: run.createdAt,
+      trackerProgressConfirmedState: "Done",
+    });
   });
 
   it.each(["Done", "In Review"])(

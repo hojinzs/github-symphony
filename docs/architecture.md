@@ -86,7 +86,7 @@ the tracker adapter:
 
 - `WORKFLOW.md` (project folder) — prompt body and team rules
 - Prompt policy can branch on the normalized lifecycle `execution_phase`; phase classification alone does not impose agent behavior.
-- The repository Land policy in `.agent/skills/land/SKILL.md` and generated CLI skill gate merges on all reported head checks when GitHub marks none required. The CLI GitHub client reads default branch protection and rulesets for the `doctor` warning.
+- Land reads `WORKFLOW.md` and `.agent/skills/land/SKILL.md` at the verified base branch tip. The workflow controls CI, approval and merge rules. A successful lookup with no workflow selects the host-rendered prompt. A missing base skill selects the Land instructions embedded in the host prompt. The CLI generates these from the same template as the skill for Land and Merging states. Local skill files are never trusted. Land evaluates every page of head checks, requires all when none are marked required, and treats cancellations as failures unless a later attempt of the same job is verified. The CLI GitHub client reads default branch protection and rulesets for the `doctor` warning.
 - Skill layers: global `~/.gh-symphony/skills/` + project `.agent/skills/`, injected into the worktree's `.codex/skills/` / `.claude/skills/` (see Skill Layering in [configuration.md](configuration.md))
 - Examples: [examples/](examples/)
 
@@ -195,7 +195,19 @@ the tracker adapter:
 - This reservation behavior is an intentional repository-local scheduler
   divergence. After a confirmed transition out of an active state, the worker
   also receives a fixed 30-second clean-exit grace before reconciliation acts.
-- Failed runs with dirty-workspace recovery consume the same durable
+- The Codex usage pause is a repository-local extension to §8 dispatch
+  eligibility and retry timing. Execution preserves the structured error code
+  on the worker channel. Coordination records it on the run before final
+  publication diagnostics can replace the error. `orchestrator/src/usage-limit.ts`
+  stores a pause per login under the shared configuration root and uses an
+  OS-backed SQLite lock to serialize pause replacement, probe claims and
+  cleanup. Only eligible workers claim a check. Any successful check since
+  the latest exhaustion can clear the pause. This gate covers fresh
+  and queued workers while reconciliation continues. The interrupted issue
+  retains its attempt, failure budget and dirty-workspace recovery context.
+  Project snapshot warnings report the reset and next check independently
+  of tracker rate limits.
+- Other failed runs with dirty-workspace recovery consume the same durable
   `max_failure_retries` budget as other worker failures. Exhaustion preserves
   the recovery context, releases the claim, and suppresses redispatch until an
   explicit tracker state change re-arms the issue; fresh polls and same-state
@@ -310,6 +322,7 @@ No management protocol, tracker policy, or fleet behavior is added to
   control-plane routes, including `/api/v1/state`, are served by
   `packages/cli/src/commands/start.ts` through `packages/control-plane`.
 - Worker run metadata uses the same core lifecycle phase resolver as orchestrator prompt rendering.
+- The orchestrator orders tracker-state requests independently of reconciliation. Diagnostics merge into the latest run under a per-run write queue shared with lifecycle saves. Finalization waits for pending writes for that run and applies any progress persisted during the tick before classifying the exit.
 - Multi-turn convergence compares local workspace/HEAD progress and reads canonical tracker state through `/api/v1/tracker-state` before each turn after the first and again at the failure threshold. A confirmed state outside the workflow's active states completes the worker at the next boundary. Transient or malformed reads retain HTTP, provider, or exception diagnostics and fail closed only after the configured consecutive-failure threshold. A `403 tracker_state_requests_unsupported` response is a permanent adapter capability result: the worker warns once, excludes it from failure accounting, and skips between-turn tracker gates while continuing turns. At the convergence threshold, this permanent capability gap causes the worker to accept the local non-productive signal rather than continue indefinitely. Comments, PR pushes, and active-to-active transitions do not reset the local non-productive-turn counter. Each supported read uses the tracker adapter and may consume a live provider request (up to 19 per default 20-turn session, plus the threshold read).
 - Runtime adapters: `packages/runtime-codex` (app-server protocol), `packages/runtime-claude` (print mode)
 - SDK-free token measurement origin: `packages/worker/src/index.ts` attributes the configured runtime kind after structural workflow parsing and starts with `tokenUsageMeasured: false`. Only a valid absolute token event changes that flag to true, including explicit zero; missing/invalid counts, generic `usage` maps and `last_token_usage` deltas do not qualify. `token-usage.ts` parses absolute counters; channel updates, heartbeats and turn outcomes carry additive provenance alongside existing session/turn deltas. Current Claude print result usage remains uninterpreted. Workers never resolve OTLP endpoint/header references or load an exporter SDK; stripped exporter secrets are not restored to start an agent. Legacy consumers may ignore these optional fields.

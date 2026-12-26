@@ -50,6 +50,8 @@ Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication
 
 For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
+Land reads merge rules from the expected base branch tip. Standalone projects without a committed workflow use the host-rendered workflow. When upgrading, refresh separately maintained host workflows. Generated workflows embed the Land skill for `Land` and `Merging` so approval and CI checks still apply without either base file. Custom merge states need equivalent host instructions. The repository default branch applies when no base or Epic branch is specified.
+
 If `doctor` reports missing prerequisites, run `gh-symphony doctor --fix` for safe local remediation guidance. After the one-shot run succeeds, start continuous orchestration with:
 
 ```bash
@@ -545,6 +547,9 @@ the host publication transport can fetch the branch from the workspace. The
 orchestrator itself creates and removes directories without cloning repositories
 or maintaining Git worktrees.
 
+Workers already running in the project can read and transition tracker state
+while another issue’s `after_create` hook runs.
+
 ```bash
 cd <projectDir> && gh-symphony project start   # Start the project in this folder
 gh-symphony project start --project-dir <dir>  # ...or name the folder explicitly
@@ -683,6 +688,8 @@ instead of failing the export.
 ### Why Is My Issue Not Running?
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
+
+If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. Every 15 minutes, one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 
