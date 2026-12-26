@@ -33,6 +33,7 @@ export function createProjectPipeline(
     throw new Error("OTLP provider construction failed");
   }
   return {
+    offerLifecycle: logs.offerLifecycle,
     offerEvent: logs.offerEvent,
     offerSnapshot: metrics.offerSnapshot,
     observeTick: metrics.observeTick,
