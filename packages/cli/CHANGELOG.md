@@ -1,5 +1,59 @@
 # @gh-symphony/cli
 
+## 3.0.3
+
+### Patch Changes
+
+- [#1170](https://github.com/hojinzs/github-symphony/pull/1170) [`2fd064a`](https://github.com/hojinzs/github-symphony/commit/2fd064ab1ffbf79b2924ffc71d89144b2ab1c21f) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Pass the configured runtime model to Claude and custom commands. Custom commands no longer inherit a host `SYMPHONY_AGENT_MODEL` when the workflow omits the model ([#1165](https://github.com/hojinzs/github-symphony/issues/1165)).
+
+- [#1117](https://github.com/hojinzs/github-symphony/pull/1117) [`1bd0286`](https://github.com/hojinzs/github-symphony/commit/1bd028655d91818a1a19e11c53a2c2e34fa6eb7a) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Inherit the daemon's `CODEX_HOME` unless a project overrides it. Refresh expiring Codex logins once on the host and keep refresh tokens out of worker homes ([#1113](https://github.com/hojinzs/github-symphony/issues/1113)).
+
+- [#1162](https://github.com/hojinzs/github-symphony/pull/1162) [`1badd47`](https://github.com/hojinzs/github-symphony/commit/1badd47935fec3f41a6bd03d8a5adca33f0a0f01) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Resume dispatch after the displayed Codex reset minute, limit retries if credits are still unavailable, and log pause changes. Ignore unreadable pause files so polling continues ([#1156](https://github.com/hojinzs/github-symphony/issues/1156)).
+
+- [#1169](https://github.com/hojinzs/github-symphony/pull/1169) [`4644441`](https://github.com/hojinzs/github-symphony/commit/4644441dc9805b085b03779f3ceaa83ff71c03bb) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Honor `runtime.model` in both Codex launch paths while preserving existing arguments when the model is unset ([#1164](https://github.com/hojinzs/github-symphony/issues/1164)).
+
+- [#1152](https://github.com/hojinzs/github-symphony/pull/1152) [`a87db7e`](https://github.com/hojinzs/github-symphony/commit/a87db7ee7983c5b4636a16b9506287eb5b160bba) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Pause dispatch across projects sharing a Codex login when usage runs out. Show the reset in `project status` and resume interrupted work automatically without spending issue retries ([#1137](https://github.com/hojinzs/github-symphony/issues/1137)).
+
+- [#1142](https://github.com/hojinzs/github-symphony/pull/1142) [`e88cc2a`](https://github.com/hojinzs/github-symphony/commit/e88cc2ae19dced787a1cb7e0fd304f3347724d85) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Guide new users from doctor to setup or the first project start, while keeping missing configuration in previously started projects a failure ([#1138](https://github.com/hojinzs/github-symphony/issues/1138)).
+
+- [#1129](https://github.com/hojinzs/github-symphony/pull/1129) [`80382e8`](https://github.com/hojinzs/github-symphony/commit/80382e81dc4d43accf5681850167707ecd9a0a7d) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Verify installed fleet agents, project recovery after a listener crash, and Linux and macOS service isolation before release ([#1025](https://github.com/hojinzs/github-symphony/issues/1025)).
+
+- [#1168](https://github.com/hojinzs/github-symphony/pull/1168) [`85d213d`](https://github.com/hojinzs/github-symphony/commit/85d213d823c461a7daf305af1856deb8c2a68874) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Report orchestrator start and stop reasons in enabled OTLP logs and link restarts to the previous instance when available ([#1067](https://github.com/hojinzs/github-symphony/issues/1067)).
+
+- [#1118](https://github.com/hojinzs/github-symphony/pull/1118) [`36b513b`](https://github.com/hojinzs/github-symphony/commit/36b513b2f5659527f7f4c6ccf65b00f38b8d304e) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Record each orchestrator start with its cause and telemetry instance ID, and save a diagnostic code when workflow validation prevents startup ([#1065](https://github.com/hojinzs/github-symphony/issues/1065)).
+
+- [#1161](https://github.com/hojinzs/github-symphony/pull/1161) [`68217d9`](https://github.com/hojinzs/github-symphony/commit/68217d9845b509a0d75c72f401b76f09b1affa72) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Continue workspace cleanup and retry recovery for readable GitHub issues when another issue is inaccessible or missing its Project status. Show skipped issues in `project status` ([#1134](https://github.com/hojinzs/github-symphony/issues/1134)).
+
+- [#1119](https://github.com/hojinzs/github-symphony/pull/1119) [`cb2b1a6`](https://github.com/hojinzs/github-symphony/commit/cb2b1a618bea86b34233c986bcbcbbc5201fe70b) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Document private Control Plane installation, server-first upgrades, agent enrollment and recovery on Linux and macOS ([#1024](https://github.com/hojinzs/github-symphony/issues/1024)).
+
+- [#1167](https://github.com/hojinzs/github-symphony/pull/1167) [`9180158`](https://github.com/hojinzs/github-symphony/commit/918015883641bf91001514f5abd8ea1575009f74) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Preserve customized workflows during `workflow init`. Non-interactive runs exit with code 1 when replacement is needed, and interactive runs ask before replacing a file with No as the default ([#1159](https://github.com/hojinzs/github-symphony/issues/1159)).
+
+- [#1155](https://github.com/hojinzs/github-symphony/pull/1155) [`3253d4e`](https://github.com/hojinzs/github-symphony/commit/3253d4e0ccb55227e25446bc038713dc7887e26a) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Recover a lost project.json with `doctor --fix` without replacing WORKFLOW.md. Doctor reports invalid workflows for manual repair. Setup asks before replacement, and `setup --non-interactive` exits with status 1 if the workflow exists ([#1150](https://github.com/hojinzs/github-symphony/issues/1150)).
+
+- [#1157](https://github.com/hojinzs/github-symphony/pull/1157) [`c76242b`](https://github.com/hojinzs/github-symphony/commit/c76242b13b105d200450af507f00495b91dda676) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Record project stop requests and exit reasons, including forced stops, and show the start cause and last recorded exit in project status ([#1066](https://github.com/hojinzs/github-symphony/issues/1066)).
+
+- [#1132](https://github.com/hojinzs/github-symphony/pull/1132) [`8feba49`](https://github.com/hojinzs/github-symphony/commit/8feba49316a5006d24ec3e30cf07d51207786092) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Release convergence locks on confirmed retries and recognize tracker changes in the same second as completion. Show recovery instructions in `project status` for locked issues and skip warnings for queued retries ([#1131](https://github.com/hojinzs/github-symphony/issues/1131)).
+
+- [#1136](https://github.com/hojinzs/github-symphony/pull/1136) [`e18f074`](https://github.com/hojinzs/github-symphony/commit/e18f0741f1352cb1bddca143116aa251fdc4b4e0) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Limit repeated workflow reload warnings to once per minute and hide local paths and stack traces in normal output and project status. Use `--verbose` to see stack traces ([#1111](https://github.com/hojinzs/github-symphony/issues/1111)).
+
+- [#1130](https://github.com/hojinzs/github-symphony/pull/1130) [`9d759f5`](https://github.com/hojinzs/github-symphony/commit/9d759f5d47fb2a4176d01b951f642523f0f90796) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Reset exhausted retries when a poll observes a different tracker state, including Backlog. Show exhausted issues and recovery instructions in `project status` ([#1128](https://github.com/hojinzs/github-symphony/issues/1128)).
+
+- [#1141](https://github.com/hojinzs/github-symphony/pull/1141) [`daf63ad`](https://github.com/hojinzs/github-symphony/commit/daf63ad2c2352fe1facb4d951238dcf84f45bb16) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Keep tracker state reads and transition confirmations responsive while another issue’s workspace hook runs, and preserve confirmed progress when a worker exits ([#1133](https://github.com/hojinzs/github-symphony/issues/1133)).
+
+- [#1125](https://github.com/hojinzs/github-symphony/pull/1125) [`04e1253`](https://github.com/hojinzs/github-symphony/commit/04e1253defbf258d9e5a8c065247e65dc6c714f0) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Allow workers to start while another workspace hook runs. Retry turn lease timeouts and connection failures without spending the issue's failure budget when the first lease remains unreachable ([#1116](https://github.com/hojinzs/github-symphony/issues/1116)).
+
+- [#1124](https://github.com/hojinzs/github-symphony/pull/1124) [`9ca482e`](https://github.com/hojinzs/github-symphony/commit/9ca482e2beb6301bcf0ba08c423eceb3f920fe73) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Warn about retired `comment_body` instructions in doctor and workflow validate, explain the tracker-state rejection, and pause repository dispatch after repeated rejections across issues ([#1114](https://github.com/hojinzs/github-symphony/issues/1114)).
+
+- [#1166](https://github.com/hojinzs/github-symphony/pull/1166) [`f676b85`](https://github.com/hojinzs/github-symphony/commit/f676b85236fa87fd14b08bb91c6b30a2926dfb18) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Reject blank model names in default and named runtimes. Named profiles now inherit default timeouts when `timeouts:` is bare or null ([#1163](https://github.com/hojinzs/github-symphony/issues/1163)).
+
+- [#1121](https://github.com/hojinzs/github-symphony/pull/1121) [`6202144`](https://github.com/hojinzs/github-symphony/commit/620214458a8a541d666a2373b01567b53a93ac86) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Validate named runtime profiles, model settings, state mappings and per-runtime concurrency limits in WORKFLOW.md. Dispatch continues to use the default runtime ([#1101](https://github.com/hojinzs/github-symphony/issues/1101)).
+
+- [#1147](https://github.com/hojinzs/github-symphony/pull/1147) [`967b7d7`](https://github.com/hojinzs/github-symphony/commit/967b7d7e0410a5b314a78f5283c9ef1735d80660) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Wait for head CI before landing when GitHub marks no checks as required. Warn in `doctor` when the default branch has no required checks ([#1145](https://github.com/hojinzs/github-symphony/issues/1145)).
+
+- [#1140](https://github.com/hojinzs/github-symphony/pull/1140) [`d77669e`](https://github.com/hojinzs/github-symphony/commit/d77669ee9e5b0819538e4f5922298d051bce4c72) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Keep retry attempts and failure budgets intact when GitHub rate-limits tracker reads. Show the next read time in status and resume automatically when the wait ends ([#1135](https://github.com/hojinzs/github-symphony/issues/1135)).
+
+- [#1154](https://github.com/hojinzs/github-symphony/pull/1154) [`fa9f555`](https://github.com/hojinzs/github-symphony/commit/fa9f5557fc89291c2388f61d80f6636db1ffa6d7) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Use trusted base or host workflow rules for Land, read every page of checks, and require verified rerun evidence before ignoring cancelled jobs ([#1153](https://github.com/hojinzs/github-symphony/issues/1153)).
+
 ## 3.0.2
 
 ### Patch Changes
