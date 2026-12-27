@@ -1180,7 +1180,14 @@ issues.
 A run can finish successfully while its workspace still holds unpublished work.
 If the last push failed (`git_transport_failed`) or left uncommitted files
 (`unpublishedWorktree`), the daemon keeps the workspace. A later successful
-publish with a clean worktree allows terminal cleanup.
+publish with a clean worktree allows terminal cleanup. Look for
+`workspace-cleanup-deferred` in the daemon log.
+
+A finished run rejects publish requests with `run_not_current`. Reopen the
+issue and move it to an active state so a new run can publish the work.
+For manual recovery, wait until no worker is using the workspace, inspect
+`git status`, commit any files you want to keep and push the branch. Verify
+the remote commit and back up any remaining files before removing the folder.
 
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes

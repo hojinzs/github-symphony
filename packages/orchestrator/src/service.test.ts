@@ -15954,7 +15954,16 @@ Prefer focused changes.
   it.each([
     ...(["failed", "dirty"] as const).flatMap((kind) =>
       (
-        ["none", "heartbeat", "codex_update", "retry", "worker sync"] as const
+        [
+          "none",
+          "heartbeat",
+          "codex_update",
+          "retry",
+          "worker sync",
+          "reopen crash",
+          "second run publish",
+          "second run stop",
+        ] as const
       ).map((afterPublish) => {
         const recovered =
           afterPublish === "retry" || afterPublish === "worker sync";
@@ -16467,6 +16476,81 @@ Prefer focused changes.
           expect(workspaceRecord?.status).toBe("removed");
         }
         expect(snapshot.activeRuns).toHaveLength(0);
+
+        if (
+          afterPublish === "reopen crash" ||
+          afterPublish === "second run publish" ||
+          afterPublish === "second run stop"
+        ) {
+          // Reopen the same workspace. A crash leaves a newer run with no Git result.
+          const crashed = afterPublish === "reopen crash";
+          const published = afterPublish === "second run publish";
+          currentTime = new Date(currentTime.getTime() + 60_000);
+          const started = currentTime.toISOString();
+          await store.saveRun({
+            ...updatedRun!,
+            runId: "run-2",
+            status: crashed ? "failed" : "running",
+            runPhase: crashed ? "failed" : null,
+            processId: crashed ? null : 4206,
+            issueState: crashed ? "In Progress" : "Done",
+            createdAt: started,
+            updatedAt: started,
+            startedAt: started,
+            completedAt: crashed ? started : null,
+            trackerProgressConfirmedAt: crashed ? null : started,
+            trackerProgressConfirmedState: crashed ? null : "Done",
+            lastError: crashed ? "worker crashed" : null,
+            unpublishedWorktree: null,
+          });
+          if (!crashed) {
+            await store.saveProjectIssueOrchestrations("tenant-1", [
+              {
+                ...issueRecords[0]!,
+                state: "running",
+                currentRunId: "run-2",
+                updatedAt: started,
+              },
+            ]);
+          }
+          if (published) {
+            publishAssignedBranch.mockResolvedValueOnce({
+              ok: true,
+              result: {
+                branch: "symphony/acme-platform-1",
+                head: "def456",
+                pushed: true,
+                unpublishedWorktreeChanges: null,
+              },
+            });
+            expect(
+              (await service.requestAssignedBranchPublish({ runId: "run-2" }))
+                .ok
+            ).toBe(true);
+            expect(
+              await store.loadIssueWorkspace("tenant-1", workspaceKey)
+            ).toMatchObject({ lastError: null, unpublishedWorktree: null });
+          }
+          currentTime = new Date(currentTime.getTime() + 60_000);
+          listIssues.mockResolvedValue([trackedIssue("Done")]);
+          await service.runOnce();
+          if (!crashed) expect(killImpl).toHaveBeenCalledWith(4206, "SIGTERM");
+          if (published) {
+            await expect(readFile(sentinelPath)).rejects.toMatchObject({
+              code: "ENOENT",
+            });
+          } else {
+            await expect(readFile(sentinelPath, "utf8")).resolves.toBe(
+              "cleanup me"
+            );
+            expect(
+              await store.loadIssueWorkspace("tenant-1", workspaceKey)
+            ).toMatchObject({
+              lastError: expectedLastError,
+              unpublishedWorktree: updatedRun?.unpublishedWorktree,
+            });
+          }
+        }
       } else {
         if (processRunning) {
           expect(killImpl).toHaveBeenCalledWith(4205, "SIGTERM");

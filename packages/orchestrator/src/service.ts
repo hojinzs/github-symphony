@@ -746,16 +746,23 @@ export class OrchestratorService {
       const latest =
         (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
         run;
-      const now = this.now().toISOString();
-      await this.saveRunDiagnostics(latest, {
+      const now = this.now();
+      const published = {
         ...latest,
         ...result,
         lastError:
           result.lastError ??
           (isGitTransportFailure(latest) ? null : latest.lastError),
-        updatedAt: now,
-        lastEventAt: now,
-      });
+        updatedAt: now.toISOString(),
+        lastEventAt: now.toISOString(),
+      };
+      await this.saveRunDiagnostics(latest, published);
+      await this.recordGitTransportWorkspaceState(
+        this.projectConfig,
+        published,
+        now,
+        result.lastEvent === "assigned-branch-published"
+      );
     });
   }
 
@@ -2437,7 +2444,9 @@ export class OrchestratorService {
             retryKind: null,
             lastError: publicationFailure(activeRun),
           };
-          await this.saveLifecycleRun(completedRun);
+          // A forced stop can skip the worker's final sync. Preserve any
+          // merged failure, but completion alone cannot clear older evidence.
+          await this.saveLifecycleRun(completedRun, "completion");
           this.logVerbose(
             `[run-completed] ${completedRun.runId} status=${completedRun.status}`
           );
@@ -2955,11 +2964,28 @@ export class OrchestratorService {
     }
   }
 
-  private async saveLifecycleRun(run: OrchestratorRunRecord): Promise<void> {
+  private async saveLifecycleRun(
+    run: OrchestratorRunRecord,
+    publication?: "completion" | "worker-sync"
+  ): Promise<void> {
+    const save = async (record: OrchestratorRunRecord) => {
+      await this.store.saveRun(record);
+      if (
+        publication === "worker-sync" ||
+        (publication === "completion" && hasUnpublishedGitWork(record))
+      ) {
+        await this.recordGitTransportWorkspaceState(
+          this.projectConfig,
+          record,
+          this.now(),
+          publication === "worker-sync"
+        );
+      }
+    };
     await this.withRunWrite(run.runId, async () => {
       const diagnostics = this.diagnosticsDuringReconcile.get(run.runId);
       if (!diagnostics) {
-        await this.store.saveRun(run);
+        await save(run);
         return;
       }
 
@@ -3003,7 +3029,7 @@ export class OrchestratorService {
               ? latest.lastError
               : run.lastError,
       };
-      await this.store.saveRun(merged);
+      await save(merged);
       diagnostics.latest = merged;
     });
   }
@@ -5050,7 +5076,7 @@ export class OrchestratorService {
       const nowIso = this.now().toISOString();
       const persistedLastEventAt = event.lastEventAt ?? run.lastEventAt ?? null;
 
-      await this.saveLifecycleRun({
+      const heartbeat: OrchestratorRunRecord = {
         ...run,
         updatedAt: nowIso,
         lastEvent: "heartbeat",
@@ -5100,7 +5126,11 @@ export class OrchestratorService {
           event.gitSyncSucceeded === true
             ? (event.unpublishedWorktree ?? null)
             : (event.unpublishedWorktree ?? run.unpublishedWorktree ?? null),
-      });
+      };
+      await this.saveLifecycleRun(
+        heartbeat,
+        event.gitSyncSucceeded === true ? "worker-sync" : undefined
+      );
       return;
     }
 
@@ -7005,7 +7035,7 @@ export class OrchestratorService {
       projectRuns
     );
     if (unpublishedGitWork) {
-      this.logVerbose(
+      this.writeStderr(
         `[workspace-cleanup-deferred] ${issue.identifier} reason=${unpublishedGitWork}`
       );
       return;
@@ -7118,7 +7148,8 @@ export class OrchestratorService {
   private async recordGitTransportWorkspaceState(
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
-    now: Date
+    now: Date,
+    transportSucceeded = run.runPhase === "succeeded" && run.lastError === null
   ): Promise<void> {
     const workspace = await this.loadWorkspaceForIssue(
       tenant.projectId,
@@ -7129,17 +7160,25 @@ export class OrchestratorService {
     if (!workspace || workspace.status === "removed") {
       return;
     }
-    const unpublishedGitWork = unpublishedGitWorkReason(run);
-    const transportSucceeded =
-      run.runPhase === "succeeded" && run.lastError === null;
-    if (!unpublishedGitWork && !transportSucceeded) {
+    if (!hasUnpublishedGitWork(run) && !transportSucceeded) {
+      return;
+    }
+    const lastError = isGitTransportFailure(run) ? run.lastError : null;
+    const unpublishedWorktree = run.unpublishedWorktree ?? null;
+    if (
+      workspace.lastError === lastError &&
+      isDeepStrictEqual(
+        workspace.unpublishedWorktree ?? null,
+        unpublishedWorktree
+      )
+    ) {
       return;
     }
     await this.store.saveIssueWorkspace({
       ...workspace,
       updatedAt: now.toISOString(),
-      lastError: isGitTransportFailure(run) ? run.lastError : null,
-      unpublishedWorktree: run.unpublishedWorktree ?? null,
+      lastError,
+      unpublishedWorktree,
     });
   }
 
