@@ -551,8 +551,9 @@ kind across the default runtime and all entries in `runtimes`. Codex uses
 directory. Without profiles, the agent command still selects a single
 destination and unrecognized commands skip injection.
 
-Skills already tracked by the repository are never
-overwritten or deleted. Injected entries are recorded in a
+Symphony resolves symlinks before checking tracked skills and writing Git
+exclusions. Each distinct destination must be inside the checkout. If Git
+cannot check a skill, injection stops. Symphony preserves tracked skills. Injected entries are recorded in a
 `.gh-symphony-injected-skills.json` manifest inside each destination so a later
 attempt can clean up only what Symphony wrote, and each runtime skills
 directory is appended to the repository's `.git/info/exclude` so injected

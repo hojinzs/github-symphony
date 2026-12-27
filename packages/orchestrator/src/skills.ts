@@ -1,6 +1,14 @@
-import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -54,16 +62,48 @@ async function isTrackedPath(
   repositoryDirectory: string,
   path: string
 ): Promise<boolean> {
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["-C", repositoryDirectory, "ls-files", "-z", "--", path],
-      { encoding: "utf8" }
-    );
-    return stdout.length > 0;
-  } catch {
-    return false;
+  const { stdout } = await execFileAsync(
+    "git",
+    [
+      "-C",
+      repositoryDirectory,
+      "--literal-pathspecs",
+      "ls-files",
+      "-z",
+      "--",
+      path,
+    ],
+    { encoding: "utf8" }
+  );
+  return stdout.length > 0;
+}
+
+// Git rejects pathspecs through symlinks. Resolve both sides so aliases of
+// the checkout itself (such as /var on macOS) also yield Git-relative paths.
+async function skillDestinationPaths(
+  repositoryDirectory: string,
+  destinations: readonly string[]
+): Promise<Set<string>> {
+  const paths = new Set<string>();
+  if (!destinations.length) return paths;
+  const root = await realpath(repositoryDirectory);
+  for (const directory of destinations) {
+    await mkdir(directory, { recursive: true });
+    const path = relative(root, await realpath(directory));
+    if (
+      !path ||
+      /[\r\n]/.test(path) ||
+      path === ".." ||
+      path.startsWith(`..${sep}`) ||
+      isAbsolute(path)
+    ) {
+      throw new Error(
+        `Expected a single-line skills path inside the repository: ${directory}`
+      );
+    }
+    paths.add(path);
   }
+  return paths;
 }
 
 export function resolveRuntimeSkillsDirectory(
@@ -122,8 +162,12 @@ type SkillSources = {
 export async function injectLayeredSkills(
   input: SkillSources & { destinations: readonly string[] }
 ): Promise<void> {
-  for (const destination of input.destinations) {
-    await injectSkillsAt(input, destination);
+  const paths = await skillDestinationPaths(
+    input.repositoryDirectory,
+    input.destinations
+  );
+  for (const path of paths) {
+    await injectSkillsAt(input, join(input.repositoryDirectory, path));
   }
 }
 
@@ -133,7 +177,6 @@ async function injectSkillsAt(
 ): Promise<void> {
   // Only remove entries written by a previous injection. Recreating the whole
   // runtime directory would delete repository-tracked skills from older setups.
-  await mkdir(destination, { recursive: true });
   for (const name of await readInjectedSkillNames(destination)) {
     const target = join(destination, name);
     if (
@@ -200,11 +243,16 @@ export async function excludeRuntimeSkillsFromGit(
     }
   }
   const excluded = new Set(existing.split(/\r?\n/));
-  const missing = destinations
-    .map(
-      (directory) =>
-        `${relative(repositoryDirectory, directory).replaceAll("\\", "/")}/`
-    )
+  const paths = await skillDestinationPaths(repositoryDirectory, destinations);
+  const missing = [...paths]
+    .map((directory) => {
+      // The resolved directory name is literal, even in Git ignore syntax.
+      const path = directory
+        .split(sep)
+        .join("/")
+        .replace(/^[!#]|[\\*?[]/g, "\\$&");
+      return path.includes("/") ? `${path}/` : `/${path}/`;
+    })
     .filter((path) => !excluded.has(path));
   if (!missing.length) {
     return;
