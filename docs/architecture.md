@@ -207,7 +207,9 @@ the tracker adapter:
   every failed refresh, Coordination treats a typed
   `TrackerRateLimitError` during retry refresh or worker-exit checks as a
   wait. It persists `trackerRateLimited` and `nextRetryAt` on the current run,
-  aligning the due time of any existing retry reservation. A completed worker
+  aligning the due time of any existing retry reservation. Coordination
+  caps both new and restored quota waits at 65 minutes and persists any
+  correction so subsequent polls keep the same deadline. A completed worker
   resumes finalization without spending a deferral or accruing worker runtime.
   The GitHub adapter routes GraphQL quota errors inside HTTP 200 responses
   through the same rate-limit policy as HTTP 403 and 429 responses. The status retry queue

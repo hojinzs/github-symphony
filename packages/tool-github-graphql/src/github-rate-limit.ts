@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { TrackerRateLimitError } from "@gh-symphony/core";
+import {
+  MAX_TRACKER_RATE_LIMIT_WAIT_MS,
+  TrackerRateLimitError,
+} from "@gh-symphony/core";
 
 const DEFAULT_SOFT_THRESHOLD = 100;
 const DEFAULT_HARD_THRESHOLD = 0;
@@ -121,7 +124,15 @@ export class GitHubGraphQLRateLimitPolicy {
         this.options.retryAttempts ?? DEFAULT_RETRY_ATTEMPTS;
       for (let retry = 0; retry < retryAttempts; retry += 1) {
         const result = await attempt();
-        this.states.set(tokenKey, result.rateLimits);
+        // An exhausted cache entry without a deadline would reject every future poll.
+        if (
+          result.rateLimits?.remaining === 0 &&
+          resolveResetAtMs(result.rateLimits) === null
+        ) {
+          this.states.delete(tokenKey);
+        } else {
+          this.states.set(tokenKey, result.rateLimits);
+        }
         if (result.ok || !result.rateLimited) {
           return result;
         }
@@ -362,7 +373,14 @@ function extractGitHubRateLimitHeaders(
   const limit = parseIntegerHeader(headers.get("x-ratelimit-limit"));
   const remaining = parseIntegerHeader(headers.get("x-ratelimit-remaining"));
   const used = parseIntegerHeader(headers.get("x-ratelimit-used"));
-  const reset = parseIntegerHeader(headers.get("x-ratelimit-reset"));
+  const seconds = parseIntegerHeader(headers.get("x-ratelimit-reset"));
+  const reset =
+    seconds !== null && Number.isFinite(new Date(seconds * 1000).getTime())
+      ? Math.min(
+          seconds,
+          Math.floor((Date.now() + MAX_TRACKER_RATE_LIMIT_WAIT_MS) / 1000)
+        )
+      : null;
   const resource = headers.get("x-ratelimit-resource");
 
   if (
