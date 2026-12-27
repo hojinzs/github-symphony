@@ -101,7 +101,6 @@ import {
   renderIssueBranchName,
 } from "./git.js";
 import {
-  excludeRuntimeSkillsFromGit,
   injectLayeredSkills,
   resolveRuntimeSkillsDirectories,
 } from "./skills.js";
@@ -3769,7 +3768,6 @@ export class OrchestratorService {
         }
       }
 
-      await excludeRuntimeSkillsFromGit(repositoryDirectory, destinations);
       assignedBranch = await readGitCurrentBranch(repositoryDirectory);
       if (!assignedBranch) {
         throw new Error(
@@ -3781,6 +3779,12 @@ export class OrchestratorService {
           `Cannot launch worker for ${issue.identifier}: expected assigned branch ${JSON.stringify(expectedAssignedBranch)}, but after_create populated ${JSON.stringify(assignedBranch)}.`
         );
       }
+      await injectLayeredSkills({
+        projectDirectory:
+          tenant.projectDir ?? this.store.projectDir(tenant.projectId),
+        repositoryDirectory,
+        destinations,
+      });
     } catch (error) {
       if (populationWasFresh) {
         await rm(issueWorkspacePath, { recursive: true, force: true });
@@ -3829,12 +3833,6 @@ export class OrchestratorService {
     );
 
     // Run before_run hook before spawning the worker
-    await injectLayeredSkills({
-      projectDirectory:
-        tenant.projectDir ?? this.store.projectDir(tenant.projectId),
-      repositoryDirectory,
-      destinations,
-    });
     const beforeRunResult = await this.runHook(
       "before_run",
       tenant,

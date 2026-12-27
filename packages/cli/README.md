@@ -531,8 +531,8 @@ Use a project folder as an orchestration instance decoupled from the repository 
 When a workflow combines Codex and Claude profiles, Symphony copies layered
 skills into both `.codex/skills/` and `.claude/skills/` in each issue workspace.
 If the directories link to the same location inside the checkout, Symphony
-prepares it once. It preserves tracked skills and uses local Git exclusions
-to keep injected files out of `git status` and `git add -A`.
+prepares it once. Symphony excludes only injected skill names and its manifest
+from Git. `git add -A` still stages new skills and new files in tracked skills.
 
 Create the folder with `gh-symphony workflow init` to scaffold
 `hooks/after_create.sh` with executable permissions. Hand-built folders may

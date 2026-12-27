@@ -8,7 +8,15 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -87,18 +95,36 @@ async function skillDestinationPaths(
   const paths = new Set<string>();
   if (!destinations.length) return paths;
   const root = await realpath(repositoryDirectory);
-  for (const directory of destinations) {
-    await mkdir(directory, { recursive: true });
-    const path = relative(root, await realpath(directory));
+  // Only create a missing component after validating its real parent.
+  async function ensureDirectory(directory: string): Promise<string> {
+    let resolved: string;
+    try {
+      resolved = await realpath(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = await ensureDirectory(dirname(directory));
+      resolved = join(parent, basename(directory));
+      await mkdir(resolved);
+    }
+    const path = relative(root, resolved);
     if (
-      !path ||
-      /[\r\n]/.test(path) ||
       path === ".." ||
       path.startsWith(`..${sep}`) ||
-      isAbsolute(path)
+      isAbsolute(path) ||
+      /[\r\n]/.test(path)
     ) {
       throw new Error(
         `Expected a single-line skills path inside the repository: ${directory}`
+      );
+    }
+    return resolved;
+  }
+
+  for (const directory of destinations) {
+    const path = relative(root, await ensureDirectory(directory));
+    if (!path) {
+      throw new Error(
+        `Expected a skills path inside the repository: ${directory}`
       );
     }
     paths.add(path);
@@ -166,15 +192,22 @@ export async function injectLayeredSkills(
     input.repositoryDirectory,
     input.destinations
   );
+  const injections = new Map<string, string[]>();
   for (const path of paths) {
-    await injectSkillsAt(input, join(input.repositoryDirectory, path));
+    injections.set(
+      path,
+      await injectSkillsAt(input, join(input.repositoryDirectory, path))
+    );
+  }
+  if (injections.size) {
+    await excludeRuntimeSkillsFromGit(input.repositoryDirectory, injections);
   }
 }
 
 async function injectSkillsAt(
   input: SkillSources,
   destination: string
-): Promise<void> {
+): Promise<string[]> {
   // Only remove entries written by a previous injection. Recreating the whole
   // runtime directory would delete repository-tracked skills from older setups.
   for (const name of await readInjectedSkillNames(destination)) {
@@ -195,6 +228,9 @@ async function injectSkillsAt(
     join(input.projectDirectory, PROJECT_SKILLS_DIRECTORY),
   ]) {
     for (const name of await readSkillNames(source)) {
+      if (/[\r\n]/.test(name)) {
+        throw new Error("Expected a single-line skill name");
+      }
       const target = join(destination, name);
       if (
         await isTrackedPath(
@@ -213,18 +249,23 @@ async function injectSkillsAt(
       injectedNames.add(name);
     }
   }
+  const names = [...injectedNames].sort();
   await writeFile(
     join(destination, INJECTED_SKILLS_MANIFEST),
-    JSON.stringify([...injectedNames].sort()),
+    JSON.stringify(names),
     "utf8"
   );
+  return names;
 }
 
-export async function excludeRuntimeSkillsFromGit(
+function escapeGitPattern(value: string): string {
+  return value.replace(/^[!#]|[\\*?[]| (?= *$)/g, "\\$&");
+}
+
+async function excludeRuntimeSkillsFromGit(
   repositoryDirectory: string,
-  destinations: readonly string[]
+  injections: ReadonlyMap<string, string[]>
 ): Promise<void> {
-  if (!destinations.length) return;
   const { stdout } = await execFileAsync(
     "git",
     ["-C", repositoryDirectory, "rev-parse", "--git-path", "info/exclude"],
@@ -242,25 +283,39 @@ export async function excludeRuntimeSkillsFromGit(
       throw error;
     }
   }
-  const excluded = new Set(existing.split(/\r?\n/));
-  const paths = await skillDestinationPaths(repositoryDirectory, destinations);
-  const missing = [...paths]
-    .map((directory) => {
-      // The resolved directory name is literal, even in Git ignore syntax.
-      const path = directory
-        .split(sep)
-        .join("/")
-        .replace(/^[!#]|[\\*?[]/g, "\\$&");
-      return path.includes("/") ? `${path}/` : `/${path}/`;
-    })
-    .filter((path) => !excluded.has(path));
-  if (!missing.length) {
-    return;
+  const lines = existing.split(/(?<=\n)/);
+  for (const [directory, names] of injections) {
+    const path = escapeGitPattern(directory.split(sep).join("/"));
+    const prefix = path.includes("/") ? `${path}/` : `/${path}/`;
+    // Older versions wrote this exact unmarked directory rule. Mark the
+    // replacement so retiring a skill never removes a user's own rule.
+    const marker = `# gh-symphony injected skills: ${prefix}`;
+    const start = lines.findIndex((line) => line.trimEnd() === marker);
+    if (start >= 0) {
+      const end = lines.findIndex(
+        (line, index) =>
+          index > start &&
+          line.trimEnd() === "# end gh-symphony injected skills"
+      );
+      if (end >= 0) lines.splice(start, end - start + 1);
+    }
+    if (start < 0) {
+      const legacy = lines.findIndex(
+        (line) => line.replace(/\r?\n$/, "") === prefix
+      );
+      if (legacy >= 0) lines.splice(legacy, 1);
+    }
+    if (lines.length && !lines.at(-1)?.endsWith("\n")) lines.push("\n");
+    lines.push(
+      `${marker}\n`,
+      ...[INJECTED_SKILLS_MANIFEST, ...names].map(
+        (name) => `${prefix}${escapeGitPattern(name)}\n`
+      ),
+      "# end gh-symphony injected skills\n"
+    );
   }
+  const updated = lines.join("");
+  if (updated === existing) return;
   await mkdir(dirname(excludePath), { recursive: true });
-  await writeFile(
-    excludePath,
-    `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`,
-    "utf8"
-  );
+  await writeFile(excludePath, updated, "utf8");
 }

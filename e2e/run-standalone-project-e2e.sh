@@ -470,6 +470,13 @@ for project in project-alpha project-beta; do
     test ! -d "$repo/.claude/skills"
   fi
   test -z "$(git -C "$repo" status --porcelain)"
+  echo "Checking skill staging for $label"
+  authored=.codex/skills/authored/SKILL.md
+  mkdir -p "$repo/.codex/skills/authored"
+  echo authored > "$repo/$authored"
+  git -C "$repo" add -A
+  test "$(git -C "$repo" diff --cached --name-only)" = "$authored"
+  git -C "$repo" rm -qf "$authored"
   branch=$(git -C "$repo" branch --show-current)
   expected="symphony/$project/test-owner-test-repo-$issue"
   test "$branch" = "$expected"

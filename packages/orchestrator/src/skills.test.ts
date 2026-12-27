@@ -3,6 +3,7 @@ import {
   mkdtemp,
   mkdir,
   readFile,
+  readdir,
   rm,
   symlink,
   writeFile,
@@ -13,7 +14,6 @@ import { promisify } from "node:util";
 import { parseWorkflowMarkdown } from "@gh-symphony/core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  excludeRuntimeSkillsFromGit,
   injectLayeredSkills,
   resolveRuntimeSkillsDirectory,
   resolveRuntimeSkillsDirectories,
@@ -71,7 +71,6 @@ Prompt`,
     await writeSkill(join(root, ".agent", "skills"), "shared", "project");
     await writeSkill(join(root, "global"), "shared", "global");
     for (let attempt = 0; attempt < 2; attempt++) {
-      await excludeRuntimeSkillsFromGit(repository, destinations);
       await injectLayeredSkills({
         repositoryDirectory: repository,
         projectDirectory: root,
@@ -89,8 +88,8 @@ Prompt`,
       "utf8"
     );
     expect(
-      rules.split("\n").filter((line) => line.endsWith("/skills/"))
-    ).toEqual([".claude/skills/", ".codex/skills/"]);
+      rules.split("\n").filter((line) => line.endsWith("/skills/shared"))
+    ).toEqual([".claude/skills/shared", ".codex/skills/shared"]);
     const { stdout } = await execFileAsync("git", [
       "-C",
       repository,
@@ -100,8 +99,8 @@ Prompt`,
     expect(stdout).toBe("");
   });
 
-  it.each([".agents", ".codex", "shared[1]"])(
-    "protects tracked skills and excludes injections through links to %s/skills",
+  it.each([".agents", ".codex", "shared[1]", ".claude"])(
+    "protects tracked skills and excludes injections in %s/skills",
     async (owner) => {
       const root = await createRoot();
       const repository = join(root, "repo");
@@ -111,7 +110,9 @@ Prompt`,
       const shared = join(repository, owner, "skills");
       await writeSkill(shared, "collision", "tracked");
       const destinations = [];
-      for (const runtime of [".codex", ".claude"]) {
+      for (const runtime of owner === ".claude"
+        ? [owner]
+        : [".codex", ".claude"]) {
         const directory = join(repository, runtime, "skills");
         destinations.push(directory);
         if (runtime !== owner) {
@@ -137,7 +138,11 @@ Prompt`,
         JSON.stringify(["collision"])
       );
 
-      await excludeRuntimeSkillsFromGit(repository, destinations);
+      const exclude = join(repository, ".git", "info", "exclude");
+      const prefix =
+        owner === "shared[1]" ? "shared\\[1]/skills/" : owner + "/skills/";
+      await writeFile(exclude, `# user\n${prefix}\n${prefix}private/\n`);
+      await writeSkill(global, "tool*", "literal");
       await injectLayeredSkills({
         repositoryDirectory: repository,
         projectDirectory: root,
@@ -151,18 +156,19 @@ Prompt`,
       expect(await readFile(join(shared, "injected", "SKILL.md"), "utf8")).toBe(
         "new"
       );
-      const rules = await readFile(
-        join(repository, ".git", "info", "exclude"),
-        "utf8"
-      );
-      expect(
-        rules.split("\n").filter((line) => line.endsWith("/skills/"))
-      ).toEqual([
-        owner === "shared[1]" ? "shared\\[1]/skills/" : `${owner}/skills/`,
-      ]);
+      const rules = await readFile(exclude, "utf8");
+      expect(rules).toContain(`# user\n${prefix}private/\n`);
       expect((await git("status", "--porcelain")).stdout).toBe("");
+      await writeSkill(shared, "toolbox", "authored");
+      await writeFile(join(shared, "collision", "notes.md"), "authored");
       await git("add", "-A");
-      expect((await git("diff", "--cached", "--name-only")).stdout).toBe("");
+      expect(
+        (await git("diff", "--cached", "--name-only")).stdout.split("\n")
+      ).toEqual([
+        `${owner}/skills/collision/notes.md`,
+        `${owner}/skills/toolbox/SKILL.md`,
+        "",
+      ]);
     }
   );
 
@@ -172,10 +178,33 @@ Prompt`,
     await execFileAsync("git", ["init", "-q", repository]);
     const directory = join(repository, ".codex", "skills");
     await mkdir(join(repository, ".codex"));
-    await symlink(root, directory, "dir");
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await symlink("../../outside", directory, "dir");
     await expect(
-      excludeRuntimeSkillsFromGit(repository, [directory])
+      injectLayeredSkills({
+        repositoryDirectory: repository,
+        projectDirectory: root,
+        destinations: [directory],
+      })
     ).rejects.toThrow(/inside the repository/);
+  });
+
+  it("rejects an external runtime parent before creating skills", async () => {
+    const root = await createRoot();
+    const repository = join(root, "repo");
+    const outside = join(root, "outside");
+    await mkdir(repository);
+    await mkdir(outside);
+    await symlink("../outside", join(repository, ".claude"), "dir");
+    await expect(
+      injectLayeredSkills({
+        repositoryDirectory: repository,
+        projectDirectory: root,
+        destinations: [join(repository, ".claude", "skills")],
+      })
+    ).rejects.toThrow(/inside the repository/);
+    expect(await readdir(outside)).toEqual([]);
   });
 
   it("stops before replacing a skill when Git cannot read the index", async () => {
@@ -320,10 +349,14 @@ Prompt`,
       worktree,
       "main",
     ]);
-    await excludeRuntimeSkillsFromGit(worktree, [
-      join(worktree, ".codex", "skills"),
-    ]);
-    await writeSkill(join(worktree, ".codex", "skills"), "injected", "skill");
+    const global = join(root, "global");
+    await writeSkill(global, "injected", "skill");
+    await injectLayeredSkills({
+      repositoryDirectory: worktree,
+      projectDirectory: root,
+      globalSkillsDirectory: global,
+      destinations: [join(worktree, ".codex", "skills")],
+    });
 
     const { stdout } = await execFileAsync("git", [
       "-C",
@@ -361,10 +394,7 @@ Prompt`,
     );
     await execFileAsync("git", ["-C", repository, "add", "."]);
     await execFileAsync("git", ["-C", repository, "commit", "-qm", "skills"]);
-    await writeSkill(global, "injected", "first");
-    await excludeRuntimeSkillsFromGit(repository, [
-      join(repository, ".codex", "skills"),
-    ]);
+    await writeSkill(global, "retired", "first");
 
     const input = {
       globalSkillsDirectory: global,
@@ -373,6 +403,7 @@ Prompt`,
       destinations: [join(repository, ".codex", "skills")],
     };
     await injectLayeredSkills(input);
+    await rm(join(global, "retired"), { recursive: true });
     await writeSkill(global, "injected", "second");
     await injectLayeredSkills(input);
 
@@ -395,5 +426,9 @@ Prompt`,
       "--short",
     ]);
     expect(stdout).toBe("");
+    await writeSkill(input.destinations[0]!, "retired", "authored");
+    await expect(
+      execFileAsync("git", ["-C", repository, "status", "--porcelain", "-uall"])
+    ).resolves.toMatchObject({ stdout: "?? .codex/skills/retired/SKILL.md\n" });
   });
 });
