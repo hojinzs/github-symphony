@@ -15952,6 +15952,41 @@ Prefer focused changes.
   });
 
   it.each([
+    ...(
+      ["tracker error", "failed publication", "dirty publication"] as const
+    ).map((duringPoll) => ({
+      description: `handles a ${duringPoll} during completion`,
+      duringPoll,
+      issueState: "Done",
+      trackerProgressConfirmedAt: "2026-03-08T00:04:00.000Z",
+      expectedStatus: "succeeded",
+      processRunning: true,
+      trackerStates: ["Done"],
+      publication:
+        duringPoll === "failed publication"
+          ? { ok: false as const, error: "offline" }
+          : duringPoll === "dirty publication"
+            ? {
+                ok: true as const,
+                result: {
+                  branch: "symphony/acme-platform-1",
+                  pushed: true,
+                  head: "abc123",
+                  unpublishedWorktreeChanges: {
+                    tracked: [],
+                    untracked: ["draft.txt"],
+                    trackedOmitted: 0,
+                    untrackedOmitted: 0,
+                  },
+                },
+              }
+            : null,
+      retainWorkspace: duringPoll !== "tracker error",
+      expectedLastError:
+        duringPoll === "failed publication"
+          ? "git_transport_failed: offline"
+          : null,
+    })),
     {
       description:
         "keeps a confirmed Land workspace while inside the exit grace",
@@ -16065,7 +16100,9 @@ Prefer focused changes.
       publication,
       retainWorkspace,
       expectedLastError,
+      ...options
     }) => {
+      const duringPoll = "duringPoll" in options ? options.duringPoll : null;
       process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
       const tempRoot = await mkdtemp(
         join(tmpdir(), "orchestrator-terminal-reconciliation-")
@@ -16108,6 +16145,8 @@ Prefer focused changes.
         issueSubjectId: "issue-1",
         issueIdentifier: "acme/platform#1",
         issueState,
+        trackerItemId: "issue-1",
+        unpublishedWorktree: null,
         repository,
         status: "running",
         attempt: 1,
@@ -16205,6 +16244,7 @@ Prefer focused changes.
       );
       vi.spyOn(trackerAdapters, "resolveTrackerAdapter").mockReturnValue({
         listIssues,
+        requestState: vi.fn().mockRejectedValue(new Error("offline")),
         listIssuesByStates: vi.fn().mockResolvedValue([]),
         fetchIssueStatesByIds,
         buildWorkerEnvironment: vi.fn().mockReturnValue({
@@ -16224,6 +16264,44 @@ Prefer focused changes.
         publishAssignedBranch,
       });
 
+      if (duringPoll && publication) {
+        // Authorize before the tick, then finish after it captures the run.
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        publishAssignedBranch.mockImplementationOnce(async () => {
+          await pending;
+          return publication;
+        });
+        const publishing = service.requestAssignedBranchPublish({
+          runId: "run-1",
+        });
+        await vi.waitFor(() =>
+          expect(publishAssignedBranch).toHaveBeenCalledOnce()
+        );
+        listIssues.mockImplementationOnce(async () => {
+          finish();
+          await publishing;
+          if (!publication.ok) {
+            // A later tracker error must not hide a real publication failure.
+            await service.requestTrackerState({
+              runId: "run-1",
+              request: { type: "state-read" },
+            });
+          }
+          return [];
+        });
+      } else if (duringPoll === "tracker error") {
+        // Polling starts after reconciliation captured the running snapshot.
+        listIssues.mockImplementationOnce(async () => {
+          await service.requestTrackerState({
+            runId: "run-1",
+            request: { type: "state-read" },
+          });
+          return [];
+        });
+      }
       let snapshot = await service.runOnce();
       if (trackerStates.length > 1) {
         currentTime = new Date("2026-03-08T00:05:15.000Z");
@@ -16259,21 +16337,40 @@ Prefer focused changes.
         expect(snapshot.activeRuns).toHaveLength(1);
       } else if (expectedStatus === "succeeded") {
         expect(killImpl).toHaveBeenCalledWith(4205, "SIGTERM");
-        expect(publishAssignedBranch).not.toHaveBeenCalled();
+        expect(publishAssignedBranch).toHaveBeenCalledTimes(
+          publication ? 1 : 0
+        );
+        if (duringPoll === "tracker error") {
+          expect(updatedRun?.lastEvent).toBe("tracker-transition-failed");
+        }
         expect(updatedRun).toMatchObject({
           status: "succeeded",
           issueState: "Done",
           runPhase: "succeeded",
           processId: null,
           retryKind: null,
-          lastError: null,
+          lastError: expectedLastError,
         });
         expect(issueRecords[0]).toMatchObject({
           state: "released",
           failureRetryCount: 0,
         });
-        await expect(readFile(sentinelPath, "utf8")).rejects.toThrow();
-        expect(workspaceRecord?.status).toBe("removed");
+        if (retainWorkspace) {
+          await expect(readFile(sentinelPath, "utf8")).resolves.toBe(
+            "cleanup me"
+          );
+          expect(workspaceRecord?.status).toBe("active");
+          if (publication?.ok) {
+            expect(updatedRun?.unpublishedWorktree).toEqual({
+              branch: publication.result.branch,
+              head: publication.result.head,
+              ...publication.result.unpublishedWorktreeChanges,
+            });
+          }
+        } else {
+          await expect(readFile(sentinelPath, "utf8")).rejects.toThrow();
+          expect(workspaceRecord?.status).toBe("removed");
+        }
         expect(snapshot.activeRuns).toHaveLength(0);
       } else {
         if (processRunning) {
