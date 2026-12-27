@@ -3,11 +3,13 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { parseWorkflowMarkdown } from "@gh-symphony/core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   excludeRuntimeSkillsFromGit,
   injectLayeredSkills,
   resolveRuntimeSkillsDirectory,
+  resolveRuntimeSkillsDirectories,
 } from "./skills.js";
 
 const execFileAsync = promisify(execFile);
@@ -32,6 +34,65 @@ async function writeSkill(root: string, name: string, content: string) {
 }
 
 describe("layered runtime skills", () => {
+  it("injects and excludes each default and named runtime kind once", async () => {
+    const root = await createRoot();
+    const repository = join(root, "repo");
+    await execFileAsync("git", ["init", "-q", repository]);
+    const workflow = parseWorkflowMarkdown(
+      `---
+tracker:
+  kind: file
+runtime:
+  kind: claude-print
+runtimes:
+  other:
+    kind: custom
+    command: runner
+  plan:
+    kind: codex-app-server
+  build:
+    kind: codex-app-server
+---
+Prompt`,
+      {}
+    );
+    const destinations = resolveRuntimeSkillsDirectories(repository, workflow);
+    expect(destinations).toEqual([
+      join(repository, ".claude", "skills"),
+      join(repository, ".codex", "skills"),
+    ]);
+    await writeSkill(join(root, ".agent", "skills"), "shared", "project");
+    await writeSkill(join(root, "global"), "shared", "global");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await excludeRuntimeSkillsFromGit(repository, destinations);
+      await injectLayeredSkills({
+        repositoryDirectory: repository,
+        projectDirectory: root,
+        globalSkillsDirectory: join(root, "global"),
+        destinations,
+      });
+    }
+    for (const directory of destinations) {
+      expect(
+        await readFile(join(directory, "shared", "SKILL.md"), "utf8")
+      ).toBe("project");
+    }
+    const rules = await readFile(
+      join(repository, ".git", "info", "exclude"),
+      "utf8"
+    );
+    expect(
+      rules.split("\n").filter((line) => line.endsWith("/skills/"))
+    ).toEqual([".claude/skills/", ".codex/skills/"]);
+    const { stdout } = await execFileAsync("git", [
+      "-C",
+      repository,
+      "status",
+      "--porcelain",
+    ]);
+    expect(stdout).toBe("");
+  });
+
   it("copies global and project skills, with the project layer winning collisions", async () => {
     const root = await createRoot();
     const global = join(root, "global");
@@ -54,7 +115,7 @@ describe("layered runtime skills", () => {
       globalSkillsDirectory: global,
       projectDirectory: project,
       repositoryDirectory: repository,
-      agentCommand: "codex app-server",
+      destinations: [join(repository, ".codex", "skills")],
     });
 
     expect(
@@ -87,7 +148,7 @@ describe("layered runtime skills", () => {
       globalSkillsDirectory: global,
       projectDirectory: project,
       repositoryDirectory: repository,
-      agentCommand: "codex app-server",
+      destinations: [join(repository, ".codex", "skills")],
     };
     await injectLayeredSkills(input);
     await writeSkill(global, "shared", "second");
@@ -151,7 +212,9 @@ describe("layered runtime skills", () => {
       worktree,
       "main",
     ]);
-    await excludeRuntimeSkillsFromGit(worktree, "codex app-server");
+    await excludeRuntimeSkillsFromGit(worktree, [
+      join(worktree, ".codex", "skills"),
+    ]);
     await writeSkill(join(worktree, ".codex", "skills"), "injected", "skill");
 
     const { stdout } = await execFileAsync("git", [
@@ -191,13 +254,15 @@ describe("layered runtime skills", () => {
     await execFileAsync("git", ["-C", repository, "add", "."]);
     await execFileAsync("git", ["-C", repository, "commit", "-qm", "skills"]);
     await writeSkill(global, "injected", "first");
-    await excludeRuntimeSkillsFromGit(repository, "codex app-server");
+    await excludeRuntimeSkillsFromGit(repository, [
+      join(repository, ".codex", "skills"),
+    ]);
 
     const input = {
       globalSkillsDirectory: global,
       projectDirectory: project,
       repositoryDirectory: repository,
-      agentCommand: "codex app-server",
+      destinations: [join(repository, ".codex", "skills")],
     };
     await injectLayeredSkills(input);
     await writeSkill(global, "injected", "second");

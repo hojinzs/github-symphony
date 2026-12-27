@@ -4,6 +4,11 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import {
+  resolveWorkflowRuntimeCommand,
+  type WorkflowDefinition,
+} from "@gh-symphony/core";
+
 const execFileAsync = promisify(execFile);
 const GLOBAL_SKILLS_DIRECTORY = join(homedir(), ".gh-symphony", "skills");
 const PROJECT_SKILLS_DIRECTORY = join(".agent", "skills");
@@ -81,20 +86,51 @@ export function resolveRuntimeSkillsDirectory(
   return null;
 }
 
-export async function injectLayeredSkills(input: {
-  projectDirectory: string;
-  repositoryDirectory: string;
-  agentCommand: string;
-  globalSkillsDirectory?: string;
-}): Promise<string | null> {
-  const destination = resolveRuntimeSkillsDirectory(
-    input.repositoryDirectory,
-    input.agentCommand
-  );
-  if (!destination) {
-    return null;
+export function resolveRuntimeSkillsDirectories(
+  repositoryDirectory: string,
+  workflow: Pick<WorkflowDefinition, "runtime" | "runtimeProfiles" | "codex">
+): string[] {
+  const profiles = Object.values(workflow.runtimeProfiles);
+  if (!workflow.runtime || profiles.length === 0) {
+    const destination = resolveRuntimeSkillsDirectory(
+      repositoryDirectory,
+      resolveWorkflowRuntimeCommand(workflow.runtime, workflow.codex)
+    );
+    return destination ? [destination] : [];
   }
 
+  const kinds = new Set(
+    [workflow.runtime, ...profiles].map((runtime) => runtime.kind)
+  );
+  const destinations: string[] = [];
+  for (const kind of kinds) {
+    const destination = resolveRuntimeSkillsDirectory(
+      repositoryDirectory,
+      kind
+    );
+    if (destination) destinations.push(destination);
+  }
+  return destinations;
+}
+
+type SkillSources = {
+  projectDirectory: string;
+  repositoryDirectory: string;
+  globalSkillsDirectory?: string;
+};
+
+export async function injectLayeredSkills(
+  input: SkillSources & { destinations: readonly string[] }
+): Promise<void> {
+  for (const destination of input.destinations) {
+    await injectSkillsAt(input, destination);
+  }
+}
+
+async function injectSkillsAt(
+  input: SkillSources,
+  destination: string
+): Promise<void> {
   // Only remove entries written by a previous injection. Recreating the whole
   // runtime directory would delete repository-tracked skills from older setups.
   await mkdir(destination, { recursive: true });
@@ -139,24 +175,13 @@ export async function injectLayeredSkills(input: {
     JSON.stringify([...injectedNames].sort()),
     "utf8"
   );
-  return destination;
 }
 
 export async function excludeRuntimeSkillsFromGit(
   repositoryDirectory: string,
-  agentCommand: string
+  destinations: readonly string[]
 ): Promise<void> {
-  const skillsDirectory = resolveRuntimeSkillsDirectory(
-    repositoryDirectory,
-    agentCommand
-  );
-  if (!skillsDirectory) {
-    return;
-  }
-  const relativePath = `${relative(
-    repositoryDirectory,
-    skillsDirectory
-  ).replaceAll("\\", "/")}/`;
+  if (!destinations.length) return;
   const { stdout } = await execFileAsync(
     "git",
     ["-C", repositoryDirectory, "rev-parse", "--git-path", "info/exclude"],
@@ -174,13 +199,20 @@ export async function excludeRuntimeSkillsFromGit(
       throw error;
     }
   }
-  if (existing.split(/\r?\n/).includes(relativePath)) {
+  const excluded = new Set(existing.split(/\r?\n/));
+  const missing = destinations
+    .map(
+      (directory) =>
+        `${relative(repositoryDirectory, directory).replaceAll("\\", "/")}/`
+    )
+    .filter((path) => !excluded.has(path));
+  if (!missing.length) {
     return;
   }
   await mkdir(dirname(excludePath), { recursive: true });
   await writeFile(
     excludePath,
-    `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${relativePath}\n`,
+    `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`,
     "utf8"
   );
 }

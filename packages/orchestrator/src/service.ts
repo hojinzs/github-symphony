@@ -99,7 +99,11 @@ import {
   readGitCurrentBranch,
   renderIssueBranchName,
 } from "./git.js";
-import { excludeRuntimeSkillsFromGit, injectLayeredSkills } from "./skills.js";
+import {
+  excludeRuntimeSkillsFromGit,
+  injectLayeredSkills,
+  resolveRuntimeSkillsDirectories,
+} from "./skills.js";
 import {
   inspectWorkflowSourceIdentity,
   resolveWorkflowRepositoryDirectory,
@@ -3679,9 +3683,9 @@ export class OrchestratorService {
     const shouldSaveWorkspaceRecord =
       !existingWorkspaceAtConfiguredRoot || createdNow;
 
-    const agentCommand = resolveWorkflowRuntimeCommand(
-      workflowForPopulate.workflow.runtime,
-      workflowForPopulate.workflow.codex
+    const destinations = resolveRuntimeSkillsDirectories(
+      repositoryDirectory,
+      workflowForPopulate.workflow
     );
     const repositoryExtension = workflowForPopulate.workflow.repository;
     const branchTemplate = isRecord(repositoryExtension)
@@ -3737,7 +3741,7 @@ export class OrchestratorService {
         }
       }
 
-      await excludeRuntimeSkillsFromGit(repositoryDirectory, agentCommand);
+      await excludeRuntimeSkillsFromGit(repositoryDirectory, destinations);
       assignedBranch = await readGitCurrentBranch(repositoryDirectory);
       if (!assignedBranch) {
         throw new Error(
@@ -3801,7 +3805,7 @@ export class OrchestratorService {
       projectDirectory:
         tenant.projectDir ?? this.store.projectDir(tenant.projectId),
       repositoryDirectory,
-      agentCommand,
+      destinations,
     });
     const beforeRunResult = await this.runHook(
       "before_run",
