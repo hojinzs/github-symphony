@@ -516,14 +516,16 @@ export class OrchestratorService {
   // separate from reconciliation so polling and dispatch are not blocked.
   private trackerStatePromise: Promise<void> = Promise.resolve();
   private readonly runWrites = new Map<string, Promise<void>>();
-  // Only snapshots taken by the current serialized operation can predate
-  // these confirmations. Subsequent operations load them from the store.
-  private readonly progressDuringReconcile = new Map<
+  // Only snapshots from this serialized operation can predate these writes.
+  private readonly diagnosticsDuringReconcile = new Map<
     string,
-    Pick<
-      OrchestratorRunRecord,
-      "trackerProgressConfirmedAt" | "trackerProgressConfirmedState"
-    >
+    {
+      latest: OrchestratorRunRecord;
+      prior: Pick<
+        OrchestratorRunRecord,
+        "lastError" | "lastEvent" | "lastEventAt"
+      >[];
+    }
   >();
   private reconcileRequested = false;
   private workerOrchestratorUrl: string | null = null;
@@ -718,7 +720,6 @@ export class OrchestratorService {
       : null;
     await this.persistAssignedBranchPublishResult(run, {
       lastEvent: "assigned-branch-published",
-      lastError: run.lastError ?? null,
       unpublishedWorktree,
     });
     return {
@@ -733,15 +734,15 @@ export class OrchestratorService {
 
   private async persistAssignedBranchPublishResult(
     run: OrchestratorRunRecord,
-    result: Pick<OrchestratorRunRecord, "lastEvent" | "lastError"> &
-      Pick<Partial<OrchestratorRunRecord>, "unpublishedWorktree">
+    result: Pick<OrchestratorRunRecord, "lastEvent"> &
+      Pick<Partial<OrchestratorRunRecord>, "lastError" | "unpublishedWorktree">
   ): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
       const latest =
         (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
         run;
       const now = this.now().toISOString();
-      await this.store.saveRun({
+      await this.saveRunDiagnostics(latest, {
         ...latest,
         ...result,
         updatedAt: now,
@@ -1016,6 +1017,7 @@ export class OrchestratorService {
               : (latestRun.trackerProgressConfirmedState ?? null),
           };
           await this.persistTrackerStateDiagnostics(
+            latestRun,
             diagnosticRun,
             input.request,
             result
@@ -1049,7 +1051,7 @@ export class OrchestratorService {
             rateLimits: rateLimits ?? latestRun.rateLimits ?? null,
             lastError: result.error,
           };
-          await this.store.saveRun(failedRun);
+          await this.saveRunDiagnostics(latestRun, failedRun);
           await this.appendTrackerStateEvent(failedRun, input.request, result);
         });
         return result;
@@ -1087,19 +1089,25 @@ export class OrchestratorService {
     });
   }
 
+  private async saveRunDiagnostics(
+    previous: OrchestratorRunRecord,
+    run: OrchestratorRunRecord
+  ): Promise<void> {
+    await this.store.saveRun(run);
+    const prior = this.diagnosticsDuringReconcile.get(run.runId)?.prior ?? [];
+    const { lastError, lastEvent, lastEventAt } = previous;
+    prior.push({ lastError, lastEvent, lastEventAt });
+    this.diagnosticsDuringReconcile.set(run.runId, { latest: run, prior });
+  }
+
   private async persistTrackerStateDiagnostics(
+    previous: OrchestratorRunRecord,
     run: OrchestratorRunRecord,
     request: TrackerStateRequest,
     result: TrackerStateResult
   ): Promise<void> {
     try {
-      await this.store.saveRun(run);
-      if (run.trackerProgressConfirmedAt) {
-        this.progressDuringReconcile.set(run.runId, {
-          trackerProgressConfirmedAt: run.trackerProgressConfirmedAt,
-          trackerProgressConfirmedState: run.trackerProgressConfirmedState,
-        });
-      }
+      await this.saveRunDiagnostics(previous, run);
     } catch (error) {
       this.reportDiagnosticWriteFailure(run, "saveRun", error);
     }
@@ -2934,7 +2942,42 @@ export class OrchestratorService {
 
   private async saveLifecycleRun(run: OrchestratorRunRecord): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
-      await this.store.saveRun(this.withLatestProgress(run));
+      const diagnostics = this.diagnosticsDuringReconcile.get(run.runId);
+      if (!diagnostics) {
+        await this.store.saveRun(run);
+        return;
+      }
+
+      // A tick may stamp updatedAt on a stale snapshot. Order events by
+      // their own time, and keep a new lifecycle error even without an event.
+      const { latest, prior } = diagnostics;
+      const laterEvent =
+        (parseTimestampMs(run.lastEventAt) ?? -Infinity) >
+          (parseTimestampMs(latest.lastEventAt) ?? -Infinity) &&
+        // An inherited event can look newer after a wall clock adjustment.
+        !prior.some(
+          (entry) =>
+            entry.lastEvent === run.lastEvent &&
+            entry.lastEventAt === run.lastEventAt
+        );
+      const merged = {
+        ...this.withLatestProgress(run),
+        trackerItemId: latest.trackerItemId,
+        ...(!laterEvent && {
+          lastEvent: latest.lastEvent,
+          lastEventAt: latest.lastEventAt,
+          lastEventAtSource: latest.lastEventAtSource,
+        }),
+        lastError:
+          !laterEvent &&
+          prior.some(
+            (entry) => (entry.lastError ?? null) === (run.lastError ?? null)
+          )
+            ? latest.lastError
+            : run.lastError,
+      };
+      await this.store.saveRun(merged);
+      diagnostics.latest = merged;
     });
   }
 
@@ -2943,8 +2986,14 @@ export class OrchestratorService {
   private withLatestProgress(
     run: OrchestratorRunRecord
   ): OrchestratorRunRecord {
-    const progress = this.progressDuringReconcile.get(run.runId);
-    return progress ? { ...run, ...progress } : run;
+    const latest = this.diagnosticsDuringReconcile.get(run.runId)?.latest;
+    return latest?.trackerProgressConfirmedAt
+      ? {
+          ...run,
+          trackerProgressConfirmedAt: latest.trackerProgressConfirmedAt,
+          trackerProgressConfirmedState: latest.trackerProgressConfirmedState,
+        }
+      : run;
   }
 
   private async runSerialized<T>(operation: () => Promise<T>): Promise<T> {
@@ -2955,7 +3004,7 @@ export class OrchestratorService {
     });
 
     await previous;
-    this.progressDuringReconcile.clear();
+    this.diagnosticsDuringReconcile.clear();
     try {
       return await operation();
     } finally {
