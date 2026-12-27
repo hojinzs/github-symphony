@@ -6,6 +6,7 @@ import {
 } from "./observability/lifecycle.js";
 import type { ProjectResourceIdentity } from "./observability/resource.js";
 import { resolveProjectResourceAttributes } from "./observability/resource-validation.js";
+import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createWriteStream, mkdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -525,9 +526,10 @@ export class OrchestratorService {
     string,
     {
       latest: OrchestratorRunRecord;
+      publicationError: string | null;
       prior: Pick<
         OrchestratorRunRecord,
-        "lastError" | "lastEvent" | "lastEventAt"
+        "lastError" | "lastEvent" | "lastEventAt" | "unpublishedWorktree"
       >[];
     }
   >();
@@ -746,12 +748,16 @@ export class OrchestratorService {
         (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
         run;
       const now = this.now().toISOString();
-      await this.saveRunDiagnostics(latest, {
-        ...latest,
-        ...result,
-        updatedAt: now,
-        lastEventAt: now,
-      });
+      await this.saveRunDiagnostics(
+        latest,
+        {
+          ...latest,
+          ...result,
+          updatedAt: now,
+          lastEventAt: now,
+        },
+        result.lastError ?? null
+      );
     });
   }
 
@@ -1095,13 +1101,22 @@ export class OrchestratorService {
 
   private async saveRunDiagnostics(
     previous: OrchestratorRunRecord,
-    run: OrchestratorRunRecord
+    run: OrchestratorRunRecord,
+    publicationError?: string | null
   ): Promise<void> {
     await this.store.saveRun(run);
-    const prior = this.diagnosticsDuringReconcile.get(run.runId)?.prior ?? [];
-    const { lastError, lastEvent, lastEventAt } = previous;
-    prior.push({ lastError, lastEvent, lastEventAt });
-    this.diagnosticsDuringReconcile.set(run.runId, { latest: run, prior });
+    const diagnostics = this.diagnosticsDuringReconcile.get(run.runId);
+    const prior = diagnostics?.prior ?? [];
+    const { lastError, lastEvent, lastEventAt, unpublishedWorktree } = previous;
+    prior.push({ lastError, lastEvent, lastEventAt, unpublishedWorktree });
+    this.diagnosticsDuringReconcile.set(run.runId, {
+      latest: run,
+      prior,
+      publicationError:
+        publicationError === undefined
+          ? (diagnostics?.publicationError ?? null)
+          : publicationError,
+    });
   }
 
   private async persistTrackerStateDiagnostics(
@@ -2972,13 +2987,26 @@ export class OrchestratorService {
           lastEventAt: latest.lastEventAt,
           lastEventAtSource: latest.lastEventAtSource,
         }),
-        lastError:
-          !laterEvent &&
-          prior.some(
-            (entry) => (entry.lastError ?? null) === (run.lastError ?? null)
+        unpublishedWorktree: prior.some((entry) =>
+          isDeepStrictEqual(
+            entry.unpublishedWorktree ?? null,
+            run.unpublishedWorktree ?? null
           )
-            ? latest.lastError
-            : run.lastError,
+        )
+          ? latest.unpublishedWorktree
+          : run.unpublishedWorktree,
+        // Completion deliberately clears errors, except a failed publish
+        // in this tick that still needs to protect the workspace.
+        lastError:
+          run.status === "succeeded" && run.lastError === null
+            ? diagnostics.publicationError
+            : !laterEvent &&
+                prior.some(
+                  (entry) =>
+                    (entry.lastError ?? null) === (run.lastError ?? null)
+                )
+              ? latest.lastError
+              : run.lastError,
       };
       await this.store.saveRun(merged);
       diagnostics.latest = merged;
