@@ -1155,6 +1155,10 @@ gh-symphony help control-plane
 gh-symphony control-plane run --config ./control-plane.yaml
 ```
 
+If startup rejects unsafe storage, check ownership and permissions at the
+reported data directory. The Environments page shows the managed project count after
+the current agent session reports a complete inventory.
+
 This foreground command serves the fleet management UI/APIs and the outbound
 agent protocol, separate from the per-project `--web` server on `:4680`. Use the
 [fleet YAML example](../fleet-control-plane/README.md#runnable-configuration-contract-c23)

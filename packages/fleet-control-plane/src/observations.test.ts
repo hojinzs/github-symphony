@@ -129,6 +129,54 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+it("counts only managed, observable projects in a complete current inventory", async () => {
+  const count = async () =>
+    (await observations.projectCounts()).get(identity.environmentId);
+  const a = project("a"),
+    b = project("b"),
+    missing = project("missing"),
+    moved = project("moved");
+  expect(await count()).toBeUndefined();
+  await sessions.observe(identity, request([a, b]));
+  expect(await count()).toBe(2);
+  const revision = randomUUID();
+  await sessions.observe(identity, request([a], revision, 0, 2));
+  expect(await count()).toBeUndefined();
+  await sessions.observe(
+    identity,
+    request(
+      [
+        missing,
+        {
+          ...moved,
+          validation: {
+            state: "invalid",
+            diagnostic: { code: "project_unmanaged", message: "Moved" },
+          },
+        },
+      ],
+      revision,
+      1,
+      2
+    )
+  );
+  store.database
+    .prepare("UPDATE observed_projects SET observation=NULL WHERE project_id=?")
+    .run(missing.projectId);
+  const { items } = await observations.listProjects();
+  expect(
+    items.filter((item) => item.managed).map((item) => item.projectId)
+  ).toEqual([a.projectId]);
+  expect(items).toHaveLength(3);
+  expect(await count()).toBe(1);
+  await sessions.observe(identity, request([]));
+  expect(await count()).toBe(0);
+  store.database
+    .prepare("UPDATE inventory_revisions SET session_id=?")
+    .run(randomUUID());
+  expect(await count()).toBeUndefined();
+});
+
 it("commits complete membership atomically while partial pages advance existing status", async () => {
   const a = project("a"),
     b = project("b"),

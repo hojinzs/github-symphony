@@ -168,7 +168,7 @@ the tracker adapter:
   The pause lasts for the daemon lifetime and appears in project snapshot warnings.
   Reconciliation continues. Tracker comments remain agent-owned.
 
-- C23 fleet service assembly is a separate management-plane extension: `packages/fleet-control-plane/src/server.ts` composes enrollment, session, observation, command and read peers on one SQLite connection. It adapts C06 transaction-requiring target reads for C10 consumers and performs session recovery after successful bind. Neither fleet service nor agent becomes an orchestrator dependency.
+- C23 fleet service assembly is a separate management-plane extension: `packages/fleet-control-plane/src/server.ts` composes enrollment, session, observation, command and read peers on one SQLite connection. It adapts C06 transaction-requiring target reads for C10 consumers and performs session recovery after successful bind. The observation service owns current inventory counts and retains unmanaged projects for historical listings. Startup recovers commands across the fleet. Each authenticated poll checks command deadlines through the environment/state index for that environment only. Neither fleet service nor agent becomes an orchestrator dependency.
 
 - Fleet management command coordination is a separate repository extension:
   `packages/fleet-control-plane/src/commands.ts` (C07, #1011) coordinates

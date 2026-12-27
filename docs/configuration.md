@@ -1536,8 +1536,11 @@ token. Serve the returned no-store/CSP/security headers without weakening them.
 Use the configured HTTPS origin for the shell-quoted setup command; never put an
 enrollment token in an argument, URL, log or persistent browser storage.
 Inventory-owned project counts are independent from authenticated connectivity;
-a missing count means unknown, while a reported empty inventory is zero. A rejected
-`projectCounts()` read also means unknown and does not block enrollment mutations
+a missing count means unknown, while a reported empty inventory is zero.
+Counts require a complete inventory from the current session. They include
+published projects with observations that the agent still manages. The project
+list also retains unmanaged history. A failed `projectCounts()` read leaves the count
+unknown and does not block enrollment mutations
 or connection/list reads.
 The dispatcher is a library boundary and is not mounted on per-project `--web`.
 
@@ -1556,6 +1559,8 @@ following keys. Unknown or duplicate fields fail validation.
 | `transport.mode`                          | Required, either `tls` or `trusted-proxy`                                                                   |
 | `transport.certFile`, `transport.keyFile` | Required PEM paths for `tls`                                                                                |
 | `transport.caFile`                        | Optional CA path for `tls`. Configure trust separately on clients.                                          |
+
+Unsafe persistence errors start with the resolved `dataDir` path.
 
 `trusted-proxy` requires `127.0.0.1` or `::1` and rejects all TLS file fields.
 The proxy must preserve the public Host and browser Origin.
