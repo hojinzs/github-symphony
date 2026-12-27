@@ -14,6 +14,7 @@ const orchestratorMocks = vi.hoisted(() => ({
   run: vi.fn(),
   status: vi.fn(),
   shutdown: vi.fn(),
+  shutdownTelemetry: vi.fn(),
   requestReconcile: vi.fn(),
   acquireWorkerTurnLease: vi.fn(),
   requestAssignedBranchPublish: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock("@gh-symphony/orchestrator", () => ({
     run = orchestratorMocks.run;
     status = orchestratorMocks.status;
     shutdown = orchestratorMocks.shutdown;
+    shutdownTelemetry = orchestratorMocks.shutdownTelemetry;
     requestReconcile = orchestratorMocks.requestReconcile;
     acquireWorkerTurnLease = orchestratorMocks.acquireWorkerTurnLease;
     requestAssignedBranchPublish =
@@ -868,6 +870,52 @@ Handle {{issue.identifier}}.\n`,
       instanceId: "shared-telemetry-id",
       reason: "lease_lost",
     });
+  });
+
+  it("SL03 supplies previous details and flushes the failed one-shot exit", async () => {
+    const configDir = await createConfigFixture({
+      activeProject: "tenant-a",
+      projects: [createProject("tenant-a", "acme", "platform")],
+    });
+    await configureWorkflow(configDir, 0, true);
+    const project = join(configDir, "projects", "tenant-a");
+    const directory = join(project, "lifecycle");
+    await mkdir(directory);
+    const instanceId = crypto.randomUUID();
+    await writeFile(
+      join(directory, "start.json"),
+      JSON.stringify({ version: 1, instanceId })
+    );
+    await writeFile(
+      join(directory, "last-exit.json"),
+      JSON.stringify({ version: 1, instanceId, reason: "completed" })
+    );
+    acquireProjectLock.mockResolvedValue({
+      pid: 1234,
+      startedAt: new Date().toISOString(),
+      ownerToken: "owner",
+    });
+    run.mockRejectedValue(new Error("one-shot failure"));
+    let stop: unknown;
+    orchestratorMocks.shutdownTelemetry.mockImplementationOnce(async () => {
+      const telemetry = serviceDependencies.at(-1)?.telemetry as {
+        stopDetails(): unknown;
+      };
+      stop = telemetry.stopDetails();
+    });
+    await startModule.default(
+      ["--once", "--start-cause", "crash_recovery"],
+      baseOptions(configDir)
+    );
+    const telemetry = serviceDependencies.at(-1)?.telemetry as {
+      startDetails(): unknown;
+    };
+    expect(telemetry.startDetails()).toEqual({
+      cause: "crash_recovery",
+      previousInstanceId: instanceId,
+      previousExitReason: "completed",
+    });
+    expect(stop).toMatchObject({ reason: "fatal_runtime" });
   });
 
   it("redacts fatal runtime errors", async () => {
@@ -2740,7 +2788,8 @@ async function createConfigFixture(input: {
 
 async function configureWorkflow(
   configDir: string,
-  port: number
+  port: number,
+  enableOtlp = false
 ): Promise<void> {
   const projectPath = join(configDir, "projects", "tenant-a", "project.json");
   const project = JSON.parse(
@@ -2754,6 +2803,7 @@ async function configureWorkflow(
     `---
 tracker:
   kind: github-project
+${enableOtlp ? "observability:\n  otlp:\n    enabled: true" : ""}
 server:
   port: ${port}
 codex:

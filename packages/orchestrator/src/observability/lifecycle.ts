@@ -26,12 +26,40 @@ export type TelemetryStatus = {
   signals: Partial<Record<"logs" | "metrics", SignalStatus>>;
 };
 
+type StartDetails = {
+  cause:
+    | "operator"
+    | "control_plane"
+    | "agent_cli"
+    | "boot_recovery"
+    | "crash_recovery";
+  previousInstanceId?: string;
+  previousExitReason?: StopDetails["reason"];
+};
+type StopDetails = {
+  reason:
+    | "operator_stop"
+    | "signal"
+    | "lease_lost"
+    | "fatal_startup"
+    | "fatal_runtime"
+    | "completed";
+  requestedBy?: "agent" | "local-cli";
+};
+
+export type LifecycleRecord =
+  | { eventName: "symphony.orchestrator.started"; details: StartDetails }
+  | { eventName: "symphony.orchestrator.stopping"; details: StopDetails };
+
 export type TelemetryPipeline = ObservabilityPublication & {
+  offerLifecycle?: (record: LifecycleRecord) => void;
   shutdown(deadline: number): Promise<void>;
   diagnostics?: () => Partial<Record<"logs" | "metrics", SignalStatus>>;
 };
 
 export type TelemetryStartup = {
+  startDetails?: () => StartDetails;
+  stopDetails?: () => StopDetails;
   /** Internal capability only. CLI activation remains off until packaged audits. */
   productionCapability?: boolean;
   /** Tests can construct providers without enabling production startup. */
@@ -81,6 +109,14 @@ export async function createTelemetryLifecycle(
   const pipeline = applied.enabled
     ? await startup.createPipeline!(applied)
     : undefined;
+  if (pipeline?.offerLifecycle && startup.startDetails) {
+    offerBestEffort(() =>
+      pipeline.offerLifecycle!({
+        eventName: "symphony.orchestrator.started",
+        details: startup.startDetails!(),
+      })
+    );
+  }
   const appliedSettings = settings(applied);
   let appliedDiagnostics = applied.diagnostics;
   let pending: OtlpSafeDescriptor | null = null;
@@ -184,6 +220,14 @@ export async function createTelemetryLifecycle(
       closing = true;
       if (!pipeline) return (shutdownPromise = Promise.resolve());
       const deadline = Date.now() + 5000;
+      if (pipeline.offerLifecycle && startup.stopDetails) {
+        offerBestEffort(() =>
+          pipeline.offerLifecycle!({
+            eventName: "symphony.orchestrator.stopping",
+            details: startup.stopDetails!(),
+          })
+        );
+      }
       shutdownPromise = (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {

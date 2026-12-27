@@ -43,7 +43,9 @@ function readRecord<T extends { version: 1 }>(path: string): T | null {
   }
 }
 
-export function validCommandId(value: unknown): value is string {
+export const validCommandId = validUuid;
+
+function validUuid(value: unknown): value is string {
   return (
     typeof value === "string" &&
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
@@ -179,15 +181,17 @@ export async function recordExit(
   reason: ExitRecord["reason"],
   signal?: NodeJS.Signals,
   error?: unknown
-): Promise<void> {
+) {
+  let requestedBy: StopIntent["requestedBy"] | undefined;
   try {
     const intent = readRecord<StopIntent>(join(directory, "stop-intent.json"));
-    if (
-      reason === "signal" &&
-      intent?.target &&
-      classifyExit(start, intent, null, Date.now()).kind === "operator_stop"
-    ) {
-      reason = "operator_stop";
+    if (reason === "signal" && intent?.target) {
+      const exit = classifyExit(start, intent, null, Date.now());
+      if (exit.kind === "operator_stop") {
+        reason = exit.kind;
+        if (exit.requestedBy === "agent" || exit.requestedBy === "local-cli")
+          requestedBy = exit.requestedBy;
+      }
     }
     await writeJsonFile(join(directory, "last-exit.json"), {
       version: 1,
@@ -202,30 +206,62 @@ export async function recordExit(
   } catch {
     process.stderr.write("Unable to persist lifecycle/last-exit.json.\n");
   }
+  return { reason, requestedBy };
+}
+
+// Snapshot before start.json is replaced and stale stop intent is removed.
+export function previousLifecycle(directory: string) {
+  const start = readRecord<StartRecord>(join(directory, "start.json"));
+  const previousInstanceId = validUuid(start?.instanceId)
+    ? start.instanceId
+    : undefined;
+  if (!previousInstanceId)
+    return { previousInstanceId, previousExitReason: undefined };
+  // A rejected preflight can overwrite last-exit without ever owning start.json.
+  // Keep matching signaled intent available even when that exit is unrelated.
+  const exit = readRecord<ExitRecord>(join(directory, "last-exit.json"));
+  const { lastExitReason } = readStatus(
+    directory,
+    start,
+    exit?.instanceId === previousInstanceId ? exit : null
+  );
+  return { previousInstanceId, previousExitReason: lastExitReason };
 }
 
 export function lifecycleStatus(directory: string) {
-  const start = readRecord<StartRecord>(join(directory, "start.json"));
-  const exit = readRecord<ExitRecord>(join(directory, "last-exit.json"));
+  return readStatus(
+    directory,
+    readRecord<StartRecord>(join(directory, "start.json")),
+    readRecord<ExitRecord>(join(directory, "last-exit.json"))
+  );
+}
+
+function readStatus(
+  directory: string,
+  start: StartRecord | null,
+  exit: ExitRecord | null
+) {
   const startCause = START_CAUSES.find((cause) => cause === start?.startCause);
   const intent = readRecord<StopIntent>(join(directory, "stop-intent.json"));
   if (
     intent?.signaledAt &&
     classifyExit(start, intent, exit, Date.now()).kind === "operator_stop"
   ) {
-    return { startCause, lastExitReason: "operator_stop" };
+    return { startCause, lastExitReason: "operator_stop" as const };
   }
   if (exit?.instanceId && start && exit.instanceId !== start.instanceId) {
     return { startCause, lastExitReason: undefined };
   }
-  const lastExitReason = [
-    "operator_stop",
-    "signal",
-    "lease_lost",
-    "fatal_startup",
-    "fatal_runtime",
-    "completed",
-  ].find((reason) => reason === exit?.reason);
+  const lastExitReason = (
+    [
+      "operator_stop",
+      "signal",
+      "lease_lost",
+      "fatal_startup",
+      "fatal_runtime",
+      "completed",
+    ] as const
+  ).find((reason) => reason === exit?.reason);
   return { startCause, lastExitReason };
 }
 

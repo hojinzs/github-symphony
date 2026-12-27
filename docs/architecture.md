@@ -17,6 +17,10 @@ and `OrchestratorService.instanceId` before daemon readiness. The service uses
 that same UUID for publication and OTLP resources. CLI `local-project-runtime.ts`
 resolves the canonical lifecycle directory for starts and preflight failures,
 including workflow errors during standalone project derivation.
+For enabled OTLP, CLI `project-lifecycle.ts` reads the prior instance before
+replacement and supplies the classified stop reason. Orchestrator
+`observability/lifecycle.ts` offers the records after provider creation and
+before shutdown through the bounded queue in `observability/log-pipeline.ts`.
 
 ## Spec components → implementation (spec §3.1)
 
@@ -104,6 +108,7 @@ the tracker adapter:
 - Local management allowlist and enrollment persistence: `packages/management-agent` (C03, #1007), with canonical folder IDs and a user-only registry; the CLI remains responsible for workflow validation.
 - Management v1 identity, capacity, wire contracts and strict runtime schemas: `packages/management-protocol`, a dependency-free repository-local extension (C01, #1005; Epic #983). It preserves upstream workflow configuration ownership.
 
+- Direct workflow creation and overwrite confirmation for both tracker types live in `packages/cli/src/commands/workflow-init.ts`.
 - `WORKFLOW.md` front matter parsing and validation: `packages/core/src/workflow/`
 - Runtime kinds and their shared validation guard: `packages/core/src/workflow/config.ts`; the workflow parser and worker-channel provenance validator reuse the same catalog.
 - CLI workflow validation: `packages/cli/src/commands/workflow.ts` reuses the
@@ -119,6 +124,7 @@ the tracker adapter:
 - Shared lifecycle state normalization and execution-phase classification: `packages/core/src/workflow/lifecycle.ts`
 - MCP declarations are resolved at the host boundary. Codex advertises adapter tools through dynamic-tool schemas without `config.mcp_servers`; Claude's worker starts a loopback HTTP MCP service and generates an `mcp.json` containing only its URL and ephemeral session capability. Repository/project subprocess entries are not exposed to either coding-agent child.
 - Agent-child launchers share the core `AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES` allowlist for non-secret run and repository identity. Codex, Claude, and custom runtimes compose that context consistently, then remove adapter-declared tracker secrets and generic host credential plumbing at the final child boundary. Adapter declarations are authoritative for identifying the active tracker's credentials. As a deliberate defense-in-depth divergence from strict tracker-name ownership, core also retains the legacy GitHub and Linear names as an unconditional custom-child backstop: removing them would make previously unreachable credentials reachable when a declaration is absent or belongs to another tracker. New tracker integrations remain declaration-driven and do not require extending that compatibility backstop.
+- Both the worker and orchestrator pass the selected runtime model to Claude argv construction or set `SYMPHONY_AGENT_MODEL` after filtering the custom command environment. They remove any inherited value when the model is unset.
 - Runtime launchers share the core child-home resolver and credential-strip contract, then prepare a private workspace-contained `HOME`/`GH_CONFIG_DIR`. Codex and Claude both apply that contract at their agent-child boundary; boundary tests verify every declared name is removed, while an injection-sourced test detects newly introduced Git-helper credentials without a stripping rule. GitHub polling, the host-owned `github_graphql` tool, and host Git publication consume the adapter-resolved direct `GITHUB_GRAPHQL_TOKEN`; legacy GitHub broker-only configuration does not enable publication. Provider authentication is direct: Codex accepts OpenAI variables or stages local `auth.json` with an empty refresh token. The orchestrator inherits the daemon’s `CODEX_HOME` unless the project overrides it. The Codex adapter serializes near-expiry host refreshes with an OS-backed lock and atomically replaces the host file, while Claude requires `ANTHROPIC_API_KEY` in bare mode and otherwise may stage local `claudeAiOauth`. Runtime launchers also link host Docker CLI plugins into a runtime-owned `DOCKER_CONFIG` without copying Docker credential configuration. Default custom commands receive only their declared `runtime.auth.env`. Host agent configuration, Claude MCP OAuth, tracker credentials, Docker registry credentials, and `gh auth` remain outside the child boundary.
 - CLI global/project config, folder-addressed project runtime commands,
   project derivation, and cwd-first
