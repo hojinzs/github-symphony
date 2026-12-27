@@ -562,7 +562,12 @@ Linked worktrees share this file. Symphony locks the update and combines
 injected names from live worktree manifests at each resolved skills path.
 A name injected in any worktree hides untracked files under that name in
 all checkouts, even where the skill is tracked. Other names stay visible.
-Preparing the path again drops names that no worktree needs.
+Preparing the path again drops names that no worktree needs. On Git
+versions that reject `worktree list --porcelain -z`, Symphony retries with
+line-delimited output. If a peer manifest is unreadable, Symphony warns
+with its path and retains existing rules for that directory until the
+peer is repaired. If preparation times out waiting for `info/exclude.lock`,
+remove the reported lock only after verifying that no writer is active.
 
 If you downgrade to 3.0.3 and upgrade again, check `git rev-parse --git-path
 info/exclude` for a directory rule such as `.codex/skills/`. Once a managed

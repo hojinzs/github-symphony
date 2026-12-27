@@ -1,4 +1,5 @@
 import {
+  chmod,
   cp,
   lstat,
   stat,
@@ -95,6 +96,15 @@ async function isTrackedPath(
   return stdout.length > 0;
 }
 
+async function optionalStat(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
 // Git rejects pathspecs through symlinks. Resolve both sides so aliases of
 // the checkout itself (such as /var on macOS) also yield Git-relative paths.
 async function skillDestinationPaths(
@@ -113,6 +123,9 @@ async function skillDestinationPaths(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       const parent = await ensureDirectory(dirname(directory));
       resolved = join(parent, basename(directory));
+      if (await optionalStat(resolved)) {
+        throw new Error(`Cannot resolve skills directory link: ${resolved}`);
+      }
       await mkdir(resolved);
     }
     const path = relative(root, resolved);
@@ -312,11 +325,15 @@ async function excludeRuntimeSkillsFromGit(
   const lock = excludePath + ".lock";
   for (let attempt = 0; ; attempt++) {
     try {
-      await writeFile(lock, "", { flag: "wx" });
+      await writeFile(lock, "", { flag: "wx", mode: 0o600 });
       break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt >= 200)
-        throw error;
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (attempt >= 200) {
+        throw new Error(
+          `Timed out waiting for ${lock}. Remove it only after confirming no process is updating exclusions.`
+        );
+      }
       await delay(25);
     }
   }
@@ -333,6 +350,8 @@ async function excludeRuntimeSkillsFromGit(
     }
     if (updated !== undefined) {
       await writeFile(lock, updated, "utf8");
+      const previous = await optionalStat(excludePath);
+      if (previous?.isFile()) await chmod(lock, previous.mode & 0o777);
       await rename(lock, excludePath);
       return;
     }
@@ -349,19 +368,23 @@ async function sharedInjections(
   root: string,
   injections: ReadonlyMap<string, string[]>
 ) {
-  const { stdout } = await execFileAsync("git", [
-    "-C",
-    root,
-    "worktree",
-    "list",
-    "--porcelain",
-    "-z",
-  ]);
+  const args = ["-C", root, "worktree", "list", "--porcelain"];
+  let separator = "\0";
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync("git", [...args, "-z"]));
+  } catch (error) {
+    // Git before 2.36 reports a usage error for -z.
+    if ((error as { code?: number }).code !== 129) throw error;
+    separator = "\n";
+    ({ stdout } = await execFileAsync("git", args));
+  }
+  const preserve = new Set<string>();
   const shared = new Map(
     [...injections].map(([path, names]) => [path, new Set(names)])
   );
-  for (const record of stdout.split("\0\0")) {
-    const [header, ...flags] = record.split("\0");
+  for (const record of stdout.split(separator + separator)) {
+    const [header, ...flags] = record.split(separator);
     if (!header?.startsWith("worktree ") || flags.includes("bare")) continue;
     const peer = header.slice("worktree ".length);
     if (peer === root) continue;
@@ -371,20 +394,23 @@ async function sharedInjections(
         // Rules are keyed by real Git paths. A symlink here belongs to
         // another path and may point outside this peer altogether.
         if ((await realpath(destination)) !== destination) continue;
+        for (const name of await readInjectedSkillNames(destination))
+          names.add(name);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw error;
+        preserve.add(directory);
+        console.warn(
+          `Keeping existing skill exclusions for ${destination}: ${String(error)}`
+        );
       }
-      for (const name of await readInjectedSkillNames(destination))
-        names.add(name);
     }
   }
-  return shared;
+  return { injections: shared, preserve };
 }
 
 async function updatedExclusions(
   excludePath: string,
-  injections: ReadonlyMap<string, Set<string>>
+  { injections, preserve }: Awaited<ReturnType<typeof sharedInjections>>
 ): Promise<string | undefined> {
   let existing = "";
   try {
@@ -401,6 +427,11 @@ async function updatedExclusions(
     // Older versions wrote this exact unmarked directory rule. Mark the
     // replacement so retiring a skill never removes a user's own rule.
     const marker = `# gh-symphony injected skills: ${prefix}`;
+    const rules = new Set(
+      [INJECTED_SKILLS_MANIFEST, ...[...names].sort()].map(
+        (name) => `${prefix}${escapeGitPattern(name)}`
+      )
+    );
     const start = lines.findIndex((line) => line.trimEnd() === marker);
     if (start >= 0) {
       const end = lines.findIndex(
@@ -415,20 +446,26 @@ async function updatedExclusions(
       ) {
         throw new Error(`Missing end marker for ${marker} in ${excludePath}`);
       }
+      // A damaged peer may still own any name in the previous block.
+      if (preserve.has(directory)) {
+        for (const line of lines.slice(start + 1, end))
+          rules.add(line.replace(/\r?\n$/, ""));
+      }
       lines.splice(start, end - start + 1);
-    }
-    if (start < 0) {
+    } else {
       const legacy = lines.findIndex(
         (line) => line.replace(/\r?\n$/, "") === prefix
       );
-      if (legacy >= 0) lines.splice(legacy, 1);
+      if (legacy >= 0) {
+        // Defer migration until the next complete scan can replace this rule.
+        if (preserve.has(directory)) continue;
+        lines.splice(legacy, 1);
+      }
     }
     if (lines.length && !lines.at(-1)?.endsWith("\n")) lines.push("\n");
     lines.push(
       `${marker}\n`,
-      ...[INJECTED_SKILLS_MANIFEST, ...[...names].sort()].map(
-        (name) => `${prefix}${escapeGitPattern(name)}\n`
-      ),
+      ...[...rules].map((rule) => rule + "\n"),
       "# end gh-symphony injected skills\n"
     );
   }

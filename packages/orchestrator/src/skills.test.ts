@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parseWorkflowMarkdown } from "@gh-symphony/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   injectLayeredSkills,
   resolveRuntimeSkillsDirectory,
@@ -23,6 +23,8 @@ const execFileAsync = promisify(execFile);
 const roots: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))
   );
@@ -314,7 +316,7 @@ Prompt`,
     ).toBe("/worktree/.codex/skills");
   });
 
-  it.each(["upgrade", "tracked", "parallel"])(
+  it.each(["upgrade", "tracked", "parallel", "legacy Git", "damaged peer"])(
     "keeps peer injections hidden across shared worktrees (%s)",
     async (scenario) => {
       const root = await createRoot();
@@ -367,6 +369,25 @@ Prompt`,
         if (scenario === "upgrade") {
           await rm(first.globalSkillsDirectory, { recursive: true });
           await writeFile(join(seed, ".git/info/exclude"), ".codex/skills/\n");
+        } else if (scenario === "legacy Git") {
+          await writeFile(
+            join(root, "git"),
+            `#!/bin/sh
+if [ "$3 $4 $5 $6" = "worktree list --porcelain -z" ]; then
+  echo "error: unknown switch 'z'" >&2
+  exit 129
+fi
+exec "${(await execFileAsync("which", ["git"])).stdout.trim()}" "$@"
+`,
+            { mode: 0o755 }
+          );
+          vi.stubEnv("PATH", root + ":" + process.env.PATH);
+        } else if (scenario === "damaged peer") {
+          await writeFile(
+            join(first.destinations[0]!, ".gh-symphony-injected-skills.json"),
+            "["
+          );
+          vi.spyOn(console, "warn").mockImplementation(() => {});
         } else {
           await writeSkill(second.destinations[0]!, "tool-0", "tracked");
           await git(second.repositoryDirectory, "add", "-f", ".");
@@ -382,6 +403,11 @@ Prompt`,
           );
         }
         await injectLayeredSkills(second);
+        if (scenario === "damaged peer") {
+          expect(console.warn).toHaveBeenCalledWith(
+            expect.stringContaining("work tree 0")
+          );
+        }
       }
       for (const input of inputs) {
         expect(await git(input.repositoryDirectory, "status", "--short")).toBe(
@@ -414,6 +440,10 @@ Prompt`,
       destinations: [destination],
     };
     await writeSkill(globalSkillsDirectory, "tool", "private");
+    await writeFile(
+      join(globalSkillsDirectory, "tool", "edited.md"),
+      "private"
+    );
     await writeFile(join(globalSkillsDirectory, "tool", "ref.md"), "private");
     await injectLayeredSkills(input);
     await writeSkill(destination, "tool", "tracked");
@@ -424,10 +454,12 @@ Prompt`,
       "-f",
       ".codex/skills/tool/SKILL.md",
     ]);
+    await writeFile(join(destination, "tool", "edited.md"), "edited");
     await writeFile(join(destination, "tool", "notes.md"), "authored");
     await injectLayeredSkills(input);
     expect((await readdir(join(destination, "tool"))).sort()).toEqual([
       "SKILL.md",
+      "edited.md",
       "notes.md",
     ]);
   });
