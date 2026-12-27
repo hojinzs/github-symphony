@@ -1182,6 +1182,7 @@ issues.
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes
 the read automatically without advancing the attempt or failure count.
+Each quota wait is capped at 65 minutes, including after a restart.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.
 

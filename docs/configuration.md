@@ -145,8 +145,14 @@ in `project status` before moving the issue back to Ready.
 Rate-limited retry and worker-exit reads preserve the attempt and failure
 count. The next read uses the provider's retry deadline (including
 `Retry-After`). If none is supplied, the primary reset applies only when
-the remaining quota is zero or unknown. Without a valid future deadline
-the orchestrator waits one project poll interval.
+the remaining quota is zero or unknown.
+
+GitHub `Retry-After` is capped at 60 minutes. The primary reset
+(`X-RateLimit-Reset`, in Unix seconds) is capped at 65 minutes to allow
+five minutes of clock skew. An invalid date supplies no deadline. Without
+a valid future deadline the orchestrator waits one project poll interval.
+Tracker quota waits, including those loaded after a restart, are limited
+to 65 minutes per response. Ordinary retry backoff is unchanged.
 
 Codex `usageLimitExceeded` preserves the issue failure count. Daemons using
 the same configuration directory share a pause by effective `CODEX_HOME`
