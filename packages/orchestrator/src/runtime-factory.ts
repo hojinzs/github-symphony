@@ -55,6 +55,7 @@ export type CustomCommandRuntimeConfig = {
   workingDirectory: string;
   command: string;
   args: readonly string[];
+  model?: string;
   authEnvKey?: string;
   env?: NodeJS.ProcessEnv;
   inheritEnvironment?: boolean;
@@ -94,21 +95,25 @@ export class CustomCommandRuntimeAdapter implements AgentRuntimeAdapter<
     input: CustomRuntimeTurnInput
   ): Promise<ClaudeSpawnTurnResult> {
     await this.prepare();
+    const env = buildCustomRuntimeChildEnvironment({
+      childHome: this.resolveChildHome(),
+      source: this.config.env,
+      input: input.env,
+      authEnvKey: this.config.authEnvKey,
+      inheritEnvironment: this.config.inheritEnvironment,
+    });
+    env.SYMPHONY_RENDERED_PROMPT = input.prompt ?? "";
+    if (this.config.model === undefined) {
+      delete env.SYMPHONY_AGENT_MODEL;
+    } else {
+      env.SYMPHONY_AGENT_MODEL = this.config.model;
+    }
     return await spawnClaudeTurn(
       {
         command: input.command ?? this.config.command,
         args: input.args ?? this.config.args,
         cwd: input.cwd ?? this.config.workingDirectory,
-        env: {
-          ...buildCustomRuntimeChildEnvironment({
-            childHome: this.resolveChildHome(),
-            source: this.config.env,
-            input: input.env,
-            authEnvKey: this.config.authEnvKey,
-            inheritEnvironment: this.config.inheritEnvironment,
-          }),
-          SYMPHONY_RENDERED_PROMPT: input.prompt ?? "",
-        },
+        env,
         // Custom runtimes do not expose Claude wire-protocol stdin.
         stdinMessages: [],
       },
@@ -190,6 +195,7 @@ export function createWorkflowRuntimeAdapter(
           workingDirectory: context.workingDirectory,
           command: runtime.command,
           args: runtime.args,
+          model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
           isolation: {
@@ -206,6 +212,7 @@ export function createWorkflowRuntimeAdapter(
           workingDirectory: context.workingDirectory,
           command: runtime.command,
           args: runtime.args,
+          model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
           inheritEnvironment: runtime.isolation.inheritEnvironment,

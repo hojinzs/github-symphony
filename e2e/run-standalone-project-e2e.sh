@@ -40,6 +40,22 @@ mkdir -p "$HOME"
   echo "First-run doctor suggested setup and checked only machine prerequisites"
 )
 
+(
+  cd "$(mktemp -d)"
+  init=(node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" workflow init
+    --non-interactive --tracker linear --linear-project-slug symphony-0c79b11b75ea)
+  "${init[@]}"
+  grep -q symphony-0c79b11b75ea WORKFLOW.md
+  echo "Hand-edited policy" >> WORKFLOW.md
+  cp WORKFLOW.md original
+  result=0
+  "${init[@]}" 2>error.log || result=$?
+  cmp original WORKFLOW.md
+  test "$result" -eq 1
+  grep -q "Refusing to overwrite" error.log
+  echo "Direct init created a workflow and preserved hand edits"
+)
+
 write_project() {
   project_dir=$1
   label=$2
@@ -205,6 +221,24 @@ broken_id=$(node -e "const {createHash}=require(\"crypto\");const d=\"$PROJECT_R
 # SL01: startup records must identify the process that actually owns the locks.
 start_file=$(echo "$CONFIG_DIR-otlp-gate"/projects/*/lifecycle/start.json)
 cp "$start_file" /tmp/foreground-start.json
+# SL03: capture only the restarted daemon OTLP logs.
+sed -i "s/enabled: false/enabled: true/" "$PROJECT_ROOT/project-beta/WORKFLOW.md"
+node <<EOF &
+const fs = require("node:fs");
+require("node:http").createServer(async (req, res) => {
+  for await (const chunk of req) {
+    if (req.url === "/v1/logs") fs.appendFileSync("/tmp/sl03.logs", chunk);
+  }
+  res.writeHead(200, {"Content-Type": "application/x-protobuf"});
+  res.end();
+}).listen(4318, () => fs.writeFileSync("/tmp/sl03.ready", ""));
+EOF
+receiver=$!
+for attempt in {1..100}; do
+  if test -f /tmp/sl03.ready; then break; fi
+  sleep 0.1
+done
+test -f /tmp/sl03.ready
 (cd "$PROJECT_ROOT/project-beta" &&
   GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
   node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" project start --daemon --start-cause boot_recovery)
@@ -247,6 +281,17 @@ jq -en --slurpfile start "$start_file" --slurpfile intent "$lifecycle/stop-inten
   (\$intent[0].signaledAt | type) == \"string\" and
   \$exit[0].instanceId == \$start[0].instanceId and
   \$exit[0].reason == \"operator_stop\" and \$exit[0].signal == \"SIGTERM\""
+echo "reached: SL03 restart and stop export"
+for attempt in {1..100}; do
+  if grep -aFq symphony.orchestrator.stopping /tmp/sl03.logs 2>/dev/null; then break; fi
+  sleep 0.1
+done
+kill "$receiver"
+for value in symphony.orchestrator.started boot_recovery completed "$(jq -r .instanceId /tmp/foreground-start.json)" \
+  "$(jq -r .instanceId "$start_file")" symphony.orchestrator.stopping operator_stop local-cli; do
+  grep -aFq "$value" /tmp/sl03.logs || { echo "missing SL03 value: $value" >&2; exit 1; }
+done
+sed -i "s/enabled: true/enabled: false/" "$PROJECT_ROOT/project-beta/WORKFLOW.md"
 rm -rf "$CONFIG_DIR/projects/$broken_id"
 
 cat > "$FIXTURE" <<EOF

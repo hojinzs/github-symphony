@@ -84,6 +84,7 @@ export class CustomCommandWorkerRuntimeAdapter implements AgentRuntimeAdapter<
       workingDirectory: string;
       command: string;
       args: readonly string[];
+      model?: string;
       env?: NodeJS.ProcessEnv;
       authEnvKey?: string;
       runtimeDirectory?: string;
@@ -110,20 +111,22 @@ export class CustomCommandWorkerRuntimeAdapter implements AgentRuntimeAdapter<
     const command = this.config.command;
     const args = [...this.config.args];
     const cwd = input.cwd ?? this.config.workingDirectory;
+    const env = buildCustomRuntimeChildEnvironment({
+      childHome: this.resolveChildHome(),
+      source: this.config.env,
+      input: input.env,
+      authEnvKey: this.config.authEnvKey,
+      inheritEnvironment: this.config.inheritEnvironment,
+    });
+    env.SYMPHONY_RENDERED_PROMPT = input.prompt;
+    if (this.config.model === undefined) {
+      delete env.SYMPHONY_AGENT_MODEL;
+    } else {
+      env.SYMPHONY_AGENT_MODEL = this.config.model;
+    }
     const child = (this.dependencies.spawnImpl ?? spawn)(command, args, {
       cwd,
-      env: {
-        ...buildCustomRuntimeChildEnvironment({
-          childHome: this.resolveChildHome(),
-          source: this.config.env,
-          input: input.env,
-          authEnvKey: this.config.authEnvKey,
-          inheritEnvironment: this.config.inheritEnvironment,
-        }),
-        // The rendered prompt is the only injected Symphony value the custom
-        // child receives; it is also written to stdin below.
-        SYMPHONY_RENDERED_PROMPT: input.prompt,
-      },
+      env,
       stdio: "pipe",
     });
     this.activeChild = child;
@@ -226,6 +229,7 @@ export function createWorkerNonCodexRuntimeAdapter(
           hostMcpContext: context.hostMcpContext,
           command: runtime.command,
           args: runtime.args,
+          model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
           isolation: {
@@ -247,6 +251,7 @@ export function createWorkerNonCodexRuntimeAdapter(
           workingDirectory: context.workingDirectory,
           command: runtime.command,
           args: runtime.args,
+          model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
           runtimeDirectory: context.runtimeDirectory ?? context.runtimeRoot,

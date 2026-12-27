@@ -5,6 +5,7 @@ import {
   readFile,
   readdir,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -46,6 +47,7 @@ import {
   DEFAULT_AFTER_CREATE_HOOK_CONTENT,
   DEFAULT_AFTER_CREATE_HOOK_LABEL,
   DEFAULT_AFTER_CREATE_HOOK_PATH,
+  LEGACY_NOOP_AFTER_CREATE_HOOK_CONTENT,
 } from "../workflow/default-hooks.js";
 import initCommand from "./workflow-init.js";
 import {
@@ -232,6 +234,63 @@ describe("init command config output", () => {
     expect(stderr).toHaveBeenCalledWith(
       "Error: Unsupported runtime 'claud-print'. Choose one of: codex-app-server, claude-print.\n"
     );
+  });
+
+  it("refuses a dangling output symlink without creating its target", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "cli-init-link-"));
+    const output = join(configDir, "WORKFLOW.md");
+    await symlink(join(configDir, "missing.md"), output);
+    vi.spyOn(process, "cwd").mockReturnValue(configDir);
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await initCommand(
+        [
+          "--non-interactive",
+          "--tracker",
+          "linear",
+          "--linear-project-slug",
+          "symphony-0c79b11b75ea",
+          "--output",
+          output,
+        ],
+        { configDir, verbose: false, json: true, noColor: true }
+      );
+      expect(await readdir(configDir)).toEqual(["WORKFLOW.md"]);
+      expect(process.exitCode).toBe(1);
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining("Refusing to overwrite")
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("refuses a customized --output before writing related files", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "cli-init-existing-"));
+    const output = join(configDir, "custom.md");
+    await writeFile(output, "hand-edited");
+    vi.spyOn(process, "cwd").mockReturnValue(configDir);
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await initCommand(
+        [
+          "--non-interactive",
+          "--tracker",
+          "linear",
+          "--linear-project-slug",
+          "symphony-0c79b11b75ea",
+          "--output",
+          output,
+        ],
+        { configDir, verbose: false, json: true, noColor: true }
+      );
+      expect(await readFile(output, "utf8")).toBe("hand-edited");
+      expect(await readdir(configDir)).toEqual(["custom.md"]);
+      expect(process.exitCode).toBe(1);
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining(output));
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("generates a Linear workflow in non-interactive dry-run without GitHub auth", async () => {
@@ -560,13 +619,7 @@ describe("init priority field detection", () => {
     process.exitCode = undefined;
   });
 
-  it("adds explicit project-field priority mapping during non-interactive dry-run when Priority exists", async () => {
-    const configDir = await mkdtemp(
-      join(tmpdir(), "cli-init-priority-nonint-")
-    );
-    const stdout = vi
-      .spyOn(process.stdout, "write")
-      .mockReturnValue(true as never);
+  function mockGitHubProject() {
     vi.spyOn(ghAuth, "getGhTokenWithSource").mockReturnValue({
       token: "test-token",
       source: "gh",
@@ -592,6 +645,51 @@ describe("init priority field detection", () => {
       id: "project-1",
       statusFields: [MOCK_STATUS_FIELD, MOCK_PRIORITY_FIELD],
     });
+  }
+
+  it("protects a customized GitHub workflow and upgrades hooks with a new output", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "cli-init-github-"));
+    const workflow = join(configDir, "WORKFLOW.md");
+    const hook = join(configDir, DEFAULT_AFTER_CREATE_HOOK_PATH);
+    await mkdir(dirname(hook), { recursive: true });
+    await writeFile(hook, LEGACY_NOOP_AFTER_CREATE_HOOK_CONTENT);
+    await writeFile(workflow, "custom policy");
+    mockGitHubProject();
+    vi.spyOn(process, "cwd").mockReturnValue(configDir);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const options = { configDir, verbose: false, json: true, noColor: true };
+    try {
+      await initCommand(["--non-interactive"], options);
+      expect(await readFile(workflow, "utf8")).toBe("custom policy");
+      expect(process.exitCode).toBe(1);
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining("--output"));
+      expect(await readFile(hook, "utf8")).toBe(
+        LEGACY_NOOP_AFTER_CREATE_HOOK_CONTENT
+      );
+
+      process.exitCode = undefined;
+      const alternate = join(configDir, "WORKFLOW.new.md");
+      await initCommand(["--non-interactive", "--output", alternate], options);
+      expect(process.exitCode).toBeUndefined();
+      expect(await readFile(alternate, "utf8")).toContain("project-1");
+      expect(await readFile(workflow, "utf8")).toBe("custom policy");
+      expect(await readFile(hook, "utf8")).toBe(
+        DEFAULT_AFTER_CREATE_HOOK_CONTENT
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("adds explicit project-field priority mapping during non-interactive dry-run when Priority exists", async () => {
+    const configDir = await mkdtemp(
+      join(tmpdir(), "cli-init-priority-nonint-")
+    );
+    const stdout = vi
+      .spyOn(process.stdout, "write")
+      .mockReturnValue(true as never);
+    mockGitHubProject();
 
     await initCommand(
       [
@@ -1366,7 +1464,7 @@ exit 0
     expect(plan.workflowMd).toContain("Runtime trade-off note:");
   });
 
-  it("prompts for runtime selection and reports preflight during interactive init", async () => {
+  async function prepareInteractiveInit() {
     const configDir = await mkdtemp(join(tmpdir(), "cli-init-runtime-int-"));
     const binDir = join(configDir, "bin");
     await mkdir(binDir, { recursive: true });
@@ -1420,6 +1518,78 @@ exit 0
       .mockResolvedValueOnce("active" as never)
       .mockResolvedValueOnce("terminal" as never);
 
+    return { configDir, stdout };
+  }
+
+  it("preserves edits saved during overwrite confirmation", async () => {
+    const { configDir } = await prepareInteractiveInit();
+    const output = join(configDir, "WORKFLOW.md");
+    await writeFile(output, "original");
+    vi.spyOn(process, "cwd").mockReturnValue(configDir);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    vi.mocked(p.confirm)
+      .mockReset()
+      .mockResolvedValueOnce(false)
+      .mockImplementationOnce(async () => {
+        await writeFile(output, "edited during prompt");
+        return true;
+      });
+    try {
+      await initCommand(["--output", output], {
+        configDir,
+        verbose: false,
+        json: false,
+        noColor: true,
+      });
+      expect(await readFile(output, "utf8")).toBe("edited during prompt");
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = undefined;
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([false, true])(
+    "requires interactive overwrite consent (answer %s)",
+    async (replace) => {
+      const { configDir } = await prepareInteractiveInit();
+      const output = join(configDir, "WORKFLOW.md");
+      await writeFile(output, "custom policy");
+      vi.spyOn(process, "cwd").mockReturnValue(configDir);
+      vi.mocked(p.confirm)
+        .mockReset()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(replace);
+      try {
+        await initCommand(["--output", output], {
+          configDir,
+          verbose: false,
+          json: false,
+          noColor: true,
+        });
+        expect(p.confirm).toHaveBeenCalledWith({
+          message: expect.stringContaining(output),
+          initialValue: false,
+        });
+        expect(process.exitCode).toBe(replace ? undefined : 130);
+        const content = await readFile(output, "utf8");
+        if (replace) {
+          expect(content).toContain("project-1");
+        } else {
+          expect(content).toBe("custom policy");
+          expect(await readdir(configDir)).toEqual(["WORKFLOW.md", "bin"]);
+        }
+      } finally {
+        process.exitCode = undefined;
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it("prompts for runtime selection and reports preflight during interactive init", async () => {
+    const { configDir, stdout } = await prepareInteractiveInit();
     await initCommand(
       ["--dry-run", "--output", join(configDir, "WORKFLOW.md")],
       {

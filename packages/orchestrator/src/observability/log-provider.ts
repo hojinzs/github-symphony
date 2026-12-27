@@ -39,7 +39,7 @@ export function createOwnedLogProvider(
   return {
     resource,
     provider,
-    emit(record: ExportEventRecord): void {
+    emit(record: ExportEventRecord & { eventName?: string }): void {
       logger.emit({
         ...record,
         timestamp: epochTime(record.timestamp),

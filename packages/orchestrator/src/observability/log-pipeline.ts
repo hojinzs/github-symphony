@@ -1,3 +1,4 @@
+import type { LifecycleRecord } from "./lifecycle.js";
 import {
   normalizeEventForExport,
   type EventAppendContext,
@@ -334,6 +335,37 @@ export function createLogPipeline(
   let closed = false;
   let shutdownPromise: Promise<void> | undefined;
   return {
+    offerLifecycle(record: LifecycleRecord): void {
+      if (closed) return;
+      try {
+        const attributes: Record<string, string> = {};
+        if (record.eventName === "symphony.orchestrator.started") {
+          const { cause, previousExitReason, previousInstanceId } =
+            record.details;
+          attributes["start.cause"] = cause;
+          if (previousExitReason)
+            attributes["previous_exit.reason"] = previousExitReason;
+          if (previousInstanceId)
+            attributes["previous_instance.id"] = previousInstanceId;
+        } else {
+          const { reason, requestedBy } = record.details;
+          attributes["stop.reason"] = reason;
+          if (requestedBy) attributes["stop.requested_by"] = requestedBy;
+        }
+        const now = Date.now();
+        owner.emit({
+          eventName: record.eventName,
+          body: record.eventName,
+          attributes,
+          timestamp: now,
+          observedTimestamp: now,
+          severityText: "INFO",
+          severityNumber: 9,
+        });
+      } catch {
+        processor.loss("mapping", 1);
+      }
+    },
     offerEvent(
       event: Readonly<ExportableEvent | OrchestratorEvent>,
       context: Readonly<EventAppendContext>

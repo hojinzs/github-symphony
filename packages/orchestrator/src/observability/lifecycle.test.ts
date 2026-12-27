@@ -126,3 +126,15 @@ describe("OTLP lifecycle", () => {
     expect(JSON.stringify(failing.status())).not.toContain("private-error");
   });
 });
+
+it("SL03 skips lifecycle details when export is disabled", async () => {
+  const startDetails = vi.fn();
+  const stopDetails = vi.fn();
+  const owner = await createTelemetryLifecycle(config(false), {
+    startDetails,
+    stopDetails,
+  });
+  await owner.shutdown();
+  expect(startDetails).not.toHaveBeenCalled();
+  expect(stopDetails).not.toHaveBeenCalled();
+});

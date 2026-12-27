@@ -159,6 +159,16 @@ function endpoint(
   return url.href;
 }
 
+export function isOtlpEnabled(
+  raw: WorkflowOtlpPolicy | null | undefined,
+  effectiveEnv: NodeJS.ProcessEnv
+): boolean {
+  return (
+    raw?.enabled === true &&
+    effectiveEnv.OTEL_SDK_DISABLED?.trim().toLowerCase() !== "true"
+  );
+}
+
 /**
  * SDK-free owner-only resolution. Caller supplies the immutable effective
  * environment (project .env overlaid by process env). Shared parsing never calls
@@ -177,9 +187,7 @@ export function resolveOtlpConfiguration(
         : value,
     ])
   );
-  const enabled =
-    raw?.enabled === true &&
-    effectiveEnv.OTEL_SDK_DISABLED?.trim().toLowerCase() !== "true";
+  const enabled = isOtlpEnabled(raw, effectiveEnv);
   const diagnostics: OtlpSafeDescriptor = {
     enabled,
     disabledReason: enabled ? null : raw?.enabled ? "sdk-disabled" : "workflow",
