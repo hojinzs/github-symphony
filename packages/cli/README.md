@@ -420,7 +420,8 @@ gh-symphony project stop --project-dir <path>                # Stop this project
 
 If the retry queue shows `waiting for tracker rate limit reset`, the timestamp
 is the earliest time the orchestrator will retry the read. Leave the issue in
-its current state. The wait costs no failure retries.
+its current state. The wait costs no failure retries. On restart, the
+orchestrator shortens any saved quota wait longer than 65 minutes.
 
 Run `gh-symphony project status --project-dir <path>` to list issues that
 exhausted their failure retries. After fixing the cause, move the issue to

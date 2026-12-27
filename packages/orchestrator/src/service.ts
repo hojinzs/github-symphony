@@ -21,6 +21,7 @@ import {
   DEFAULT_WORKFLOW_LIFECYCLE,
   FAILURE_RETRY_REARM_HINT,
   MAX_FAILURE_RETRIES_EXCEEDED_REASON,
+  MAX_TRACKER_RATE_LIMIT_WAIT_MS,
   NonRetryableTrackerAdapterError,
   TrackerRateLimitError,
   assertIssueOrchestrationTransition,
@@ -4230,11 +4231,15 @@ export class OrchestratorService {
       return { issueRecords, recovered: false };
     }
 
-    if (
-      run.trackerRateLimited &&
-      (parseTimestampMs(run.nextRetryAt) ?? 0) > now.getTime()
-    ) {
-      return { issueRecords, recovered: false };
+    if (run.trackerRateLimited) {
+      const deadline = parseTimestampMs(run.nextRetryAt);
+      if (deadline !== null && deadline > now.getTime()) {
+        // Persist the repair once so the deadline cannot slide on each poll.
+        if (deadline > now.getTime() + MAX_TRACKER_RATE_LIMIT_WAIT_MS) {
+          return this.saveTrackerWait(run, issueRecords, now, deadline);
+        }
+        return { issueRecords, recovered: false };
+      }
     }
 
     if (this.isRunProcessRunning(run)) {
@@ -5316,10 +5321,24 @@ export class OrchestratorService {
       ((remaining === 0 || remaining == null) && typeof resetAt === "string"
         ? parseTimestampMs(resetAt)
         : null);
-    const dueAt = new Date(
+    return this.saveTrackerWait(
+      run,
+      issueRecords,
+      now,
       deadline !== null && deadline > now.getTime()
         ? deadline
         : now.getTime() + (await this.loadProjectPollInterval(tenant))
+    );
+  }
+
+  private async saveTrackerWait(
+    run: OrchestratorRunRecord,
+    issueRecords: IssueOrchestrationRecord[],
+    now: Date,
+    deadline: number
+  ) {
+    const dueAt = new Date(
+      Math.min(deadline, now.getTime() + MAX_TRACKER_RATE_LIMIT_WAIT_MS)
     ).toISOString();
     await this.saveLifecycleRun({
       ...run,
