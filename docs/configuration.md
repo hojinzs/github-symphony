@@ -545,12 +545,16 @@ ones by skill directory name:
 | Global  | `~/.gh-symphony/skills/`       | Shared across every project on the host   |
 | Project | `<project-dir>/.agent/skills/` | Standalone project folder (or repository) |
 
-The destination depends on the configured agent command: `.codex/skills/` for
-Codex runtimes and `.claude/skills/` for Claude runtimes; unrecognized
-commands skip injection. Skills already tracked by the repository are never
+With named profiles, the orchestrator prepares one directory per supported
+kind across the default runtime and all entries in `runtimes`. Codex uses
+`.codex/skills/` and Claude uses `.claude/skills/`. Custom profiles add no
+directory. Without profiles, the agent command still selects a single
+destination and unrecognized commands skip injection.
+
+Skills already tracked by the repository are never
 overwritten or deleted. Injected entries are recorded in a
-`.gh-symphony-injected-skills.json` manifest inside the destination so a later
-attempt can clean up only what Symphony wrote, and the runtime skills
+`.gh-symphony-injected-skills.json` manifest inside each destination so a later
+attempt can clean up only what Symphony wrote, and each runtime skills
 directory is appended to the repository's `.git/info/exclude` so injected
 skills never show up as untracked changes.
 
