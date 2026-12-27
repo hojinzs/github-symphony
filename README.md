@@ -1461,6 +1461,10 @@ Run the private management plane independently of per-project web servers:
 gh-symphony control-plane run --config ./control-plane.yaml
 ```
 
+If startup rejects unsafe storage, check ownership and permissions at the
+reported data directory. The Environments page shows the managed project count after
+the current agent session reports a complete inventory.
+
 The [fleet configuration example](packages/fleet-control-plane/README.md#runnable-configuration-contract-c23)
 selects direct TLS or an explicit trusted HTTPS reverse proxy, with a default
 loopback backend `127.0.0.1:4690` and private data directory

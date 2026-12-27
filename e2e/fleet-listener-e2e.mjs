@@ -155,11 +155,12 @@ function request(
     req.end(encoded);
   });
 }
-async function failsStartup(file, config, diagnostic) {
+async function failsStartup(file, config, diagnostic, prefix = "") {
   writeFileSync(file, JSON.stringify(config));
   const outcome = await run(["control-plane", "run", "--config", file]);
   return (
     outcome.code !== 0 &&
+    outcome.stderr.includes(prefix) &&
     diagnostic.test(outcome.stderr) &&
     !outcome.stdout.includes("fleet-ready")
   );
@@ -244,7 +245,12 @@ transport:
   chmodSync(unsafe, 0o755);
   check(
     "unsafe storage diagnostics",
-    await failsStartup(badPath, { ...config, dataDir: unsafe }, /private|0700/)
+    await failsStartup(
+      badPath,
+      { ...config, dataDir: unsafe },
+      /private|0700/,
+      `${unsafe}: Fleet persistence`
+    )
   );
   check(
     "TLS material diagnostics",
