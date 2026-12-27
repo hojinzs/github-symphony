@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   GitHubGraphQLRateLimitPolicy,
+  extractGitHubRateLimits,
   parseGitHubRetryAfterMs,
 } from "./github-rate-limit.js";
 
@@ -50,4 +51,46 @@ describe("GitHub Retry-After deadlines", () => {
       }))
     ).rejects.toMatchObject({ retryAt: resetAt });
   });
+});
+
+describe("GitHub primary header", () => {
+  const now = Date.UTC(2026, 7, 2);
+  const limit = 65 * 60_000;
+  it.each([
+    ["two years", now / 1000 + 730 * 86400, limit],
+    ["milliseconds", now, limit],
+    ["overflow", "9999999999999999", null],
+    ["within the hour", now / 1000 + 3540, 3540000],
+    ["clock skew", now / 1000 + 3720, 3720000],
+  ] as const)(
+    "bounds %s and allows the next read when due",
+    async (_, reset, delay) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        const policy = new GitHubGraphQLRateLimitPolicy({ retryAttempts: 1 });
+        await expect(
+          policy.execute("token", async () => ({
+            ok: false,
+            status: 403,
+            details: "quota",
+            rateLimited: true,
+            retryAfterMs: null,
+            rateLimits: extractGitHubRateLimits(
+              new Headers({
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": String(reset),
+              })
+            ),
+          }))
+        ).rejects.toMatchObject({
+          name: "GitHubGraphQLRateLimitError",
+          retryAt: delay === null ? null : new Date(now + delay).toISOString(),
+        });
+        clock.mockReturnValue(now + (delay ?? 30000));
+        await policy.guard("token");
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
 });
