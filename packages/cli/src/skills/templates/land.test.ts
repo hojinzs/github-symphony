@@ -236,6 +236,31 @@ describe("Land CI policy", () => {
     }
   );
 
+  it.each(policies)(
+    "waits before merge for incomplete rules or unexplained blocks in %s",
+    (_, policy) => {
+      expect(policy).toContain("Refresh base rules on every poll");
+      expect(policy).toContain(
+        "If the rules read fails or is incomplete, or if `mergeStateStatus: BLOCKED` is unexplained despite valid approval and passing visible checks, keep polling without attempting a merge"
+      );
+      expect(policy).toContain(
+        "unresolved pre-flight uncertainty after 5 minutes, use the external wait path"
+      );
+    }
+  );
+
+  it.each(policies)(
+    "allows dependent jobs to register while checks run in %s",
+    (_, policy) => {
+      expect(policy).toContain(
+        "While any check on this SHA is running, defer registration expiry"
+      );
+      expect(policy).toContain(
+        "Keep the 15-minute continuation and 30-minute total limits"
+      );
+    }
+  );
+
   it.each(repositoryPolicies)(
     "requires empty diff3 bases for additive README conflicts in %s",
     (_, policy) => {
