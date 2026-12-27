@@ -717,7 +717,7 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 ### Project Runtime
 
-Set `runtime.model` in `WORKFLOW.md` to select a model. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
+Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
 `gh-symphony setup` generates `WORKFLOW.md` and its support files in the cwd project folder. `project start --project-dir <path>` derives and refreshes runtime configuration from that folder on every start.
 

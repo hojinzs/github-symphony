@@ -234,7 +234,9 @@ Profiles use the same schema as `runtime`. A missing or null
 profile's timeouts. An explicit mapping uses the usual Codex fallbacks for
 missing fields.
 
-If supplied, `model` must be a non-blank string. Choose either `model` or a
+If supplied, `model` must be a non-blank string that does not start with
+`-` or contain control characters. Names such as `provider/model-1.2:latest`
+and `sonnet[1m]` are valid. Choose either `model` or a
 model argument in `args`, such as `-c model=...` for Codex or `--model ...`
 and `--model=...` for Claude.
 
