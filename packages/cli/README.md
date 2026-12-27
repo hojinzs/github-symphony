@@ -426,6 +426,11 @@ Run `gh-symphony project status --project-dir <path>` to list issues that
 exhausted their failure retries. After fixing the cause, move the issue to
 Backlog and wait for its warning to clear before returning it to Ready.
 
+A run can finish successfully while its workspace still holds unpublished work.
+If the last push failed (`git_transport_failed`) or left uncommitted files
+(`unpublishedWorktree`), the daemon keeps the workspace. A later successful
+publish with a clean worktree allows terminal cleanup.
+
 A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.

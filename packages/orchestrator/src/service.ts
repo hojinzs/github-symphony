@@ -526,7 +526,6 @@ export class OrchestratorService {
     string,
     {
       latest: OrchestratorRunRecord;
-      publicationError: string | null;
       prior: Pick<
         OrchestratorRunRecord,
         "lastError" | "lastEvent" | "lastEventAt" | "unpublishedWorktree"
@@ -748,16 +747,15 @@ export class OrchestratorService {
         (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
         run;
       const now = this.now().toISOString();
-      await this.saveRunDiagnostics(
-        latest,
-        {
-          ...latest,
-          ...result,
-          updatedAt: now,
-          lastEventAt: now,
-        },
-        result.lastError ?? null
-      );
+      await this.saveRunDiagnostics(latest, {
+        ...latest,
+        ...result,
+        lastError:
+          result.lastError ??
+          (isGitTransportFailure(latest) ? null : latest.lastError),
+        updatedAt: now,
+        lastEventAt: now,
+      });
     });
   }
 
@@ -1016,9 +1014,10 @@ export class OrchestratorService {
                 : "tracker-state-read",
             lastEventAt: nowIso,
             rateLimits: result.rateLimits ?? latestRun.rateLimits ?? null,
-            lastError: result.ok
-              ? latestRun.lastError
-              : (result.error ?? latestRun.lastError),
+            lastError:
+              result.ok || isGitTransportFailure(latestRun)
+                ? latestRun.lastError
+                : (result.error ?? latestRun.lastError),
             trackerProgressConfirmedAt: recordConfirmedTrackerProgress
               ? nowIso
               : (latestRun.trackerProgressConfirmedAt ?? null),
@@ -1059,7 +1058,9 @@ export class OrchestratorService {
             lastEvent: "tracker-transition-failed",
             lastEventAt: nowIso,
             rateLimits: rateLimits ?? latestRun.rateLimits ?? null,
-            lastError: result.error,
+            lastError: isGitTransportFailure(latestRun)
+              ? latestRun.lastError
+              : result.error,
           };
           await this.saveRunDiagnostics(latestRun, failedRun);
           await this.appendTrackerStateEvent(failedRun, input.request, result);
@@ -1101,8 +1102,7 @@ export class OrchestratorService {
 
   private async saveRunDiagnostics(
     previous: OrchestratorRunRecord,
-    run: OrchestratorRunRecord,
-    publicationError?: string | null
+    run: OrchestratorRunRecord
   ): Promise<void> {
     await this.store.saveRun(run);
     const diagnostics = this.diagnosticsDuringReconcile.get(run.runId);
@@ -1112,10 +1112,6 @@ export class OrchestratorService {
     this.diagnosticsDuringReconcile.set(run.runId, {
       latest: run,
       prior,
-      publicationError:
-        publicationError === undefined
-          ? (diagnostics?.publicationError ?? null)
-          : publicationError,
     });
   }
 
@@ -2439,7 +2435,7 @@ export class OrchestratorService {
             updatedAt: now.toISOString(),
             nextRetryAt: null,
             retryKind: null,
-            lastError: null,
+            lastError: publicationFailure(activeRun),
           };
           await this.saveLifecycleRun(completedRun);
           this.logVerbose(
@@ -2995,11 +2991,10 @@ export class OrchestratorService {
         )
           ? latest.unpublishedWorktree
           : run.unpublishedWorktree,
-        // Completion deliberately clears errors, except a failed publish
-        // in this tick that still needs to protect the workspace.
+        // A publish during this tick can either fail or recover an earlier failure.
         lastError:
-          run.status === "succeeded" && run.lastError === null
-            ? diagnostics.publicationError
+          run.status === "succeeded"
+            ? publicationFailure(latest)
             : !laterEvent &&
                 prior.some(
                   (entry) =>
@@ -4595,7 +4590,7 @@ export class OrchestratorService {
         updatedAt: now.toISOString(),
         nextRetryAt: null,
         retryKind: null,
-        lastError: null,
+        lastError: publicationFailure(runWithTokens),
         unpublishedWorktree: runWithTokens.unpublishedWorktree ?? null,
       };
       await this.saveLifecycleRun(completedRun);
@@ -5095,11 +5090,16 @@ export class OrchestratorService {
         ),
         executionPhase: event.executionPhase ?? run.executionPhase,
         runPhase: event.runPhase ?? run.runPhase,
-        lastError: event.lastError,
+        // Ordinary worker updates have no knowledge of daemon-side pushes.
+        lastError:
+          event.gitSyncSucceeded === true ||
+          isGitTransportFailureError(event.lastError)
+            ? event.lastError
+            : (publicationFailure(run) ?? event.lastError),
         unpublishedWorktree:
-          event.unpublishedWorktree === undefined
-            ? (run.unpublishedWorktree ?? null)
-            : event.unpublishedWorktree,
+          event.gitSyncSucceeded === true
+            ? (event.unpublishedWorktree ?? null)
+            : (event.unpublishedWorktree ?? run.unpublishedWorktree ?? null),
       });
       return;
     }
@@ -5198,11 +5198,9 @@ export class OrchestratorService {
       ),
       executionPhase: event.executionPhase ?? run.executionPhase ?? null,
       runPhase: event.runPhase ?? run.runPhase ?? null,
-      lastError: event.lastError ?? run.lastError,
+      lastError: publicationFailure(run) ?? event.lastError ?? run.lastError,
       unpublishedWorktree:
-        event.unpublishedWorktree === undefined
-          ? (run.unpublishedWorktree ?? null)
-          : event.unpublishedWorktree,
+        event.unpublishedWorktree ?? run.unpublishedWorktree ?? null,
     });
   }
 
@@ -7888,6 +7886,10 @@ function createProjectItemsCache(): ProjectItemsCache {
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function publicationFailure(run: OrchestratorRunRecord): string | null {
+  return isGitTransportFailure(run) ? run.lastError : null;
 }
 
 function isGitTransportFailure(run: OrchestratorRunRecord): boolean {

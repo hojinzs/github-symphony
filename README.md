@@ -1177,6 +1177,11 @@ If GitHub cannot return an issue or its Project status is empty,
 preserves the affected workspace and retry count while processing readable
 issues.
 
+A run can finish successfully while its workspace still holds unpublished work.
+If the last push failed (`git_transport_failed`) or left uncommitted files
+(`unpublishedWorktree`), the daemon keeps the workspace. A later successful
+publish with a clean worktree allows terminal cleanup.
+
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes
 the read automatically without advancing the attempt or failure count.

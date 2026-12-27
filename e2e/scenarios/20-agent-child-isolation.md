@@ -55,3 +55,9 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
 
 The `pnpm e2e:claude` runner removes both Compose projects, their volumes and
 images, resets `e2e/fixtures/issues.json`, and deletes temporary test roots.
+
+## Publication result on exit (#1196)
+
+After the Claude worker pushes to the fixture remote, check its final heartbeat
+for `gitSyncSucceeded: true`. This lets the daemon distinguish a fresh sync
+from a periodic heartbeat when deciding whether to keep a workspace.
