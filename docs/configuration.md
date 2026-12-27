@@ -559,13 +559,30 @@ kind across the default runtime and all entries in `runtimes`. Codex uses
 directory. Without profiles, the agent command still selects a single
 destination and unrecognized commands skip injection.
 
-Symphony resolves symlinks before checking tracked skills and writing Git
-exclusions. Each distinct destination must be inside the checkout. If Git
-cannot check a skill, injection stops. Symphony preserves tracked skills. Injected entries are recorded in a
-`.gh-symphony-injected-skills.json` manifest inside each destination so a later
-attempt can clean up only what Symphony wrote, and each runtime skills
-directory is appended to the repository's `.git/info/exclude` so injected
-skills never show up as untracked changes.
+Symphony checks that linked destinations stay inside the checkout before
+creating missing directories. If Git cannot check a skill, injection stops.
+Symphony preserves tracked skills and records injected names in
+`.gh-symphony-injected-skills.json` for cleanup on the next attempt.
+
+During preparation, Symphony replaces its previous directory-wide rule in
+Git’s `info/exclude` with rules for the manifest and each injected name.
+Linked worktrees share this file. Symphony locks the update and combines
+injected names from live worktree manifests at each resolved skills path.
+A name injected in any worktree hides untracked files under that name in
+all checkouts, even where the skill is tracked. Other names stay visible.
+Preparing the path again drops names that no worktree needs. On Git
+versions that reject `worktree list --porcelain -z`, Symphony retries with
+line-delimited output. If a peer manifest is unreadable, Symphony warns
+with its path and retains existing rules for that directory until the
+peer is repaired. If preparation times out waiting for `info/exclude.lock`,
+remove the reported lock only after verifying that no writer is active.
+
+If you downgrade to 3.0.3 and upgrade again, check `git rev-parse --git-path
+info/exclude` for a directory rule such as `.codex/skills/`. Once a managed
+block exists, Symphony preserves rules outside it. Remove the extra rule
+if the downgrade added it. If a previously injected skill becomes tracked,
+Symphony removes untracked copies that still match the source. Review any
+remaining files before staging if the source changed or disappeared.
 
 <a id="environment-loading-order"></a>
 
