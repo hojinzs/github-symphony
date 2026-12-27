@@ -119,18 +119,19 @@ describe("generateLandSkill", () => {
 });
 
 describe("Land CI policy", () => {
+  const repositoryPolicies = ["WORKFLOW.md", ".agent/skills/land/SKILL.md"].map(
+    (path) =>
+      [
+        path,
+        readFileSync(
+          new URL("../../../../../" + path, import.meta.url),
+          "utf8"
+        ),
+      ] as const
+  );
   const policies = [
     ["generated skill", generateLandSkill(context)],
-    ...["WORKFLOW.md", ".agent/skills/land/SKILL.md"].map(
-      (path) =>
-        [
-          path,
-          readFileSync(
-            new URL("../../../../../" + path, import.meta.url),
-            "utf8"
-          ),
-        ] as const
-    ),
+    ...repositoryPolicies,
   ] as const;
 
   it.each(policies)("uses trusted base policy in %s", (_, policy) => {
@@ -210,6 +211,37 @@ describe("Land CI policy", () => {
         /checkSuite\s*\{\s*workflowRun\s*\{\s*databaseId\s+runAttempt/
       );
       expect(policy).toContain("missing or ambiguous attempt evidence");
+    }
+  );
+
+  it.each(policies)(
+    "checks base requirements on the first poll in %s",
+    (_, policy) => {
+      expect(policy).toContain("refUpdateRule { requiredStatusCheckContexts }");
+      expect(policy).toContain("rules(first: 100, after: $after)");
+      expect(policy).toContain("requiredStatusChecks { context }");
+      expect(policy).toContain("From the first poll, compare the union");
+      expect(policy).toContain("wait without attempting a merge");
+    }
+  );
+
+  it.each(policies)(
+    "keeps missing-check refusals on the registration clock in %s",
+    (_, policy) => {
+      expect(policy).toContain(
+        "If GitHub refuses a merge because required checks are missing"
+      );
+      expect(policy).toContain("without restarting the 5-minute window");
+      expect(policy).toContain("report the missing names or GitHub’s refusal");
+    }
+  );
+
+  it.each(repositoryPolicies)(
+    "requires empty diff3 bases for additive README conflicts in %s",
+    (_, policy) => {
+      expect(policy).toContain("git checkout --conflict=diff3 -- <file>");
+      expect(policy).toContain("base section of every conflict is empty");
+      expect(policy).toContain("If unsure, return to `Ready` for rework");
     }
   );
 
