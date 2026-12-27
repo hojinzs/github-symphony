@@ -528,6 +528,10 @@ the status surface never expands it into environment names or values.
 
 Use a project folder as an orchestration instance decoupled from the repository it targets. The folder owns `WORKFLOW.md` (with `repository.slug: owner/name`), plus its `hooks/after_create.sh`, optional `.mcp.json`, `.env`, and `.agent/skills/`. The orchestrator creates issue directories and invokes `after_create`; the shipped default hook fully clones the target and checks out the project-scoped issue branch so the host publication transport can fetch the branch from the workspace. `start` derives and caches configuration from the folder on every run; `status` and `stop` address the same runtime by folder without reading `WORKFLOW.md`.
 
+When a workflow combines Codex and Claude profiles, Symphony copies layered
+skills into both `.codex/skills/` and `.claude/skills/` in each issue workspace.
+Local Git exclusions keep both sets of injected files out of `git status`.
+
 Create the folder with `gh-symphony workflow init` to scaffold
 `hooks/after_create.sh` with executable permissions. Hand-built folders may
 copy that generated script or symlink the configured path to an executable
