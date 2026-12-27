@@ -567,7 +567,9 @@ When a workflow combines Codex and Claude profiles, Symphony copies layered
 skills into both `.codex/skills/` and `.claude/skills/` in each issue workspace.
 If the directories link to the same location inside the checkout, Symphony
 prepares it once. Symphony excludes only injected skill names and its manifest
-from Git. `git add -A` still stages new skills and new files in tracked skills.
+from Git. Linked worktrees share exclusions for names injected in any of
+them. `git add -A` stages new skills and additions to tracked skills under
+other names.
 
 Workers already running in the project can read and transition tracker state
 while another issue’s `after_create` hook runs.

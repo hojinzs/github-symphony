@@ -1,5 +1,8 @@
 import {
   cp,
+  lstat,
+  stat,
+  rename,
   mkdir,
   readdir,
   readFile,
@@ -7,6 +10,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { homedir } from "node:os";
 import {
   basename,
@@ -39,17 +43,22 @@ function containsRuntimeToken(command: string, token: string): boolean {
 
 async function readInjectedSkillNames(destination: string): Promise<string[]> {
   try {
-    const parsed: unknown = JSON.parse(
-      await readFile(join(destination, INJECTED_SKILLS_MANIFEST), "utf8")
-    );
-    return Array.isArray(parsed)
-      ? parsed.filter((name): name is string => typeof name === "string")
-      : [];
+    const manifest = join(destination, INJECTED_SKILLS_MANIFEST);
+    if (!(await lstat(manifest)).isFile())
+      throw new Error("Expected a regular skill manifest");
+    const parsed: unknown = JSON.parse(await readFile(manifest, "utf8"));
+    if (!Array.isArray(parsed)) throw new Error("Invalid skill manifest");
+    for (const name of parsed) {
+      if (typeof name !== "string")
+        throw new Error("Invalid skill manifest entry");
+      validateSkillName(name);
+    }
+    return parsed;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return [];
     }
-    return [];
+    throw error;
   }
 }
 
@@ -192,70 +201,94 @@ export async function injectLayeredSkills(
     input.repositoryDirectory,
     input.destinations
   );
-  const injections = new Map<string, string[]>();
-  for (const path of paths) {
-    injections.set(
-      path,
-      await injectSkillsAt(input, join(input.repositoryDirectory, path))
-    );
-  }
-  if (injections.size) {
-    await excludeRuntimeSkillsFromGit(input.repositoryDirectory, injections);
-  }
-}
-
-async function injectSkillsAt(
-  input: SkillSources,
-  destination: string
-): Promise<string[]> {
-  // Only remove entries written by a previous injection. Recreating the whole
-  // runtime directory would delete repository-tracked skills from older setups.
-  for (const name of await readInjectedSkillNames(destination)) {
-    const target = join(destination, name);
-    if (
-      !(await isTrackedPath(
-        input.repositoryDirectory,
-        relative(input.repositoryDirectory, target)
-      ))
-    ) {
-      await rm(target, { recursive: true, force: true });
-    }
-  }
-
-  const injectedNames = new Set<string>();
+  if (!paths.size) return;
+  const sources = new Map<string, string>();
   for (const source of [
     input.globalSkillsDirectory ?? GLOBAL_SKILLS_DIRECTORY,
     join(input.projectDirectory, PROJECT_SKILLS_DIRECTORY),
   ]) {
     for (const name of await readSkillNames(source)) {
-      if (/[\r\n]/.test(name)) {
-        throw new Error("Expected a single-line skill name");
-      }
-      const target = join(destination, name);
-      if (
-        await isTrackedPath(
-          input.repositoryDirectory,
-          relative(input.repositoryDirectory, target)
-        )
-      ) {
+      validateSkillName(name);
+      sources.set(name, join(source, name));
+    }
+  }
+
+  const injections = new Map<string, string[]>();
+  const root = input.repositoryDirectory;
+  for (const path of paths) {
+    const previous = new Set(await readInjectedSkillNames(join(root, path)));
+    const names: string[] = [];
+    for (const name of new Set([...previous, ...sources.keys()])) {
+      const target = join(path, name);
+      const source = sources.get(name);
+      if (await isTrackedPath(root, target)) {
+        if (previous.has(name) && source)
+          await removeInjectedReferences(root, target, source);
         continue;
       }
-      await rm(target, { recursive: true, force: true });
-      await cp(join(source, name), target, {
+      await rm(join(root, target), { recursive: true, force: true });
+      if (source) names.push(name);
+    }
+    injections.set(path, names.sort());
+  }
+
+  // Publish ownership and Git rules before any private content is copied.
+  await excludeRuntimeSkillsFromGit(root, injections);
+  for (const [path, names] of injections) {
+    for (const name of names) {
+      await cp(sources.get(name)!, join(root, path, name), {
         recursive: true,
         dereference: true,
         force: true,
       });
-      injectedNames.add(name);
     }
   }
-  const names = [...injectedNames].sort();
-  await writeFile(
-    join(destination, INJECTED_SKILLS_MANIFEST),
-    JSON.stringify(names),
-    "utf8"
-  );
-  return names;
+}
+
+function validateSkillName(name: string) {
+  if (
+    !name ||
+    name === "." ||
+    name === ".." ||
+    basename(name) !== name ||
+    /[\r\n\0]/.test(name)
+  ) {
+    throw new Error("Expected a single-line skill name");
+  }
+}
+
+// Older manifests only identify the directory. Preserve authored additions
+// and edits when a branch starts tracking part of a previously injected skill.
+async function removeInjectedReferences(
+  root: string,
+  target: string,
+  source: string
+) {
+  const { stdout } = await execFileAsync("git", [
+    "-C",
+    root,
+    "--literal-pathspecs",
+    "ls-files",
+    "--others",
+    "-z",
+    "--",
+    target,
+  ]);
+  for (const path of stdout.split("\0").filter(Boolean)) {
+    const file = join(root, path);
+    const original = join(source, relative(target, path));
+    try {
+      if (
+        (await lstat(file)).isFile() &&
+        (await stat(original)).isFile() &&
+        (await readFile(file)).equals(await readFile(original))
+      ) {
+        await rm(file);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
 }
 
 function escapeGitPattern(value: string): string {
@@ -275,6 +308,84 @@ async function excludeRuntimeSkillsFromGit(
   const excludePath = isAbsolute(gitPath)
     ? gitPath
     : resolve(repositoryDirectory, gitPath);
+  await mkdir(dirname(excludePath), { recursive: true });
+  const lock = excludePath + ".lock";
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await writeFile(lock, "", { flag: "wx" });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt >= 200)
+        throw error;
+      await delay(25);
+    }
+  }
+  try {
+    const root = await realpath(repositoryDirectory);
+    const shared = await sharedInjections(root, injections);
+    const updated = await updatedExclusions(excludePath, shared);
+    for (const [directory, names] of injections) {
+      await writeFile(
+        join(root, directory, INJECTED_SKILLS_MANIFEST),
+        JSON.stringify(names),
+        "utf8"
+      );
+    }
+    if (updated !== undefined) {
+      await writeFile(lock, updated, "utf8");
+      await rename(lock, excludePath);
+      return;
+    }
+  } catch (error) {
+    await rm(lock, { force: true });
+    throw error;
+  }
+  await rm(lock, { force: true });
+}
+
+// A linked worktree has its own index but shares info/exclude. Read its
+// manifest under the same lock that protects the replacement rules.
+async function sharedInjections(
+  root: string,
+  injections: ReadonlyMap<string, string[]>
+) {
+  const { stdout } = await execFileAsync("git", [
+    "-C",
+    root,
+    "worktree",
+    "list",
+    "--porcelain",
+    "-z",
+  ]);
+  const shared = new Map(
+    [...injections].map(([path, names]) => [path, new Set(names)])
+  );
+  for (const record of stdout.split("\0\0")) {
+    const [header, ...flags] = record.split("\0");
+    if (!header?.startsWith("worktree ") || flags.includes("bare")) continue;
+    const peer = header.slice("worktree ".length);
+    if (peer === root) continue;
+    for (const [directory, names] of shared) {
+      const destination = join(peer, directory);
+      try {
+        // Rules are keyed by real Git paths. A symlink here belongs to
+        // another path and may point outside this peer altogether.
+        if ((await realpath(destination)) !== destination) continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      for (const name of await readInjectedSkillNames(destination))
+        names.add(name);
+    }
+  }
+  return shared;
+}
+
+async function updatedExclusions(
+  excludePath: string,
+  injections: ReadonlyMap<string, Set<string>>
+): Promise<string | undefined> {
   let existing = "";
   try {
     existing = await readFile(excludePath, "utf8");
@@ -295,9 +406,16 @@ async function excludeRuntimeSkillsFromGit(
       const end = lines.findIndex(
         (line, index) =>
           index > start &&
-          line.trimEnd() === "# end gh-symphony injected skills"
+          (line.trimEnd() === "# end gh-symphony injected skills" ||
+            line.startsWith("# gh-symphony injected skills: "))
       );
-      if (end >= 0) lines.splice(start, end - start + 1);
+      if (
+        end < 0 ||
+        lines[end]!.trimEnd() !== "# end gh-symphony injected skills"
+      ) {
+        throw new Error(`Missing end marker for ${marker} in ${excludePath}`);
+      }
+      lines.splice(start, end - start + 1);
     }
     if (start < 0) {
       const legacy = lines.findIndex(
@@ -308,14 +426,12 @@ async function excludeRuntimeSkillsFromGit(
     if (lines.length && !lines.at(-1)?.endsWith("\n")) lines.push("\n");
     lines.push(
       `${marker}\n`,
-      ...[INJECTED_SKILLS_MANIFEST, ...names].map(
+      ...[INJECTED_SKILLS_MANIFEST, ...[...names].sort()].map(
         (name) => `${prefix}${escapeGitPattern(name)}\n`
       ),
       "# end gh-symphony injected skills\n"
     );
   }
   const updated = lines.join("");
-  if (updated === existing) return;
-  await mkdir(dirname(excludePath), { recursive: true });
-  await writeFile(excludePath, updated, "utf8");
+  return updated === existing ? undefined : updated;
 }

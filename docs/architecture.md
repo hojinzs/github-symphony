@@ -91,7 +91,7 @@ the tracker adapter:
 - `WORKFLOW.md` (project folder) — prompt body and team rules
 - Prompt policy can branch on the normalized lifecycle `execution_phase`; phase classification alone does not impose agent behavior.
 - Land reads `WORKFLOW.md` and `.agent/skills/land/SKILL.md` at the verified base branch tip. The workflow controls CI, approval and merge rules. A successful lookup with no workflow selects the host-rendered prompt. A missing base skill selects the Land instructions embedded in the host prompt. The CLI generates these from the same template as the skill for Land and Merging states. Local skill files are never trusted. Land evaluates every page of head checks, requires all when none are marked required, and treats cancellations as failures unless a later attempt of the same job is verified. The CLI GitHub client reads default branch protection and rulesets for the `doctor` warning.
-- Skill layers: global `~/.gh-symphony/skills/` + project `.agent/skills/`, with one set of resolved, repository-relative destinations across the default and named runtime kinds. Injection supplies the manifest and the exact skill names for Git exclusion (see Skill Layering in [configuration.md](configuration.md))
+- Skill layers: global `~/.gh-symphony/skills/` + project `.agent/skills/`, with one set of resolved, repository-relative destinations across the default and named runtime kinds. Before copying, injection combines live worktree manifests under a lock and atomically replaces shared Git exclusions for the manifest and injected names (see Skill Layering in [configuration.md](configuration.md))
 - Examples: [examples/](examples/)
 
 ### 2. Configuration — typed parsing and validation

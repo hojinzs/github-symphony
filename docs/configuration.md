@@ -558,9 +558,18 @@ Symphony preserves tracked skills and records injected names in
 
 During preparation, Symphony replaces its previous directory-wide rule in
 Git’s `info/exclude` with rules for the manifest and each injected name.
-Other skills and new files in tracked skills remain visible to Git. Linked
-worktrees share this exclude file, so those same names are also ignored in
-the other checkouts.
+Linked worktrees share this file. Symphony locks the update and combines
+injected names from live worktree manifests at each resolved skills path.
+A name injected in any worktree hides untracked files under that name in
+all checkouts, even where the skill is tracked. Other names stay visible.
+Preparing the path again drops names that no worktree needs.
+
+If you downgrade to 3.0.3 and upgrade again, check `git rev-parse --git-path
+info/exclude` for a directory rule such as `.codex/skills/`. Once a managed
+block exists, Symphony preserves rules outside it. Remove the extra rule
+if the downgrade added it. If a previously injected skill becomes tracked,
+Symphony removes untracked copies that still match the source. Review any
+remaining files before staging if the source changed or disappeared.
 
 <a id="environment-loading-order"></a>
 

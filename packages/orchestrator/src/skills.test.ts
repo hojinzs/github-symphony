@@ -314,6 +314,124 @@ Prompt`,
     ).toBe("/worktree/.codex/skills");
   });
 
+  it.each(["upgrade", "tracked", "parallel"])(
+    "keeps peer injections hidden across shared worktrees (%s)",
+    async (scenario) => {
+      const root = await createRoot();
+      const seed = join(root, "seed");
+      const git = async (cwd: string, ...args: string[]) =>
+        (await execFileAsync("git", ["-C", cwd, ...args])).stdout;
+      await execFileAsync("git", ["init", "-q", seed]);
+      await git(
+        seed,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "seed"
+      );
+      const inputs = [];
+      for (let i = 0; i < (scenario === "parallel" ? 8 : 2); i++) {
+        const repositoryDirectory = join(root, "work tree " + i);
+        await git(
+          seed,
+          "worktree",
+          "add",
+          "-q",
+          "-b",
+          "test-" + i,
+          repositoryDirectory
+        );
+        const globalSkillsDirectory = join(root, "source-" + i);
+        await writeSkill(
+          globalSkillsDirectory,
+          scenario === "tracked" ? "tool-0" : "tool-" + i,
+          "private"
+        );
+        inputs.push({
+          repositoryDirectory,
+          globalSkillsDirectory,
+          projectDirectory: root,
+          destinations: [join(repositoryDirectory, ".codex", "skills")],
+        });
+      }
+      if (scenario === "parallel") {
+        await Promise.all(inputs.map(injectLayeredSkills));
+      } else {
+        const first = inputs[0]!;
+        const second = inputs[1]!;
+        await injectLayeredSkills(first);
+        if (scenario === "upgrade") {
+          await rm(first.globalSkillsDirectory, { recursive: true });
+          await writeFile(join(seed, ".git/info/exclude"), ".codex/skills/\n");
+        } else {
+          await writeSkill(second.destinations[0]!, "tool-0", "tracked");
+          await git(second.repositoryDirectory, "add", "-f", ".");
+          await git(
+            second.repositoryDirectory,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "tracked"
+          );
+        }
+        await injectLayeredSkills(second);
+      }
+      for (const input of inputs) {
+        expect(await git(input.repositoryDirectory, "status", "--short")).toBe(
+          ""
+        );
+        await writeSkill(input.destinations[0]!, "authored", "new");
+        await git(input.repositoryDirectory, "add", "-A");
+        expect(
+          await git(
+            input.repositoryDirectory,
+            "diff",
+            "--cached",
+            "--name-only"
+          )
+        ).toBe(".codex/skills/authored/SKILL.md\n");
+      }
+    }
+  );
+
+  it("removes unchanged injected references when a skill becomes tracked", async () => {
+    const root = await createRoot();
+    const repositoryDirectory = join(root, "repo");
+    await execFileAsync("git", ["init", "-q", repositoryDirectory]);
+    const globalSkillsDirectory = join(root, "global");
+    const destination = join(repositoryDirectory, ".codex", "skills");
+    const input = {
+      repositoryDirectory,
+      globalSkillsDirectory,
+      projectDirectory: root,
+      destinations: [destination],
+    };
+    await writeSkill(globalSkillsDirectory, "tool", "private");
+    await writeFile(join(globalSkillsDirectory, "tool", "ref.md"), "private");
+    await injectLayeredSkills(input);
+    await writeSkill(destination, "tool", "tracked");
+    await execFileAsync("git", [
+      "-C",
+      repositoryDirectory,
+      "add",
+      "-f",
+      ".codex/skills/tool/SKILL.md",
+    ]);
+    await writeFile(join(destination, "tool", "notes.md"), "authored");
+    await injectLayeredSkills(input);
+    expect((await readdir(join(destination, "tool"))).sort()).toEqual([
+      "SKILL.md",
+      "notes.md",
+    ]);
+  });
+
   it("excludes injected runtime skills from a linked worktree git status", async () => {
     const root = await createRoot();
     const bare = join(root, "cache.git");
