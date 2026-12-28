@@ -2,6 +2,11 @@ import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import {
+  CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES,
+  readTrackerSecretEnvironmentNames,
+  stripCredentialEnvironmentForAgentChild,
+} from "@gh-symphony/core";
 
 export type ClaudePreflightStatus = "pass" | "warn" | "fail";
 
@@ -152,8 +157,17 @@ function checkClaudeBinary(
   const executable = resolveExecutableCommand(command, cwd);
   try {
     const locatedPath = locateClaudeBinary(executable, cwd, deps);
+    const env = { ...process.env };
+    for (const name of [
+      ...CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES,
+      ...readTrackerSecretEnvironmentNames(env),
+    ]) {
+      delete env[name];
+    }
+    stripCredentialEnvironmentForAgentChild(env);
     const version = deps
       .execFileSync(executable, ["--version"], {
+        env,
         ...(versionTimeoutMs !== undefined && {
           timeout: versionTimeoutMs,
           killSignal: "SIGKILL" as const,
