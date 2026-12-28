@@ -216,6 +216,11 @@ available to the prompt as `{{ execution_phase }}`, but does not itself prevent
 implementation: the `WORKFLOW.md` prompt policy must branch on that variable
 when a plan-only posture is required.
 
+Use `{{ runtime.profile }}`, `{{ runtime.kind }}`, and `{{ runtime.model }}` in
+`WORKFLOW.md` to tailor instructions to the selected runtime. `workflow preview`
+selects the profile using the preview issue's state. Without a matching route,
+the profile is `default`. An unset model renders as an empty string.
+
 Between-turn tracker refresh failures include HTTP, provider, or exception
 diagnostics in worker logs. Transient failures keep the configured consecutive
 failure threshold; an adapter response of `tracker_state_requests_unsupported`

@@ -9,6 +9,7 @@ import {
   parseWorkflowMarkdown,
   WorkflowValidationError,
   renderPrompt,
+  resolveRuntimeForState,
   resolveWorkflowExecutionPhase,
   resolveWorkflowRuntimeTimeouts,
   validateWorkflowHookPaths,
@@ -613,18 +614,13 @@ export function readGitHubProjectBinding(
 }
 
 export function renderIssueWorkflowPreview(input: {
-  workflow: {
-    promptTemplate: string;
-    lifecycle: {
-      planningStates: string[];
-      activeStates: string[];
-    };
-  };
+  workflow: ReturnType<typeof parseWorkflowMarkdown>;
   issue: TrackedIssue;
   attempt: number | null;
 }): string {
   const variables = buildPromptVariables(input.issue, {
     attempt: input.attempt,
+    profile: resolveRuntimeForState(input.workflow, input.issue.state),
     executionPhase: resolveWorkflowExecutionPhase({
       issueState: input.issue.state,
       planningStates: input.workflow.lifecycle.planningStates,
@@ -836,22 +832,9 @@ async function validateWorkflow(
     resolveTrackerAdapter: resolveWorkflowConfigTrackerAdapter,
     workflowPath,
   });
-  const samplePhase = resolveWorkflowExecutionPhase({
-    issueState: SAMPLE_ISSUE.state,
-    planningStates: workflow.lifecycle.planningStates,
-    activeStates: workflow.lifecycle.activeStates,
-  });
-  const promptFreshVariables = buildPromptVariables(SAMPLE_ISSUE, {
-    attempt: null,
-    executionPhase: samplePhase,
-  });
-  const promptRetryVariables = buildPromptVariables(SAMPLE_ISSUE, {
-    attempt: 2,
-    executionPhase: samplePhase,
-  });
-
-  renderPrompt(workflow.promptTemplate, promptFreshVariables, { strict: true });
-  renderPrompt(workflow.promptTemplate, promptRetryVariables, { strict: true });
+  for (const attempt of [null, 2]) {
+    renderIssueWorkflowPreview({ workflow, issue: SAMPLE_ISSUE, attempt });
+  }
 
   const continuationGuidanceStatus = workflow.continuationGuidance
     ? (() => {

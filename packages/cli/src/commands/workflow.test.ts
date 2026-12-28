@@ -715,6 +715,40 @@ Prompt {{ issue.identifier }}
     expect(stdout.output()).toContain("Attempt=2");
   });
 
+  it("previews the runtime selected by the sample issue state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "workflow-preview-runtime-"));
+    const workflowPath = join(root, "WORKFLOW.md");
+    const workflow = SAMPLE_WORKFLOW.replace(
+      "codex:",
+      `runtime:
+  kind: codex-app-server
+runtimes:
+  review:
+    kind: claude-print
+    model: sonnet
+agent:
+  runtime_by_state:
+    In progress: review
+codex:`
+    ).replace(
+      "Attempt={{ attempt }}",
+      "{{ runtime.profile }}/{{ runtime.kind }}/{{ runtime.model }}"
+    );
+    await writeFile(workflowPath, workflow, "utf8");
+    const stdout = captureWrites(process.stdout);
+    try {
+      await workflowCommand(["preview", "--file", workflowPath], {
+        configDir: root,
+        verbose: false,
+        json: false,
+        noColor: false,
+      });
+    } finally {
+      stdout.restore();
+    }
+    expect(stdout.output()).toContain("review/claude-print/sonnet");
+  });
+
   it("previews the normalized execution phase for planning states", async () => {
     const root = await mkdtemp(join(tmpdir(), "workflow-preview-phase-"));
     const workflowPath = join(root, "WORKFLOW.md");
