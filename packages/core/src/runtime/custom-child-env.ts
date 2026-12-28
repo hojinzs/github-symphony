@@ -1,5 +1,7 @@
 import { join } from "node:path";
 
+import { foreignRuntimeEnvironmentNames } from "./credentials.js";
+
 const PORTABLE_ENVIRONMENT_NAMES = [
   "COLORTERM",
   "LANG",
@@ -20,11 +22,21 @@ export const AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES = [
   "SYMPHONY_ISSUE_IDENTIFIER",
   "SYMPHONY_ISSUE_STATE",
   "SYMPHONY_TRACKER_KIND",
+  "SYMPHONY_WORKER_SOCKET",
   "TARGET_REPOSITORY_CLONE_URL",
   "TARGET_REPOSITORY_NAME",
   "TARGET_REPOSITORY_OWNER",
   "TARGET_REPOSITORY_URL",
 ] as const;
+
+// These names must remain available even when another profile is selected.
+export const RUNTIME_RESERVED_AUTH_NAMES: readonly string[] = [
+  ...PORTABLE_ENVIRONMENT_NAMES,
+  ...AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES,
+  "HOME",
+  "USERPROFILE",
+  "GH_CONFIG_DIR",
+];
 
 export function readAgentVisibleSymphonyContext(
   ...sources: ReadonlyArray<NodeJS.ProcessEnv | undefined>
@@ -96,12 +108,21 @@ export function isAgentChildCredentialEnvironmentName(name: string): boolean {
   );
 }
 
+const agentContextNames = new Set<string>(
+  AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES
+);
+
+function isWorkerOnlyEnvironmentName(name: string): boolean {
+  return /^SYMPHONY_/i.test(name) && !agentContextNames.has(name);
+}
+
 export function isCustomRuntimeReservedAuthEnvironmentName(
   name: string,
   environment: NodeJS.ProcessEnv,
   trackerSecretEnvironmentNames: readonly string[] = []
 ): boolean {
   return (
+    isWorkerOnlyEnvironmentName(name) ||
     isAgentChildCredentialEnvironmentName(name) ||
     CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES.includes(
       name as (typeof CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES)[number]
@@ -132,6 +153,7 @@ export function buildCustomRuntimeChildEnvironment(options: {
   source?: NodeJS.ProcessEnv;
   input?: NodeJS.ProcessEnv;
   authEnvKey?: string;
+  profileAuthNames?: readonly string[];
   inheritEnvironment?: boolean;
 }): NodeJS.ProcessEnv {
   const source = options.source ?? {};
@@ -163,6 +185,13 @@ export function buildCustomRuntimeChildEnvironment(options: {
 
   Object.assign(env, readAgentVisibleSymphonyContext(...decisionSources));
 
+  for (const name of foreignRuntimeEnvironmentNames(
+    "custom",
+    options.profileAuthNames,
+    options.authEnvKey
+  )) {
+    delete env[name];
+  }
   env.HOME = options.childHome;
   env.USERPROFILE = options.childHome;
   env.GH_CONFIG_DIR = join(options.childHome, "gh");
@@ -202,7 +231,10 @@ export function stripCredentialEnvironmentForAgentChild(
   env: NodeJS.ProcessEnv
 ): void {
   for (const name of Object.keys(env)) {
-    if (isAgentChildCredentialEnvironmentName(name)) {
+    if (
+      isWorkerOnlyEnvironmentName(name) ||
+      isAgentChildCredentialEnvironmentName(name)
+    ) {
       delete env[name];
     }
   }

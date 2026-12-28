@@ -82,7 +82,7 @@ describe("resolveLocalRuntimeLaunchConfig", () => {
     });
   });
 
-  it("carries run-scoped orchestrator context from the environment", () => {
+  it("keeps worker API credentials out of the launch config", () => {
     const config = resolveLocalRuntimeLaunchConfig({
       PROJECT_ID: "workspace-local",
       WORKING_DIRECTORY: "/tmp/workspace-local",
@@ -91,11 +91,9 @@ describe("resolveLocalRuntimeLaunchConfig", () => {
       SYMPHONY_ORCHESTRATOR_TOKEN: "token-secret",
     });
 
-    expect(config).toMatchObject({
-      orchestratorUrl: "http://127.0.0.1:4680",
-      orchestratorRunId: "run-abc",
-      orchestratorToken: "token-secret",
-    });
+    expect(config).not.toHaveProperty("orchestratorToken");
+    expect(config).not.toHaveProperty("orchestratorRunId");
+    expect(config).not.toHaveProperty("orchestratorUrl");
   });
 
   it("fails when the working directory is missing", () => {

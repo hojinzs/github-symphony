@@ -24,6 +24,19 @@ function execSuccess(command: string, args: readonly string[] = []): Buffer {
 }
 
 describe("Claude runtime preflight", () => {
+  it("leaves the worker version probe unbounded by default", async () => {
+    const exec = vi.fn(execSuccess);
+    await runClaudePreflight(
+      { cwd: process.cwd(), command: "claude", includeMcpConfig: false },
+      { execFileSync: exec as never }
+    );
+    expect(exec).toHaveBeenCalledWith(
+      "claude",
+      ["--version"],
+      expect.not.objectContaining({ timeout: expect.any(Number) })
+    );
+  });
+
   it("reports a clear missing binary failure", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "claude-preflight-bin-"));
     const report = await runClaudePreflight(

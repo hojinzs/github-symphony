@@ -21,7 +21,7 @@ export function resolveExitRunPhase(
     signal: NodeJS.Signals | null;
   }
 ): RunAttemptPhase {
-  if (isTerminalRunPhase(currentRunPhase)) {
+  if (currentRunPhase === "finishing" || isTerminalRunPhase(currentRunPhase)) {
     return currentRunPhase;
   }
 

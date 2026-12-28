@@ -9,6 +9,7 @@ const TOP_LEVEL_COMMANDS = [
   "completion",
   "help",
   "version",
+  "repo",
 ] as const;
 
 const GLOBAL_OPTIONS = [
@@ -51,6 +52,8 @@ const COMMAND_OPTIONS: Record<string, readonly string[]> = {
   ],
   "agent:project": ["add", "list", "remove"],
   completion: ["bash", "zsh", "fish"],
+  repo: ["explain"],
+  "repo:explain": ["--file", ...GLOBAL_OPTIONS],
   workflow: ["init", "validate", "preview"],
   "workflow:init": [
     "--non-interactive",
@@ -131,6 +134,7 @@ function renderBashCasePatterns(): string {
         }
         if (
           command === "workflow" ||
+          command === "repo" ||
           command === "project" ||
           command === "config"
         ) {
@@ -174,6 +178,10 @@ function renderFishLines(): string {
       `complete -c gh-symphony -f -n '__fish_seen_subcommand_from workflow' -a '${subcommand}'`
     );
   }
+
+  lines.push(
+    "complete -c gh-symphony -f -n '__fish_seen_subcommand_from repo' -a 'explain'"
+  );
 
   for (const shell of COMMAND_OPTIONS.completion ?? []) {
     lines.push(
@@ -271,7 +279,7 @@ _gh_symphony_completion() {
     return
   fi
 
-  if [[ "\${path}" == "agent" || "\${path}" == "workflow" || "\${path}" == "project" || "\${path}" == "config" || "\${path}" == "completion" ]]; then
+  if [[ "\${path}" == "agent" || "\${path}" == "workflow" || "\${path}" == "repo" || "\${path}" == "project" || "\${path}" == "config" || "\${path}" == "completion" ]]; then
     if [[ -n "\${GH_SYMPHONY_SUBCOMMAND}" ]]; then
       path="\${path}:\${GH_SYMPHONY_SUBCOMMAND}"
     fi
