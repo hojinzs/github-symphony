@@ -335,6 +335,20 @@ done
 test -f /tmp/retry-stopped || { cat /tmp/retry.log; exit 1; }
 kill -KILL "$retry_pid"
 wait "$retry_pid" || true
+# Replay the same queue with the exhausted run already committed.
+cp -R "$CONFIG_DIR-retry" "$CONFIG_DIR-exhausted"
+exhausted=$(find "$CONFIG_DIR-exhausted/projects" -name run.json -print -quit)
+jq ".status = \"suppressed\" | .nextRetryAt = null | .retryKind = null |
+  .lastError = \"Run suppressed: max_failure_retries_exceeded. failureRetryCount=10. maxFailureRetries=10.\"" \
+  "$exhausted" > /tmp/exhausted.json
+mv /tmp/exhausted.json "$exhausted"
+(cd "$retry" && unset STUB_SCENARIO && GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/tmp/retry-issues.json \
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-exhausted" project start --once)
+echo "reached: exhausted retry released without another worker"
+jq -e "length == 1 and .[0].state == \"released\" and .[0].currentRunId == null and
+  .[0].retryEntry == null and .[0].failureRetryCount == 10" "$CONFIG_DIR-exhausted"/projects/*/issues.json
+test "$(find "$CONFIG_DIR-exhausted" -name worker.log | wc -l)" -eq 1
+
 
 # Stop the continuation after startup, then let the same attempt finish.
 sed -i "s/STUB_SCENARIO=retry-attempt/STUB_SCENARIO=stall/" "$retry/.env"

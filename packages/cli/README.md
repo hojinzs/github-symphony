@@ -15,13 +15,14 @@ Every removed `repo` subcommand exits non-zero. Start the project explicitly:
 gh-symphony project start --project-dir /path/to/project
 ```
 
-After upgrading, restart daemonized projects so their process command line uses
-`project start` rather than the legacy `repo start`. A daemon started by an
+Stop daemonized projects before installing the new CLI. After installation,
+start them with `project start`. A daemon started by an
 older CLI can still be stopped safely with the new project command, even when
 its saved process identity differs from the platform-reported command line:
 
 ```bash
 gh-symphony project stop --project-dir /path/to/project
+# Install the new CLI here.
 gh-symphony project start --daemon --project-dir /path/to/project
 ```
 
@@ -159,6 +160,8 @@ The detector is language-agnostic by default:
 Examples of generated validation guidance include `make test`, `just build`, `uv run pytest`, `poetry run pytest`, `go test ./...`, and `cargo test` when those commands are the clearest repository entry points. If the repository exposes conflicting signals, the CLI keeps the generic fallback instead of guessing.
 
 ### Customizing Agent Behavior
+
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
 
 Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
@@ -443,7 +446,7 @@ A workspace refresh warning identifies unreadable GitHub issues by issue number 
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
-If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
+If `gh-symphony project status` reports a Codex usage limit, Codex dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 
@@ -732,12 +735,15 @@ gh-symphony agent setup --help
 
 Help is available on each command group and leaf. `--version` and `version`
 report the installed package version; source-built features may precede the
-published npm release. After upgrading, check that version and restart existing
-daemons as described in the [CLI migration note](#repository-command-migration).
+published npm release. **Stop project daemons before installing the upgrade.**
+Older daemons omit `SYMPHONY_RUNTIME_PROFILE`, so new workers fail to start even
+for workflows without profiles. Check the installed version and start the daemons
+again as described in the [CLI migration note](#repository-command-migration).
 
-If a daemon stops while restarting a queued retry, the next start resumes it
-without counting the interruption as a failure. This also recovers retries
-left stuck by earlier versions. You can leave the issue in its current state.
+If the daemon stops during a queued retry, the next start resumes eligible
+retries. Time offline before worker launch does not count toward execution
+time. An exhausted retry releases its slot and stays stopped until a
+qualifying tracker state change resets the failure budget.
 
 ```text
 gh-symphony

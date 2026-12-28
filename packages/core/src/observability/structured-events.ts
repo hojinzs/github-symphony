@@ -73,6 +73,9 @@ export type TrackerTransitionCommentEvent = {
 export type RunDispatchedEvent = {
   at: string;
   event: "run-dispatched";
+  runtimeProfile?: string;
+  runtimeKind?: import("../workflow/config.js").WorkflowRuntimeKind;
+  model?: string | null;
   projectId: string;
   issueIdentifier: string;
   issueState?: string;

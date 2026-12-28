@@ -9488,7 +9488,7 @@ Prefer focused changes.
     );
   });
 
-  it("renders the persisted attempt when restarting a continuation", async () => {
+  it("resolves the current profile and renders the persisted attempt when restarting a continuation", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-retry-attempt-prompt-")
@@ -9497,7 +9497,30 @@ Prefer focused changes.
       tempRoot,
       "acme",
       "platform",
-      { rawWorkflow: createReadyStateWorkflow("retry_attempt={{ attempt }}\n") }
+      {
+        rawWorkflow: createReadyStateWorkflow("retry_attempt={{ attempt }}\n")
+          .replace(
+            "active_states:\n    - Ready",
+            "active_states: [Ready, In progress]"
+          )
+          .replace(
+            "agent:",
+            `runtime:
+  kind: codex-app-server
+  model: implementation
+runtimes:
+  plan:
+    kind: claude-print
+    command: claude-plan
+    model: sonnet
+    timeouts:
+      read_timeout_ms: 7001
+      turn_timeout_ms: 8001
+agent:
+  runtime_by_state:
+    Ready: plan`
+          ),
+      }
     );
     const store = new OrchestratorFsStore(tempRoot);
     const projectConfig = createProjectConfig(tempRoot, repository);
@@ -9516,6 +9539,7 @@ Prefer focused changes.
       return worker;
     });
     let now = new Date("2026-03-08T00:00:00.000Z");
+    let state = "Ready";
     const service = new OrchestratorService(store, projectConfig, {
       fetchImpl: vi.fn(async (_url, init) => {
         const query = JSON.parse(String(init?.body)).query as string;
@@ -9523,13 +9547,13 @@ Prefer focused changes.
           return new Response(
             JSON.stringify({
               data: {
-                nodes: [makeTrackerIssueStateLookupNode(repository, "Ready")],
+                nodes: [makeTrackerIssueStateLookupNode(repository, state)],
               },
             }),
             { headers: { "content-type": "application/json" } }
           );
         }
-        return createTrackerResponseWithState(repository, "Ready") as Response;
+        return createTrackerResponseWithState(repository, state) as Response;
       }) as never,
       spawnImpl: spawnImpl as never,
       isProcessRunning,
@@ -9537,15 +9561,56 @@ Prefer focused changes.
     });
 
     await service.runOnce();
+    expect(spawnImpl.mock.calls[0]?.[2]?.env).toMatchObject({
+      SYMPHONY_RUNTIME_PROFILE: "plan",
+      SYMPHONY_AGENT_COMMAND: "claude-plan",
+      SYMPHONY_READ_TIMEOUT_MS: "7001",
+      SYMPHONY_TURN_TIMEOUT_MS: "8001",
+    });
+    const [initial] = await store.loadAllRuns();
+    const snapshot = {
+      runtimeProfile: "plan",
+      runtimeKind: "claude-print",
+      model: "sonnet",
+    };
+    async function expectDispatch(runId: string, metadata: typeof snapshot) {
+      expect(await store.loadRun(runId)).toMatchObject(metadata);
+      const events = await readFile(
+        join(store.runDir(runId, projectConfig.projectId), "events.ndjson"),
+        "utf8"
+      );
+      expect(
+        events
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toContainEqual(
+        expect.objectContaining({ event: "run-dispatched", ...metadata })
+      );
+    }
+    await expectDispatch(initial!.runId, snapshot);
     workers[0]?.emit("close", 0, null);
     await service.runOnce();
 
+    state = "In progress";
     now = new Date("2026-03-08T00:00:01.000Z");
     await service.runOnce();
 
     const retryWorkerEnv = spawnImpl.mock.calls[1]?.[2]?.env as
       | Record<string, string>
       | undefined;
+    expect(retryWorkerEnv).toMatchObject({
+      SYMPHONY_RUNTIME_PROFILE: "default",
+      SYMPHONY_AGENT_COMMAND: "codex app-server",
+      SYMPHONY_READ_TIMEOUT_MS: "5000",
+      SYMPHONY_TURN_TIMEOUT_MS: "3600000",
+    });
+    expect(await store.loadRun(initial!.runId)).toMatchObject(snapshot);
+    await expectDispatch(retryWorkerEnv!.SYMPHONY_RUN_ID!, {
+      runtimeProfile: "default",
+      runtimeKind: "codex-app-server",
+      model: "implementation",
+    });
     expect(retryWorkerEnv?.SYMPHONY_RENDERED_PROMPT).toContain(
       "retry_attempt=1"
     );
@@ -10186,6 +10251,12 @@ Prefer focused changes.
       | undefined;
 
     expect(result.summary.dispatched).toBe(1);
+    expect(workerEnv?.SYMPHONY_RUNTIME_PROFILE).toBe("default");
+    expect((await store.loadAllRuns())[0]).toMatchObject({
+      runtimeProfile: "default",
+      runtimeKind: "codex-app-server",
+      model: null,
+    });
     expect(workerEnv?.SYMPHONY_AGENT_COMMAND).toBe("codex --model gpt-5");
     expect(workerEnv?.SYMPHONY_WORKFLOW_PATH).toBe(
       join(
@@ -10355,6 +10426,100 @@ Prefer focused changes.
     expect(updatedRun?.nextRetryAt).toBe("2026-03-08T00:00:07.000Z");
     expect(updatedRun?.retryKind).toBe("failure");
   });
+
+  it.each([
+    ["claude-print", "codex-app-server", false],
+    ["custom", "codex-app-server", false],
+    ["codex-app-server", "claude-print", true],
+  ] as const)(
+    "keeps non-Codex dispatch and retries running during a Codex pause (default %s, profile %s, mapped %s)",
+    async (kind, profile, mapped) => {
+      process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+      const root = await mkdtemp(join(tmpdir(), "profile-pause-"));
+      const repository = await createRepositoryFixture(
+        root,
+        "acme",
+        "platform",
+        {
+          rawWorkflow: createReadyStateWorkflow()
+            .replace(
+              "active_states:\n    - Ready",
+              "active_states: [Ready, In progress]"
+            )
+            .replace(
+              "agent:",
+              `runtime:
+  kind: ${kind}
+  command: default-agent
+runtimes:
+  alternate:
+    kind: ${profile}
+    command: alternate-agent
+agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
+            ),
+        }
+      );
+      const store = new OrchestratorFsStore(root);
+      const config = createProjectConfig(root, repository);
+      await store.saveProjectConfig(config);
+      let now = Date.now();
+      let state = "Ready";
+      const spawnImpl = vi.fn(() =>
+        Object.assign(new EventEmitter(), { pid: 4310, unref: vi.fn() })
+      );
+      const service = new OrchestratorService(store, config, {
+        now: () => new Date(now),
+        spawnImpl: spawnImpl as never,
+        isProcessRunning: () => false,
+        fetchImpl: vi.fn(async (_url, init) => {
+          if (
+            JSON.parse(String(init?.body)).query.includes(
+              "query IssueStatesByIds"
+            )
+          ) {
+            return Response.json({
+              data: {
+                nodes: [makeTrackerIssueStateLookupNode(repository, state)],
+              },
+            });
+          }
+          return createTrackerResponseWithState(repository, state) as Response;
+        }) as never,
+      });
+      const pause = service["codexPause"]();
+      await pause.pause(now, null);
+      const success = vi.spyOn(UsagePause.prototype, "succeeded");
+      await service.runOnce();
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      const [run] = await store.loadAllRuns();
+      const stamp = new Date(now).toISOString();
+      await service["applyWorkerChannelEvent"](run!.runId, {
+        type: "turn_completed",
+        issueId: run!.issueId,
+        startedAt: stamp,
+        completedAt: stamp,
+        durationMs: 0,
+        threadId: null,
+        turnId: null,
+        turnCount: 1,
+        sessionId: null,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      });
+      spawnImpl.mock.results[0]!.value.emit("close", 0, null);
+      await service.runOnce();
+      expect(success).not.toHaveBeenCalled();
+      now += 1000;
+      if (mapped) {
+        state = "In progress";
+        await service.runOnce();
+        expect(spawnImpl).toHaveBeenCalledTimes(1);
+        state = "Ready";
+      }
+      await service.runOnce();
+      expect(spawnImpl).toHaveBeenCalledTimes(2);
+      expect(await pause.waiting(now)).toBe(true);
+    }
+  );
 
   it("pauses fresh and retry dispatch on usage exhaustion without spending the remaining failure", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
@@ -11744,6 +11909,7 @@ Prefer focused changes.
     options: {
       processId?: number | null;
       maxFailureRetries?: number;
+      maxConcurrentAgents?: number;
       killImpl?: () => void;
       isProcessRunning?: (pid: number) => boolean;
     } = {}
@@ -11758,6 +11924,7 @@ Prefer focused changes.
       "acme",
       "platform",
       {
+        maxConcurrentAgents: options.maxConcurrentAgents,
         retryBaseDelayMs: 7000,
         maxFailureRetries: options.maxFailureRetries,
         retryMaxDelayMs: 7000,
@@ -12337,6 +12504,153 @@ Prefer focused changes.
       },
     ]);
   });
+
+  it("releases an exhausted retry owner on restart and rearms only after a state change", async () => {
+    const {
+      store,
+      service,
+      projectConfig,
+      fetchImpl,
+      spawnImpl,
+      advanceToRetryDue,
+    } = await createSuccessfulFinalizationFixture("Todo", {
+      maxFailureRetries: 1,
+      maxConcurrentAgents: 1,
+    });
+    await service.runOnce();
+    advanceToRetryDue();
+    const queue = vi.spyOn(store, "saveProjectIssueOrchestrations");
+    const save = store.saveRun.bind(store);
+    const writes = vi
+      .spyOn(store, "saveRun")
+      .mockImplementation(async (run) => {
+        await save(run);
+        if (run.status === "suppressed") queue.mockResolvedValue(undefined);
+      });
+    const hook = vi
+      .spyOn(coreModule, "executeWorkspaceHook")
+      .mockRejectedValue(new Error("hook failed"));
+    await service.runOnce();
+    hook.mockRestore();
+    writes.mockRestore();
+    queue.mockRestore();
+    const exhausted = (await store.loadRun("run-1"))!;
+    expect(exhausted.status).toBe("suppressed");
+    const records = () => store.loadProjectIssueOrchestrations("tenant-1");
+    expect(await records()).toMatchObject([
+      { state: "retry_queued", currentRunId: "run-1" },
+    ]);
+    const restarted = new OrchestratorService(store, projectConfig, {
+      spawnImpl: spawnImpl as never,
+      fetchImpl,
+      now: () => new Date(exhausted.updatedAt),
+    });
+    await restarted.recover();
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(await records()).toMatchObject([
+      {
+        state: "released",
+        currentRunId: null,
+        retryEntry: null,
+        failureRetryCount: 1,
+        failureRetrySuppressedState: "Todo",
+      },
+    ]);
+    expect((await store.loadRun("run-1"))?.status).toBe("suppressed");
+    fetchImpl.mockResolvedValue(
+      createTrackerResponseWithState(exhausted.repository, "In Progress")
+    );
+    expect((await restarted.runOnce()).summary.dispatched).toBe(1);
+    expect(await records()).toMatchObject([
+      {
+        state: "running",
+        failureRetryCount: 0,
+        failureRetrySuppressedState: null,
+      },
+    ]);
+  });
+
+  it.each(["current", "legacy"])(
+    "excludes pre-launch downtime from a %s retry dispatched without a current run",
+    async (version) => {
+      const {
+        store,
+        service,
+        projectConfig,
+        fetchImpl,
+        spawnImpl,
+        advanceToRetryDue,
+      } = await createSuccessfulFinalizationFixture("Todo", {
+        maxConcurrentAgents: 1,
+      });
+      await service.runOnce();
+      advanceToRetryDue();
+      const queued = (await store.loadRun("run-1"))!;
+      const [record] = await store.loadProjectIssueOrchestrations("tenant-1");
+      await store.saveRun({
+        ...queued,
+        status: "failed",
+        cumulativeRuntimeMs: 2500,
+        nextRetryAt: null,
+        retryKind: null,
+        lastError: "Run restart failed: hook failed",
+      });
+      await store.saveProjectIssueOrchestrations("tenant-1", [
+        {
+          ...record!,
+          currentRunId: null,
+          failureRetryCount: 1,
+          retryEntry: {
+            ...record!.retryEntry!,
+            attempt: 2,
+            error: "hook failed",
+          },
+        },
+      ]);
+      // Freeze both files at the last write before worker launch.
+      const writes = vi.spyOn(store, "saveRun");
+      const queue = vi.spyOn(store, "saveProjectIssueOrchestrations");
+      spawnImpl.mockImplementationOnce(() => {
+        writes.mockResolvedValue(undefined);
+        queue.mockResolvedValue(undefined);
+        throw new Error("interrupted before launch");
+      });
+      await service.runOnce();
+      writes.mockRestore();
+      queue.mockRestore();
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      const prepared = (await store.loadRun(owner!.currentRunId!))!;
+      expect(prepared).toMatchObject({
+        runPhase: "preparing_workspace",
+        processId: null,
+        attempt: 2,
+        cumulativeRuntimeMs: 2500,
+      });
+      expect(prepared.startedAt).toBeNull();
+      if (version === "legacy") {
+        await store.saveRun({
+          ...prepared,
+          status: "running",
+          nextRetryAt: null,
+          retryKind: null,
+          startedAt: prepared.createdAt,
+        });
+      }
+      const restarted = new OrchestratorService(store, projectConfig, {
+        spawnImpl: spawnImpl as never,
+        fetchImpl,
+        now: () => new Date(Date.parse(prepared.updatedAt) + 3600000),
+      });
+      await restarted.recover();
+      const runs = await store.loadRuns({ projectId: "tenant-1" });
+      expect(
+        runs.filter(
+          (run) => run.status === "retrying" || run.status === "running"
+        )
+      ).toMatchObject([{ cumulativeRuntimeMs: 2500 }]);
+    }
+  );
 
   it.each(["released", "active successor", "suppressed"])(
     "does not restore an interrupted retry with %s",
