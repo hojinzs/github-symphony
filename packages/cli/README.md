@@ -736,9 +736,10 @@ Older daemons omit `SYMPHONY_RUNTIME_PROFILE`, so new workers fail to start even
 for workflows without profiles. Check the installed version and start the daemons
 again as described in the [CLI migration note](#repository-command-migration).
 
-If a daemon stops while restarting a queued retry, the next start resumes it
-without counting the interruption as a failure. This also recovers retries
-left stuck by earlier versions. You can leave the issue in its current state.
+If the daemon stops during a queued retry, the next start resumes eligible
+retries. Time offline before worker launch does not count toward execution
+time. An exhausted retry releases its slot and stays stopped until a
+qualifying tracker state change resets the failure budget.
 
 ```text
 gh-symphony
