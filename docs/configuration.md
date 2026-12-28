@@ -1280,8 +1280,16 @@ Exporter auth references must use distinct names from agent, tracker, and reserv
 child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
 every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
 and `doctor` reject a shared name before OTLP value resolution,
-even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
-need no exporter values for ownership checks or stripping. Existing agent and
+even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. The check covers
+implicit runtime credentials as well as explicit names. For example, declaring
+a Claude profile reserves `CLAUDE_CODE_OAUTH_TOKEN` and `AWS_SECRET_ACCESS_KEY`.
+A Codex-only workflow can still use those names for export if no other owner
+reserves them. Use a dedicated exporter variable to avoid conflicts when adding
+profiles. Diagnostics identify the header field (for example,
+`observability.otlp.logs.headers`) and the owning runtime profile without
+displaying credential values. `workflow validate` skips this ownership check.
+
+Disabled policies need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no
 credential broker and does not activate network export.
 

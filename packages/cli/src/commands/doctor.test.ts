@@ -491,6 +491,8 @@ describe("runDoctorDiagnostics", () => {
     "OPENAI_API_KEY",
     "CUSTOM_AGENT_AUTH",
     "PROFILE_AUTH",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_PROJECT",
     "GITHUB_GRAPHQL_TOKEN",
   ];
   it.each(sharedCredentials)(
@@ -507,7 +509,7 @@ describe("runDoctorDiagnostics", () => {
 tracker:
   kind: github-project
 runtime:
-  kind: custom
+  kind: codex-app-server
   command: fake-agent
   auth:
     env: CUSTOM_AGENT_AUTH
@@ -517,6 +519,8 @@ runtimes:
     command: reviewer
     auth:
       env: PROFILE_AUTH
+  writer:
+    kind: claude-print
 observability:
   otlp:
     enabled: true
@@ -551,6 +555,14 @@ Work.
       expect(report.checks.find((check) => check.id === "otlp")?.status).toBe(
         "fail"
       );
+      if (name === "CLAUDE_CODE_OAUTH_TOKEN" || name === "OPENAI_PROJECT") {
+        const owner = name === "OPENAI_PROJECT" ? "default" : "writer";
+        expect(
+          report.checks.find((check) => check.id === "otlp")?.remediation
+        ).toContain(
+          `observability.otlp.headers conflicts with runtime profile "${owner}"`
+        );
+      }
       expect(request).not.toHaveBeenCalled();
       expect(JSON.stringify(report)).not.toContain("private-export-sentinel");
       vi.unstubAllEnvs();
