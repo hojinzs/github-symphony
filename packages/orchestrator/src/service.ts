@@ -354,6 +354,16 @@ function parseTimestampMs(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function claimsGlobalSlot(record: IssueOrchestrationRecord): boolean {
+  if (record.state === "retry_queued") {
+    return (
+      record.currentRunId !== null &&
+      record.holdReason !== "runtime_concurrency_limit"
+    );
+  }
+  return isIssueOrchestrationClaimedState(record.state);
+}
+
 function isDueRetryReservation(
   record: IssueOrchestrationRecord,
   now: Date
@@ -1992,11 +2002,7 @@ export class OrchestratorService {
       );
       this.rememberTrackerRateLimits(tenant.projectId, trackerRateLimits);
       const concurrency = await this.getProjectConcurrency(tenant);
-      const currentlyActive = issueRecords.filter(
-        (record) =>
-          isIssueOrchestrationClaimedState(record.state) &&
-          (record.state !== "retry_queued" || record.currentRunId !== null)
-      ).length;
+      const currentlyActive = issueRecords.filter(claimsGlobalSlot).length;
       const availableSlots = Math.max(0, concurrency - currentlyActive);
       const expiredConvergenceLocks = new Map<string, OrchestratorRunRecord>();
 
@@ -4693,6 +4699,12 @@ export class OrchestratorService {
           tenant.projectId + "/" + run.issueId
         ))
       ) {
+        const reservation = issueRecords.find(
+          (record) => record.currentRunId === run.runId
+        );
+        if (reservation?.holdReason === "runtime_concurrency_limit") {
+          delete reservation.holdReason;
+        }
         return { issueRecords, recovered: false };
       }
 
@@ -6684,9 +6696,7 @@ export class OrchestratorService {
     const concurrency = await this.getProjectConcurrency(tenant);
     const claimed = issueRecords.filter(
       (record) =>
-        isIssueOrchestrationClaimedState(record.state) &&
-        (record.state !== "retry_queued" || record.currentRunId !== null) &&
-        !isDueRetryReservation(record, now)
+        claimsGlobalSlot(record) && !isDueRetryReservation(record, now)
     ).length;
     // Due reservations are intentionally excluded above, so retry fire normally
     // reaches this as false. Keep the self-claim guard for any future caller
@@ -6695,7 +6705,7 @@ export class OrchestratorService {
     const retryAlreadyClaimsSlot = issueRecords.some(
       (record) =>
         record.currentRunId === run.runId &&
-        isIssueOrchestrationClaimedState(record.state) &&
+        claimsGlobalSlot(record) &&
         !isDueRetryReservation(record, now)
     );
     return claimed + (retryAlreadyClaimsSlot ? 0 : 1) <= concurrency;

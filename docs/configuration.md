@@ -216,7 +216,7 @@ Each dispatch, including a retry or restart, selects a profile from the issue's
 current state using `agent.runtime_by_state`. The choice stays fixed for that
 run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 `codex` settings. The example below runs `plan` for Ready and `default` for
-In progress. Per-profile concurrency limits are validated but not enforced yet.
+In progress.
 
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so

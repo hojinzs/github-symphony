@@ -9540,7 +9540,7 @@ Prefer focused changes.
     );
   });
 
-  it("postpones a continuation until its new runtime has capacity", async () => {
+  async function setupRuntimeHeldContinuation(concurrency: number) {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(join(tmpdir(), "runtime-retry-"));
     const repository = await createRepositoryFixture(
@@ -9569,6 +9569,7 @@ Prefer focused changes.
       return worker;
     });
     const service = new OrchestratorService(store, config, {
+      concurrency,
       fetchImpl: vi.fn(async (_url, init) => {
         if (
           JSON.parse(String(init.body)).query.includes("query IssueStatesByIds")
@@ -9614,9 +9615,45 @@ Prefer focused changes.
     expect(await store.loadRun(initial.runId)).toMatchObject({
       retryPostponed: { reason: "no available runtime slots" },
     });
-    items[1]!.state = "Done";
-    workers[1]!.emit("close", 0, null);
-    now = new Date(now.getTime() + 2000);
+    function releaseRuntime() {
+      items[1]!.state = "Done";
+      workers[1]!.emit("close", 0, null);
+      now = new Date(now.getTime() + 2000);
+    }
+    return { service, store, items, readIssue, queued, releaseRuntime };
+  }
+
+  it("dispatches another profile while a runtime-held retry owns its issue", async () => {
+    const { service, store, items, readIssue } =
+      await setupRuntimeHeldContinuation(2);
+    // The held retry still owns its issue, but the second global slot is free.
+    items.push({
+      id: "issue-3",
+      identifier: "acme/platform#3",
+      state: "Ready",
+    });
+    await service.runOnce();
+    expect(await store.loadAllRuns()).toContainEqual(
+      expect.objectContaining({ issueId: "issue-3", runtimeProfile: "plan" })
+    );
+    expect((await readIssue()).holdReason).toBe("runtime_concurrency_limit");
+  });
+
+  it("clears the runtime hold when a Codex pause takes over", async () => {
+    const { service, readIssue, releaseRuntime } =
+      await setupRuntimeHeldContinuation(3);
+    releaseRuntime();
+    vi.spyOn(UsagePause.prototype, "allow").mockResolvedValue(false);
+    await service.runOnce();
+    const paused = await readIssue();
+    expect(paused.state).toBe("retry_queued");
+    expect(paused.holdReason).toBeUndefined();
+  });
+
+  it("postpones a continuation until its new runtime has capacity", async () => {
+    const { service, store, readIssue, queued, releaseRuntime } =
+      await setupRuntimeHeldContinuation(3);
+    releaseRuntime();
     await service.runOnce();
     const resumed = await readIssue();
     expect(resumed.state).toBe("running");
