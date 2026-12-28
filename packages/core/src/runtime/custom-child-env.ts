@@ -22,6 +22,7 @@ export const AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES = [
   "SYMPHONY_ISSUE_IDENTIFIER",
   "SYMPHONY_ISSUE_STATE",
   "SYMPHONY_TRACKER_KIND",
+  "SYMPHONY_WORKER_SOCKET",
   "TARGET_REPOSITORY_CLONE_URL",
   "TARGET_REPOSITORY_NAME",
   "TARGET_REPOSITORY_OWNER",
@@ -98,12 +99,21 @@ export function isAgentChildCredentialEnvironmentName(name: string): boolean {
   );
 }
 
+const agentContextNames = new Set<string>(
+  AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES
+);
+
+function isWorkerOnlyEnvironmentName(name: string): boolean {
+  return /^SYMPHONY_/i.test(name) && !agentContextNames.has(name);
+}
+
 export function isCustomRuntimeReservedAuthEnvironmentName(
   name: string,
   environment: NodeJS.ProcessEnv,
   trackerSecretEnvironmentNames: readonly string[] = []
 ): boolean {
   return (
+    isWorkerOnlyEnvironmentName(name) ||
     isAgentChildCredentialEnvironmentName(name) ||
     CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES.includes(
       name as (typeof CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES)[number]
@@ -212,7 +222,10 @@ export function stripCredentialEnvironmentForAgentChild(
   env: NodeJS.ProcessEnv
 ): void {
   for (const name of Object.keys(env)) {
-    if (isAgentChildCredentialEnvironmentName(name)) {
+    if (
+      isWorkerOnlyEnvironmentName(name) ||
+      isAgentChildCredentialEnvironmentName(name)
+    ) {
       delete env[name];
     }
   }
