@@ -1007,10 +1007,15 @@ non-secret run context. The allowlist is defined by
 | `TARGET_REPOSITORY_URL`       | Repository browser URL.                                        |
 
 The operator API reads `GH_SYMPHONY_HTTP_TOKEN` from the managed project’s
-`.env`, with the process environment taking precedence. All runtime profiles
-exclude this variable, including custom commands with environment inheritance.
-Claude binary lookup and `claude --version` receive only `PATH` and, on Windows,
-`SystemRoot` and `PATHEXT`. They receive no profile credentials.
+`.env`. After upgrading, an existing value becomes the live API token on
+restart. The process environment takes precedence, even when blank (which
+generates a random token). Write the value without quotes in `.env` because
+the parser preserves quote characters. Workers and all agent profiles exclude
+this variable, including custom commands with environment inheritance.
+
+Claude binary lookup and `claude --version` receive `PATH`, `HOME`, `VOLTA_HOME`
+and `ASDF_DATA_DIR` for executable and shim resolution. Windows also passes
+`USERPROFILE`, `SystemRoot` and `PATHEXT`. They receive no profile credentials.
 
 Only the listed `SYMPHONY_*` names pass through to agent processes, including
 on resumed turns and with custom `inherit_environment: true`. This keeps

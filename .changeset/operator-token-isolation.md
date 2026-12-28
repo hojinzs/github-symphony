@@ -2,4 +2,4 @@
 "@gh-symphony/cli": patch
 ---
 
-Use the managed project's `GH_SYMPHONY_HTTP_TOKEN` for the operator API and keep it out of all agent environments. Claude version checks no longer inherit profile credentials (#1221).
+An existing `GH_SYMPHONY_HTTP_TOKEN` in the managed project's `.env` now authenticates the operator API on restart unless overridden by the process environment. Workers and agents no longer inherit it. Claude version checks retain Volta and asdf paths while excluding profile credentials (#1221).

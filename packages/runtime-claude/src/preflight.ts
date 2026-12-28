@@ -151,8 +151,15 @@ function checkClaudeBinary(
 ): ClaudePreflightCheck {
   const executable = resolveExecutableCommand(command, cwd);
   try {
-    const env: NodeJS.ProcessEnv = { PATH: process.env.PATH };
+    // Version-manager shims resolve the installed CLI relative to these paths.
+    const env: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      VOLTA_HOME: process.env.VOLTA_HOME,
+      ASDF_DATA_DIR: process.env.ASDF_DATA_DIR,
+    };
     if (deps.platform === "win32") {
+      env.USERPROFILE = process.env.USERPROFILE;
       env.SystemRoot = process.env.SystemRoot;
       env.PATHEXT = process.env.PATHEXT;
     }

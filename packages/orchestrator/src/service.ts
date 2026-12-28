@@ -4104,6 +4104,7 @@ export class OrchestratorService {
       projectEnvironment,
       workflow.workflow
     );
+    delete workerEnvironment.GH_SYMPHONY_HTTP_TOKEN;
     const environmentDigest = digestEnvironment(projectEnvironment);
     const buildRunRecord = (
       processId: number | null,
