@@ -6,6 +6,7 @@ import {
 } from "./observability/lifecycle.js";
 import type { ProjectResourceIdentity } from "./observability/resource.js";
 import { resolveProjectResourceAttributes } from "./observability/resource-validation.js";
+import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createWriteStream, mkdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -20,6 +21,7 @@ import {
   DEFAULT_WORKFLOW_LIFECYCLE,
   FAILURE_RETRY_REARM_HINT,
   MAX_FAILURE_RETRIES_EXCEEDED_REASON,
+  MAX_TRACKER_RATE_LIMIT_WAIT_MS,
   NonRetryableTrackerAdapterError,
   TrackerRateLimitError,
   assertIssueOrchestrationTransition,
@@ -56,6 +58,8 @@ import {
   resolveOtlpConfiguration,
   type WorkflowDefinition,
   resolveWorkflowExecutionPhase,
+  resolveRuntimeByProfile,
+  resolveRuntimeForState,
   resolveWorkflowRuntimeCommand,
   resolveWorkflowRuntimeTimeouts,
   resolveIssueWorkspaceDirectory,
@@ -99,7 +103,10 @@ import {
   readGitCurrentBranch,
   renderIssueBranchName,
 } from "./git.js";
-import { excludeRuntimeSkillsFromGit, injectLayeredSkills } from "./skills.js";
+import {
+  injectLayeredSkills,
+  resolveRuntimeSkillsDirectories,
+} from "./skills.js";
 import {
   inspectWorkflowSourceIdentity,
   resolveWorkflowRepositoryDirectory,
@@ -218,6 +225,11 @@ function formatFatalHookError(result: HookResult): string {
       : 'after_create hook skipped: configure "hooks.after_create" to populate fresh workspaces';
   }
   return `${result.kind} hook ${result.outcome}: ${result.error ?? "unknown hook failure"}`;
+}
+
+// Legacy workflows and run records omit the runtime kind and use Codex.
+function usesCodex(kind: OrchestratorRunRecord["runtimeKind"]): boolean {
+  return kind === undefined || kind === "codex-app-server";
 }
 
 export function clampPollInterval(intervalMs: number): number {
@@ -443,6 +455,10 @@ function assertIssueWorkspaceRootIsOutsideRepository(
   );
 }
 
+const RESTART_FAILURE_PREFIX = "Run restart failed: ";
+const SPAWN_FAILURE_PREFIX = "Worker spawn failed: ";
+const SUPERSEDED_RETRY = "Superseded by recovered run.";
+
 class RestartRunFailure extends Error {
   constructor(
     readonly originalError: unknown,
@@ -516,14 +532,16 @@ export class OrchestratorService {
   // separate from reconciliation so polling and dispatch are not blocked.
   private trackerStatePromise: Promise<void> = Promise.resolve();
   private readonly runWrites = new Map<string, Promise<void>>();
-  // Only snapshots taken by the current serialized operation can predate
-  // these confirmations. Subsequent operations load them from the store.
-  private readonly progressDuringReconcile = new Map<
+  // Only snapshots from this serialized operation can predate these writes.
+  private readonly diagnosticsDuringReconcile = new Map<
     string,
-    Pick<
-      OrchestratorRunRecord,
-      "trackerProgressConfirmedAt" | "trackerProgressConfirmedState"
-    >
+    {
+      latest: OrchestratorRunRecord;
+      prior: Pick<
+        OrchestratorRunRecord,
+        "lastError" | "lastEvent" | "lastEventAt" | "unpublishedWorktree"
+      >[];
+    }
   >();
   private reconcileRequested = false;
   private workerOrchestratorUrl: string | null = null;
@@ -718,7 +736,6 @@ export class OrchestratorService {
       : null;
     await this.persistAssignedBranchPublishResult(run, {
       lastEvent: "assigned-branch-published",
-      lastError: run.lastError ?? null,
       unpublishedWorktree,
     });
     return {
@@ -733,20 +750,30 @@ export class OrchestratorService {
 
   private async persistAssignedBranchPublishResult(
     run: OrchestratorRunRecord,
-    result: Pick<OrchestratorRunRecord, "lastEvent" | "lastError"> &
-      Pick<Partial<OrchestratorRunRecord>, "unpublishedWorktree">
+    result: Pick<OrchestratorRunRecord, "lastEvent"> &
+      Pick<Partial<OrchestratorRunRecord>, "lastError" | "unpublishedWorktree">
   ): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
       const latest =
         (await this.store.loadRun(run.runId, this.projectConfig.projectId)) ??
         run;
-      const now = this.now().toISOString();
-      await this.store.saveRun({
+      const now = this.now();
+      const published = {
         ...latest,
         ...result,
-        updatedAt: now,
-        lastEventAt: now,
-      });
+        lastError:
+          result.lastError ??
+          (isGitTransportFailure(latest) ? null : latest.lastError),
+        updatedAt: now.toISOString(),
+        lastEventAt: now.toISOString(),
+      };
+      await this.saveRunDiagnostics(latest, published);
+      await this.recordGitTransportWorkspaceState(
+        this.projectConfig,
+        published,
+        now,
+        result.lastEvent === "assigned-branch-published"
+      );
     });
   }
 
@@ -1005,9 +1032,10 @@ export class OrchestratorService {
                 : "tracker-state-read",
             lastEventAt: nowIso,
             rateLimits: result.rateLimits ?? latestRun.rateLimits ?? null,
-            lastError: result.ok
-              ? latestRun.lastError
-              : (result.error ?? latestRun.lastError),
+            lastError:
+              result.ok || isGitTransportFailure(latestRun)
+                ? latestRun.lastError
+                : (result.error ?? latestRun.lastError),
             trackerProgressConfirmedAt: recordConfirmedTrackerProgress
               ? nowIso
               : (latestRun.trackerProgressConfirmedAt ?? null),
@@ -1016,6 +1044,7 @@ export class OrchestratorService {
               : (latestRun.trackerProgressConfirmedState ?? null),
           };
           await this.persistTrackerStateDiagnostics(
+            latestRun,
             diagnosticRun,
             input.request,
             result
@@ -1047,9 +1076,11 @@ export class OrchestratorService {
             lastEvent: "tracker-transition-failed",
             lastEventAt: nowIso,
             rateLimits: rateLimits ?? latestRun.rateLimits ?? null,
-            lastError: result.error,
+            lastError: isGitTransportFailure(latestRun)
+              ? latestRun.lastError
+              : result.error,
           };
-          await this.store.saveRun(failedRun);
+          await this.saveRunDiagnostics(latestRun, failedRun);
           await this.appendTrackerStateEvent(failedRun, input.request, result);
         });
         return result;
@@ -1087,19 +1118,29 @@ export class OrchestratorService {
     });
   }
 
+  private async saveRunDiagnostics(
+    previous: OrchestratorRunRecord,
+    run: OrchestratorRunRecord
+  ): Promise<void> {
+    await this.store.saveRun(run);
+    const diagnostics = this.diagnosticsDuringReconcile.get(run.runId);
+    const prior = diagnostics?.prior ?? [];
+    const { lastError, lastEvent, lastEventAt, unpublishedWorktree } = previous;
+    prior.push({ lastError, lastEvent, lastEventAt, unpublishedWorktree });
+    this.diagnosticsDuringReconcile.set(run.runId, {
+      latest: run,
+      prior,
+    });
+  }
+
   private async persistTrackerStateDiagnostics(
+    previous: OrchestratorRunRecord,
     run: OrchestratorRunRecord,
     request: TrackerStateRequest,
     result: TrackerStateResult
   ): Promise<void> {
     try {
-      await this.store.saveRun(run);
-      if (run.trackerProgressConfirmedAt) {
-        this.progressDuringReconcile.set(run.runId, {
-          trackerProgressConfirmedAt: run.trackerProgressConfirmedAt,
-          trackerProgressConfirmedState: run.trackerProgressConfirmedState,
-        });
-      }
+      await this.saveRunDiagnostics(previous, run);
     } catch (error) {
       this.reportDiagnosticWriteFailure(run, "saveRun", error);
     }
@@ -1485,8 +1526,13 @@ export class OrchestratorService {
   }
 
   private dispatchPause(resolution: WorkflowResolution) {
-    const kind = resolution.workflow.runtime?.kind ?? "codex-app-server";
-    return kind === "codex-app-server" ? this.codexPause() : null;
+    const { runtime, runtimeProfiles } = resolution.workflow;
+    const hasCodex =
+      usesCodex(runtime?.kind) ||
+      Object.values(runtimeProfiles).some(
+        (profile) => profile.kind === "codex-app-server"
+      );
+    return hasCodex ? this.codexPause() : null;
   }
 
   private async reconcileProject(
@@ -1516,6 +1562,55 @@ export class OrchestratorService {
     const activeRuns = allRuns.filter((run) =>
       isActiveRunRecordStatus(run.status)
     );
+    // A crash can separate retiring a retry (or recording a restart
+    // failure) from committing its successor or updating the queue.
+    const activeIssues = new Set(activeRuns.map((run) => run.issueId));
+    const owners = new Map(
+      issueRecords.map((record) => [record.currentRunId, record])
+    );
+    for (const run of allRuns) {
+      const owner = owners.get(run.runId);
+      if (
+        run.status !== "failed" ||
+        owner?.issueId !== run.issueId ||
+        activeIssues.has(run.issueId)
+      ) {
+        continue;
+      }
+      // Before spawn the replacement owns the lease as running. Only a
+      // failed launch in this phase can stand in for a queued reservation.
+      const failedLaunch =
+        owner.state === "running" &&
+        run.runPhase === "preparing_workspace" &&
+        !run.processId &&
+        (run.lastError?.startsWith(RESTART_FAILURE_PREFIX) ||
+          run.lastError?.startsWith(SPAWN_FAILURE_PREFIX));
+      const reservation =
+        owner.state === "retry_queued" ? owner.retryEntry : null;
+      if (!reservation && !failedLaunch) {
+        continue;
+      }
+      const dueAt = reservation?.dueAt ?? now.toISOString();
+      const error = reservation?.error ?? null;
+      const restored: OrchestratorRunRecord = {
+        ...run,
+        status: "retrying",
+        startedAt: null,
+        nextRetryAt: dueAt,
+        retryKind: run.recovery
+          ? "recovery"
+          : error
+            ? "failure"
+            : "continuation",
+        lastError: error,
+      };
+      await this.saveLifecycleRun(restored);
+      this.writeStderr(
+        `[retry-restored] ${run.runId} owner=${owner.state} nextAt=${dueAt}`
+      );
+      activeRuns.push(restored);
+      activeIssues.add(run.issueId);
+    }
     issueRecords = await this.selectCurrentRunsForReconciliation(
       tenant,
       issueRecords,
@@ -2024,9 +2119,13 @@ export class OrchestratorService {
         }
         if (
           pause &&
+          usesCodex(
+            resolveRuntimeForState(workflowResolution.workflow, issue.state)
+              ?.runtime.kind
+          ) &&
           !(await pause.allow(now.getTime(), tenant.projectId + "/" + issue.id))
         ) {
-          break;
+          continue;
         }
         const failureRetryRearmed = this.isFailureRetryRearmedIssue(
           issue,
@@ -2113,7 +2212,7 @@ export class OrchestratorService {
             error instanceof Error
               ? error.message
               : this.formatErrorMessage(error);
-          const errorMessage = `Worker spawn failed: ${errorDetail}`;
+          const errorMessage = `${SPAWN_FAILURE_PREFIX}${errorDetail}`;
           lastError = errorMessage;
           const failedPreparedRun = preparedRun as OrchestratorRunRecord | null;
           const retryAttempt =
@@ -2216,18 +2315,7 @@ export class OrchestratorService {
           ...buildStructuredTrackerEventMetadata(tenant, trackerAdapter, issue),
           rateLimits: eventRateLimits,
         });
-        await this.store.appendRunEvent(run.runId, {
-          at: now.toISOString(),
-          event: "run-dispatched",
-          projectId: tenant.projectId,
-          issueIdentifier: issue.identifier,
-          issueId: run.issueId,
-          issueState: issue.state,
-          workflowRevision: (
-            await this.loadProjectWorkflow(tenant, issue.repository)
-          ).revision,
-          ...buildStructuredTrackerEventMetadata(tenant, trackerAdapter, issue),
-        });
+        await this.recordDispatch(tenant, trackerAdapter, issue, run, now);
         this.logVerbose(
           `[dispatch] Issue ${issue.identifier} → run ${run.runId}`
         );
@@ -2412,9 +2500,11 @@ export class OrchestratorService {
             updatedAt: now.toISOString(),
             nextRetryAt: null,
             retryKind: null,
-            lastError: null,
+            lastError: publicationFailure(activeRun),
           };
-          await this.saveLifecycleRun(completedRun);
+          // A forced stop can skip the worker's final sync. Preserve any
+          // merged failure, but completion alone cannot clear older evidence.
+          await this.saveLifecycleRun(completedRun, "completion");
           this.logVerbose(
             `[run-completed] ${completedRun.runId} status=${completedRun.status}`
           );
@@ -2932,9 +3022,73 @@ export class OrchestratorService {
     }
   }
 
-  private async saveLifecycleRun(run: OrchestratorRunRecord): Promise<void> {
+  private async saveLifecycleRun(
+    run: OrchestratorRunRecord,
+    publication?: "completion" | "worker-sync"
+  ): Promise<void> {
+    const save = async (record: OrchestratorRunRecord) => {
+      await this.store.saveRun(record);
+      if (
+        publication === "worker-sync" ||
+        (publication === "completion" && hasUnpublishedGitWork(record))
+      ) {
+        await this.recordGitTransportWorkspaceState(
+          this.projectConfig,
+          record,
+          this.now(),
+          publication === "worker-sync"
+        );
+      }
+    };
     await this.withRunWrite(run.runId, async () => {
-      await this.store.saveRun(this.withLatestProgress(run));
+      const diagnostics = this.diagnosticsDuringReconcile.get(run.runId);
+      if (!diagnostics) {
+        await save(run);
+        return;
+      }
+
+      // A tick may stamp updatedAt on a stale snapshot. Order events by
+      // their own time, and keep a new lifecycle error even without an event.
+      const { latest, prior } = diagnostics;
+      const laterEvent =
+        (parseTimestampMs(run.lastEventAt) ?? -Infinity) >
+          (parseTimestampMs(latest.lastEventAt) ?? -Infinity) &&
+        // An inherited event can look newer after a wall clock adjustment.
+        !prior.some(
+          (entry) =>
+            entry.lastEvent === run.lastEvent &&
+            entry.lastEventAt === run.lastEventAt
+        );
+      const merged = {
+        ...this.withLatestProgress(run),
+        trackerItemId: latest.trackerItemId,
+        ...(!laterEvent && {
+          lastEvent: latest.lastEvent,
+          lastEventAt: latest.lastEventAt,
+          lastEventAtSource: latest.lastEventAtSource,
+        }),
+        unpublishedWorktree: prior.some((entry) =>
+          isDeepStrictEqual(
+            entry.unpublishedWorktree ?? null,
+            run.unpublishedWorktree ?? null
+          )
+        )
+          ? latest.unpublishedWorktree
+          : run.unpublishedWorktree,
+        // A publish during this tick can either fail or recover an earlier failure.
+        lastError:
+          run.status === "succeeded"
+            ? publicationFailure(latest)
+            : !laterEvent &&
+                prior.some(
+                  (entry) =>
+                    (entry.lastError ?? null) === (run.lastError ?? null)
+                )
+              ? latest.lastError
+              : run.lastError,
+      };
+      await save(merged);
+      diagnostics.latest = merged;
     });
   }
 
@@ -2943,8 +3097,14 @@ export class OrchestratorService {
   private withLatestProgress(
     run: OrchestratorRunRecord
   ): OrchestratorRunRecord {
-    const progress = this.progressDuringReconcile.get(run.runId);
-    return progress ? { ...run, ...progress } : run;
+    const latest = this.diagnosticsDuringReconcile.get(run.runId)?.latest;
+    return latest?.trackerProgressConfirmedAt
+      ? {
+          ...run,
+          trackerProgressConfirmedAt: latest.trackerProgressConfirmedAt,
+          trackerProgressConfirmedState: latest.trackerProgressConfirmedState,
+        }
+      : run;
   }
 
   private async runSerialized<T>(operation: () => Promise<T>): Promise<T> {
@@ -2955,7 +3115,7 @@ export class OrchestratorService {
     });
 
     await previous;
-    this.progressDuringReconcile.clear();
+    this.diagnosticsDuringReconcile.clear();
     try {
       return await operation();
     } finally {
@@ -3630,9 +3790,19 @@ export class OrchestratorService {
     const shouldSaveWorkspaceRecord =
       !existingWorkspaceAtConfiguredRoot || createdNow;
 
+    const profile = resolveRuntimeForState(
+      workflowForPopulate.workflow,
+      issue.state
+    );
+    const runtimeProfile = profile?.profileId ?? "default";
+    const runtime = profile?.runtime ?? null;
     const agentCommand = resolveWorkflowRuntimeCommand(
-      workflowForPopulate.workflow.runtime,
+      runtime,
       workflowForPopulate.workflow.codex
+    );
+    const destinations = resolveRuntimeSkillsDirectories(
+      repositoryDirectory,
+      workflowForPopulate.workflow
     );
     const repositoryExtension = workflowForPopulate.workflow.repository;
     const branchTemplate = isRecord(repositoryExtension)
@@ -3688,7 +3858,6 @@ export class OrchestratorService {
         }
       }
 
-      await excludeRuntimeSkillsFromGit(repositoryDirectory, agentCommand);
       assignedBranch = await readGitCurrentBranch(repositoryDirectory);
       if (!assignedBranch) {
         throw new Error(
@@ -3700,6 +3869,12 @@ export class OrchestratorService {
           `Cannot launch worker for ${issue.identifier}: expected assigned branch ${JSON.stringify(expectedAssignedBranch)}, but after_create populated ${JSON.stringify(assignedBranch)}.`
         );
       }
+      await injectLayeredSkills({
+        projectDirectory:
+          tenant.projectDir ?? this.store.projectDir(tenant.projectId),
+        repositoryDirectory,
+        destinations,
+      });
     } catch (error) {
       if (populationWasFresh) {
         await rm(issueWorkspacePath, { recursive: true, force: true });
@@ -3748,12 +3923,6 @@ export class OrchestratorService {
     );
 
     // Run before_run hook before spawning the worker
-    await injectLayeredSkills({
-      projectDirectory:
-        tenant.projectDir ?? this.store.projectDir(tenant.projectId),
-      repositoryDirectory,
-      agentCommand,
-    });
     const beforeRunResult = await this.runHook(
       "before_run",
       tenant,
@@ -3775,7 +3944,7 @@ export class OrchestratorService {
     }
 
     const runtimeTimeouts = resolveWorkflowRuntimeTimeouts(
-      workflow.workflow.runtime,
+      runtime,
       workflow.workflow.codex
     );
     // Snapshot the project environment at the worker consumption point. The
@@ -3802,7 +3971,7 @@ export class OrchestratorService {
         SYMPHONY_PROJECT_DIR:
           tenant.projectDir ?? this.store.projectDir(tenant.projectId),
         SYMPHONY_TRUST_REPO_CONFIG: String(
-          workflow.workflow.runtime?.isolation.trustRepoConfig === true
+          runtime?.isolation.trustRepoConfig === true
         ),
         SYMPHONY_RUN_ID: runId,
         SYMPHONY_ISSUE_STATE: issue.state,
@@ -3826,10 +3995,8 @@ export class OrchestratorService {
         ...workerCredentials,
         SYMPHONY_RENDERED_PROMPT: renderedPrompt,
         SYMPHONY_WORKFLOW_PATH: workflow.workflowPath ?? "",
-        SYMPHONY_AGENT_COMMAND: resolveWorkflowRuntimeCommand(
-          workflow.workflow.runtime,
-          workflow.workflow.codex
-        ),
+        SYMPHONY_RUNTIME_PROFILE: runtimeProfile,
+        SYMPHONY_AGENT_COMMAND: agentCommand,
         SYMPHONY_APPROVAL_POLICY: workflow.workflow.codex.approvalPolicy ?? "",
         SYMPHONY_THREAD_SANDBOX: workflow.workflow.codex.threadSandbox ?? "",
         SYMPHONY_TURN_SANDBOX_POLICY:
@@ -3878,6 +4045,9 @@ export class OrchestratorService {
       issueState: issue.state,
       issueUpdatedAt: issue.updatedAt,
       repository: issue.repository,
+      runtimeProfile,
+      runtimeKind: runtime?.kind ?? "codex-app-server",
+      model: runtime?.model ?? null,
       status: "running",
       attempt: options.attempt ?? 1,
       processId,
@@ -4149,15 +4319,23 @@ export class OrchestratorService {
       return { issueRecords, recovered: false };
     }
 
-    if (
-      run.trackerRateLimited &&
-      (parseTimestampMs(run.nextRetryAt) ?? 0) > now.getTime()
-    ) {
-      return { issueRecords, recovered: false };
+    if (run.trackerRateLimited) {
+      const deadline = parseTimestampMs(run.nextRetryAt);
+      if (deadline !== null && deadline > now.getTime()) {
+        // Persist the repair once so the deadline cannot slide on each poll.
+        if (deadline > now.getTime() + MAX_TRACKER_RATE_LIMIT_WAIT_MS) {
+          return this.saveTrackerWait(run, issueRecords, now, deadline);
+        }
+        return { issueRecords, recovered: false };
+      }
     }
 
     if (this.isRunProcessRunning(run)) {
-      const retryPolicy = await this.loadRetryPolicy(tenant, run.repository);
+      const retryPolicy = await this.loadRetryPolicy(
+        tenant,
+        run.repository,
+        run.runtimeProfile
+      );
       const configuredStallTimeoutMs = retryPolicy?.stallTimeoutMs ?? null;
       const lastActivityAtMs = parseTimestampMs(
         run.lastEventAt ?? run.startedAt
@@ -4344,7 +4522,11 @@ export class OrchestratorService {
       }
 
       const pause = this.dispatchPause(retryWorkflow);
-      if (await pause?.waiting(now.getTime())) {
+      if (
+        usesCodex(retryWorkflow.workflow.runtime?.kind) &&
+        Object.keys(retryWorkflow.workflow.agent.runtimeByState).length === 0 &&
+        (await pause?.waiting(now.getTime()))
+      ) {
         return { issueRecords, recovered: false };
       }
       const retryAction = await this.resolveRetryRestartAction(
@@ -4410,6 +4592,12 @@ export class OrchestratorService {
 
       if (
         pause &&
+        usesCodex(
+          resolveRuntimeForState(
+            retryWorkflow.workflow,
+            retryAction.issue.state
+          )?.runtime.kind
+        ) &&
         !(await pause.allow(
           now.getTime(),
           tenant.projectId + "/" + run.issueId
@@ -4514,7 +4702,7 @@ export class OrchestratorService {
         updatedAt: now.toISOString(),
         nextRetryAt: null,
         retryKind: null,
-        lastError: null,
+        lastError: publicationFailure(runWithTokens),
         unpublishedWorktree: runWithTokens.unpublishedWorktree ?? null,
       };
       await this.saveLifecycleRun(completedRun);
@@ -4532,12 +4720,14 @@ export class OrchestratorService {
       };
     }
 
-    const limit =
-      runWithTokens.usageLimit ??
-      usageLimit(runWithTokens.lastError, now.getTime());
+    const isCodex = usesCodex(runWithTokens.runtimeKind);
+    const limit = isCodex
+      ? (runWithTokens.usageLimit ??
+        usageLimit(runWithTokens.lastError, now.getTime()))
+      : null;
     if (limit && !runWithTokens.usageLimit) {
       await this.codexPause().pause(now.getTime(), limit.reset);
-    } else if (runWithTokens.runPhase === "succeeded") {
+    } else if (isCodex && runWithTokens.runPhase === "succeeded") {
       await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
     }
     const finalizationExhausted = currentTrackerProgress?.state === "unknown";
@@ -4802,10 +4992,33 @@ export class OrchestratorService {
       const issueRecord = selectedIssueRecords.find(
         (candidate) => candidate.issueId === issueId
       );
-      if (
-        issueRecord?.currentRunId &&
-        matchingRuns.some((run) => run.runId === issueRecord.currentRunId)
-      ) {
+      const current = matchingRuns.find(
+        (run) => run.runId === issueRecord?.currentRunId
+      );
+      if (current && issueRecord) {
+        // A prepared retry may already own the lease fence when the daemon
+        // stops before spawn. Restore its reservation before another handoff.
+        if (
+          current.status === "retrying" &&
+          current.nextRetryAt &&
+          current.runPhase === "preparing_workspace" &&
+          issueRecord.state === "running"
+        ) {
+          selectedIssueRecords = upsertIssueOrchestration(
+            selectedIssueRecords,
+            {
+              ...issueRecord,
+              state: "retry_queued",
+              retryEntry: {
+                attempt: current.attempt,
+                dueAt: current.nextRetryAt,
+                error: current.lastError,
+              },
+              updatedAt: now.toISOString(),
+            }
+          );
+          changed = true;
+        }
         continue;
       }
 
@@ -4953,8 +5166,9 @@ export class OrchestratorService {
               ? {}
               : { tokenUsageMeasured: event.tokenUsageMeasured }),
           };
+    const isCodex = usesCodex(provenance.runtimeKind ?? run.runtimeKind);
     const limit =
-      event.type === "turn_failed"
+      isCodex && event.type === "turn_failed"
         ? usageLimit(event.error, this.now().getTime())
         : null;
     if (
@@ -4974,7 +5188,7 @@ export class OrchestratorService {
       const nowIso = this.now().toISOString();
       const persistedLastEventAt = event.lastEventAt ?? run.lastEventAt ?? null;
 
-      await this.saveLifecycleRun({
+      const heartbeat: OrchestratorRunRecord = {
         ...run,
         updatedAt: nowIso,
         lastEvent: "heartbeat",
@@ -5014,12 +5228,21 @@ export class OrchestratorService {
         ),
         executionPhase: event.executionPhase ?? run.executionPhase,
         runPhase: event.runPhase ?? run.runPhase,
-        lastError: event.lastError,
+        // Ordinary worker updates have no knowledge of daemon-side pushes.
+        lastError:
+          event.gitSyncSucceeded === true ||
+          isGitTransportFailureError(event.lastError)
+            ? event.lastError
+            : (publicationFailure(run) ?? event.lastError),
         unpublishedWorktree:
-          event.unpublishedWorktree === undefined
-            ? (run.unpublishedWorktree ?? null)
-            : event.unpublishedWorktree,
-      });
+          event.gitSyncSucceeded === true
+            ? (event.unpublishedWorktree ?? null)
+            : (event.unpublishedWorktree ?? run.unpublishedWorktree ?? null),
+      };
+      await this.saveLifecycleRun(
+        heartbeat,
+        event.gitSyncSucceeded === true ? "worker-sync" : undefined
+      );
       return;
     }
 
@@ -5039,7 +5262,8 @@ export class OrchestratorService {
     }
 
     if (event.type === "turn_completed") {
-      await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
+      if (isCodex)
+        await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
       await this.store.appendRunEvent(runId, {
         at: event.completedAt,
         event: "turn_completed",
@@ -5117,11 +5341,9 @@ export class OrchestratorService {
       ),
       executionPhase: event.executionPhase ?? run.executionPhase ?? null,
       runPhase: event.runPhase ?? run.runPhase ?? null,
-      lastError: event.lastError ?? run.lastError,
+      lastError: publicationFailure(run) ?? event.lastError ?? run.lastError,
       unpublishedWorktree:
-        event.unpublishedWorktree === undefined
-          ? (run.unpublishedWorktree ?? null)
-          : event.unpublishedWorktree,
+        event.unpublishedWorktree ?? run.unpublishedWorktree ?? null,
     });
   }
 
@@ -5235,10 +5457,24 @@ export class OrchestratorService {
       ((remaining === 0 || remaining == null) && typeof resetAt === "string"
         ? parseTimestampMs(resetAt)
         : null);
-    const dueAt = new Date(
+    return this.saveTrackerWait(
+      run,
+      issueRecords,
+      now,
       deadline !== null && deadline > now.getTime()
         ? deadline
         : now.getTime() + (await this.loadProjectPollInterval(tenant))
+    );
+  }
+
+  private async saveTrackerWait(
+    run: OrchestratorRunRecord,
+    issueRecords: IssueOrchestrationRecord[],
+    now: Date,
+    deadline: number
+  ) {
+    const dueAt = new Date(
+      Math.min(deadline, now.getTime() + MAX_TRACKER_RATE_LIMIT_WAIT_MS)
     ).toISOString();
     await this.saveLifecycleRun({
       ...run,
@@ -6006,6 +6242,30 @@ export class OrchestratorService {
     );
   }
 
+  private async recordDispatch(
+    tenant: OrchestratorProjectConfig,
+    trackerAdapter: OrchestratorTrackerAdapter,
+    issue: TrackedIssue,
+    run: OrchestratorRunRecord,
+    now: Date
+  ): Promise<void> {
+    await this.store.appendRunEvent(run.runId, {
+      at: now.toISOString(),
+      event: "run-dispatched",
+      runtimeProfile: run.runtimeProfile,
+      runtimeKind: run.runtimeKind,
+      model: run.model,
+      projectId: tenant.projectId,
+      issueIdentifier: issue.identifier,
+      issueId: run.issueId,
+      issueState: issue.state,
+      workflowRevision: (
+        await this.loadProjectWorkflow(tenant, issue.repository)
+      ).revision,
+      ...buildStructuredTrackerEventMetadata(tenant, trackerAdapter, issue),
+    });
+  }
+
   private async restartRun(
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
@@ -6019,10 +6279,6 @@ export class OrchestratorService {
     lastError?: string | null;
     dispatchWarnings?: string[];
   }> {
-    // Mark the old retrying record as terminal BEFORE creating a new run.
-    // Without this, the old record stays in the store with status "retrying"
-    // and isActiveRunRecordStatus() picks it up on every tick, calling restartRun()
-    // again each time → exponential run multiplication.
     const supersededRecord: OrchestratorRunRecord = {
       ...run,
       status: "failed",
@@ -6031,14 +6287,19 @@ export class OrchestratorService {
       updatedAt: now.toISOString(),
       nextRetryAt: null,
       retryKind: null,
-      lastError: "Superseded by recovered run.",
+      lastError: SUPERSEDED_RETRY,
+    };
+    const checkShutdown = () => {
+      if (this.shuttingDown) {
+        throw new Error("Retry interrupted by shutdown");
+      }
     };
     let nextIssueRecords = issueRecords;
     let preparedRun: OrchestratorRunRecord | null = null;
     let restarted: OrchestratorRunRecord;
+    let issue: TrackedIssue;
     try {
-      await this.saveLifecycleRun(supersededRecord);
-      const issue =
+      issue =
         refreshedIssue ??
         resolveTrackerAdapter(tenant.tracker).reviveIssue(tenant, run);
       const recovery = await this.resolveRetryRunRecoveryContext(tenant, run);
@@ -6048,6 +6309,22 @@ export class OrchestratorService {
         runtimeLifecycleId: run.runtimeLifecycleId ?? run.createdAt,
         recovery,
         onPrepared: async (candidate) => {
+          // Keep the original reservation through before_run. Retire it
+          // before writing the replacement so there is never a second
+          // active run. Until spawn commits a PID, the replacement itself
+          // must remain eligible for retry without a worker failure.
+          checkShutdown();
+          await this.saveLifecycleRun(supersededRecord);
+          checkShutdown();
+          await this.saveLifecycleRun({
+            ...candidate,
+            status: "retrying",
+            startedAt: null,
+            nextRetryAt: run.nextRetryAt ?? now.toISOString(),
+            retryKind: run.retryKind,
+            cumulativeTurnCount: resolvePersistedCumulativeTurnCount(run),
+            lastTurnSummary: run.lastTurnSummary ?? null,
+          });
           preparedRun = candidate;
           nextIssueRecords = upsertIssueOrchestration(nextIssueRecords, {
             issueId: candidate.issueId,
@@ -6066,14 +6343,17 @@ export class OrchestratorService {
             retryEntry: null,
             updatedAt: now.toISOString(),
           });
-          await this.saveLifecycleRun(candidate);
           await this.store.saveProjectIssueOrchestrations(
             tenant.projectId,
             nextIssueRecords
           );
+          checkShutdown();
         },
       });
     } catch (error) {
+      if (this.shuttingDown) {
+        return { issueRecords: nextIssueRecords, recovered: false };
+      }
       if (error instanceof WorkerCredentialMissingError) {
         const requeued = await this.requeueRetryingRun(
           tenant,
@@ -6104,6 +6384,13 @@ export class OrchestratorService {
       turnCount: 0,
     };
     await this.saveLifecycleRun(recoveredRecord);
+    await this.recordDispatch(
+      tenant,
+      resolveTrackerAdapter(tenant.tracker),
+      issue,
+      recoveredRecord,
+      now
+    );
     await this.store.saveProjectIssueOrchestrations(
       tenant.projectId,
       nextIssueRecords
@@ -6152,7 +6439,7 @@ export class OrchestratorService {
     recovered: boolean;
     lastError: string;
   }> {
-    const errorMessage = `Run restart failed: ${this.formatErrorMessage(error)}`;
+    const errorMessage = `${RESTART_FAILURE_PREFIX}${this.formatErrorMessage(error)}`;
     const existingIssueRecord = issueRecords.find(
       (record) =>
         record.issueId === run.issueId ||
@@ -6506,7 +6793,8 @@ export class OrchestratorService {
 
   private async loadRetryPolicy(
     tenant: OrchestratorProjectConfig,
-    repository: RepositoryRef
+    repository: RepositoryRef,
+    profileId = "default"
   ): Promise<{
     baseDelayMs: number;
     maxDelayMs: number;
@@ -6525,7 +6813,7 @@ export class OrchestratorService {
           this.dependencies.retryBackoffMs ??
           resolution.workflow.agent.maxRetryBackoffMs,
         stallTimeoutMs: resolveWorkflowRuntimeTimeouts(
-          resolution.workflow.runtime,
+          resolveRuntimeByProfile(resolution.workflow, profileId),
           resolution.workflow.codex
         ).stallTimeoutMs,
       };
@@ -6926,7 +7214,7 @@ export class OrchestratorService {
       projectRuns
     );
     if (unpublishedGitWork) {
-      this.logVerbose(
+      this.writeStderr(
         `[workspace-cleanup-deferred] ${issue.identifier} reason=${unpublishedGitWork}`
       );
       return;
@@ -7039,7 +7327,8 @@ export class OrchestratorService {
   private async recordGitTransportWorkspaceState(
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
-    now: Date
+    now: Date,
+    transportSucceeded = run.runPhase === "succeeded" && run.lastError === null
   ): Promise<void> {
     const workspace = await this.loadWorkspaceForIssue(
       tenant.projectId,
@@ -7050,17 +7339,25 @@ export class OrchestratorService {
     if (!workspace || workspace.status === "removed") {
       return;
     }
-    const unpublishedGitWork = unpublishedGitWorkReason(run);
-    const transportSucceeded =
-      run.runPhase === "succeeded" && run.lastError === null;
-    if (!unpublishedGitWork && !transportSucceeded) {
+    if (!hasUnpublishedGitWork(run) && !transportSucceeded) {
+      return;
+    }
+    const lastError = isGitTransportFailure(run) ? run.lastError : null;
+    const unpublishedWorktree = run.unpublishedWorktree ?? null;
+    if (
+      workspace.lastError === lastError &&
+      isDeepStrictEqual(
+        workspace.unpublishedWorktree ?? null,
+        unpublishedWorktree
+      )
+    ) {
       return;
     }
     await this.store.saveIssueWorkspace({
       ...workspace,
       updatedAt: now.toISOString(),
-      lastError: isGitTransportFailure(run) ? run.lastError : null,
-      unpublishedWorktree: run.unpublishedWorktree ?? null,
+      lastError,
+      unpublishedWorktree,
     });
   }
 
@@ -7807,6 +8104,10 @@ function createProjectItemsCache(): ProjectItemsCache {
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function publicationFailure(run: OrchestratorRunRecord): string | null {
+  return isGitTransportFailure(run) ? run.lastError : null;
 }
 
 function isGitTransportFailure(run: OrchestratorRunRecord): boolean {

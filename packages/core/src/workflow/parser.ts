@@ -1285,6 +1285,13 @@ function parseRuntimeConfig(
   }
 
   const model = readOptionalNonEmptyString(runtime, "model", "runtime.model");
+  if (model !== null && /^-|\p{Cc}/u.test(model)) {
+    throw new WorkflowValidationError(
+      "workflow_validation_error",
+      "runtime.model",
+      'Workflow front matter field "runtime.model" must not start with "-" or contain control characters.'
+    );
+  }
   const args = readRuntimeArgs(runtime);
   if (model !== null && hasModelArgument(kind, args)) {
     throw new WorkflowValidationError(

@@ -360,3 +360,35 @@ agent:
     },
   ]);
 });
+
+it.each(["--session-id", "-m", "one\ntwo", "one\t", "one\u0085two"])(
+  "rejects default model %j",
+  (model) => {
+    expect(() =>
+      parse(`runtime:
+  kind: claude-print
+  model: ${JSON.stringify(model)}`)
+    ).toThrowError(expect.objectContaining({ path: "runtime.model" }));
+  }
+);
+
+it.each(["--session-id", "one\ntwo"])("rejects profile model %j", (model) => {
+  expect(() =>
+    parse(`${base}
+runtimes:
+  plan:
+    kind: claude-print
+    model: ${JSON.stringify(model)}`)
+  ).toThrowError(expect.objectContaining({ path: "runtimes.plan.model" }));
+});
+
+it("preserves punctuation in runtime model names", () => {
+  const workflow = parse(`${base}
+  model: "provider/model-1.2:latest"
+runtimes:
+  plan:
+    kind: claude-print
+    model: "sonnet[1m]"`);
+  expect(workflow.runtime?.model).toBe("provider/model-1.2:latest");
+  expect(workflow.runtimeProfiles.plan?.model).toBe("sonnet[1m]");
+});

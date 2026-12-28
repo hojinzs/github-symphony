@@ -145,8 +145,14 @@ in `project status` before moving the issue back to Ready.
 Rate-limited retry and worker-exit reads preserve the attempt and failure
 count. The next read uses the provider's retry deadline (including
 `Retry-After`). If none is supplied, the primary reset applies only when
-the remaining quota is zero or unknown. Without a valid future deadline
-the orchestrator waits one project poll interval.
+the remaining quota is zero or unknown.
+
+GitHub `Retry-After` is capped at 60 minutes. The primary reset
+(`X-RateLimit-Reset`, in Unix seconds) is capped at 65 minutes to allow
+five minutes of clock skew. An invalid date supplies no deadline. Without
+a valid future deadline the orchestrator waits one project poll interval.
+Tracker quota waits, including those loaded after a restart, are limited
+to 65 minutes per response. Ordinary retry backoff is unchanged.
 
 Codex `usageLimitExceeded` preserves the issue failure count. Daemons using
 the same configuration directory share a pause by effective `CODEX_HOME`
@@ -206,10 +212,24 @@ only and does not expose its entries to the coding-agent child.
 
 ### Runtime profile validation
 
-The workflow loader validates named profiles as a repository extension. Dispatch
-still uses the top-level `runtime` or the legacy `codex` settings. State routing
-and per-profile limits have no execution effect yet. For `codex-app-server`,
-a top-level `runtime.model` appends `-c` and one quoted `model="<value>"`
+Each dispatch, including a retry or restart, selects a profile from the issue's
+current state using `agent.runtime_by_state`. The choice stays fixed for that
+run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
+`codex` settings. The example below runs `plan` for Ready and `default` for
+In progress. Per-profile concurrency limits are validated but not enforced yet.
+
+The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
+`run.json` and the `run-dispatched` event. Each retry emits its own event, so
+event counts include repeat attempts for the same issue. A Codex usage pause
+applies only to dispatches and retries that select Codex. Claude and custom runs
+leave that pause in place.
+
+The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`,
+`SYMPHONY_AGENT_COMMAND`, `SYMPHONY_READ_TIMEOUT_MS` and `SYMPHONY_TURN_TIMEOUT_MS`
+to the worker. The worker looks up that profile in its own copy of `WORKFLOW.md`.
+A missing profile ID or a named profile removed before launch fails startup.
+
+For `codex-app-server`, the selected profile's `model` appends `-c` and one quoted `model="<value>"`
 argument to the launch command. Omitting it preserves the command arguments.
 
 ```yaml
@@ -218,7 +238,8 @@ runtime:
   model: main-model
 runtimes:
   plan:
-    kind: claude-print
+    kind: codex-app-server
+    model: planning-model
 agent:
   runtime_by_state:
     Ready: plan
@@ -234,7 +255,9 @@ Profiles use the same schema as `runtime`. A missing or null
 profile's timeouts. An explicit mapping uses the usual Codex fallbacks for
 missing fields.
 
-If supplied, `model` must be a non-blank string. Choose either `model` or a
+If supplied, `model` must be a non-blank string that does not start with
+`-` or contain control characters. Names such as `provider/model-1.2:latest`
+and `sonnet[1m]` are valid. Choose either `model` or a
 model argument in `args`, such as `-c model=...` for Codex or `--model ...`
 and `--model=...` for Claude.
 
@@ -545,14 +568,36 @@ ones by skill directory name:
 | Global  | `~/.gh-symphony/skills/`       | Shared across every project on the host   |
 | Project | `<project-dir>/.agent/skills/` | Standalone project folder (or repository) |
 
-The destination depends on the configured agent command: `.codex/skills/` for
-Codex runtimes and `.claude/skills/` for Claude runtimes; unrecognized
-commands skip injection. Skills already tracked by the repository are never
-overwritten or deleted. Injected entries are recorded in a
-`.gh-symphony-injected-skills.json` manifest inside the destination so a later
-attempt can clean up only what Symphony wrote, and the runtime skills
-directory is appended to the repository's `.git/info/exclude` so injected
-skills never show up as untracked changes.
+With named profiles, the orchestrator prepares one directory per supported
+kind across the default runtime and all entries in `runtimes`. Codex uses
+`.codex/skills/` and Claude uses `.claude/skills/`. Custom profiles add no
+directory. Without profiles, the agent command still selects a single
+destination and unrecognized commands skip injection.
+
+Symphony checks that linked destinations stay inside the checkout before
+creating missing directories. If Git cannot check a skill, injection stops.
+Symphony preserves tracked skills and records injected names in
+`.gh-symphony-injected-skills.json` for cleanup on the next attempt.
+
+During preparation, Symphony replaces its previous directory-wide rule in
+Git’s `info/exclude` with rules for the manifest and each injected name.
+Linked worktrees share this file. Symphony locks the update and combines
+injected names from live worktree manifests at each resolved skills path.
+A name injected in any worktree hides untracked files under that name in
+all checkouts, even where the skill is tracked. Other names stay visible.
+Preparing the path again drops names that no worktree needs. On Git
+versions that reject `worktree list --porcelain -z`, Symphony retries with
+line-delimited output. If a peer manifest is unreadable, Symphony warns
+with its path and retains existing rules for that directory until the
+peer is repaired. If preparation times out waiting for `info/exclude.lock`,
+remove the reported lock only after verifying that no writer is active.
+
+If you downgrade to 3.0.3 and upgrade again, check `git rev-parse --git-path
+info/exclude` for a directory rule such as `.codex/skills/`. Once a managed
+block exists, Symphony preserves rules outside it. Remove the extra rule
+if the downgrade added it. If a previously injected skill becomes tracked,
+Symphony removes untracked copies that still match the source. Review any
+remaining files before staging if the source changed or disappeared.
 
 <a id="environment-loading-order"></a>
 
@@ -1542,8 +1587,11 @@ token. Serve the returned no-store/CSP/security headers without weakening them.
 Use the configured HTTPS origin for the shell-quoted setup command; never put an
 enrollment token in an argument, URL, log or persistent browser storage.
 Inventory-owned project counts are independent from authenticated connectivity;
-a missing count means unknown, while a reported empty inventory is zero. A rejected
-`projectCounts()` read also means unknown and does not block enrollment mutations
+a missing count means unknown, while a reported empty inventory is zero.
+Counts require a complete inventory from the current session. They include
+published projects with observations that the agent still manages. The project
+list also retains unmanaged history. A failed `projectCounts()` read leaves the count
+unknown and does not block enrollment mutations
 or connection/list reads.
 The dispatcher is a library boundary and is not mounted on per-project `--web`.
 
@@ -1562,6 +1610,8 @@ following keys. Unknown or duplicate fields fail validation.
 | `transport.mode`                          | Required, either `tls` or `trusted-proxy`                                                                   |
 | `transport.certFile`, `transport.keyFile` | Required PEM paths for `tls`                                                                                |
 | `transport.caFile`                        | Optional CA path for `tls`. Configure trust separately on clients.                                          |
+
+Unsafe persistence errors start with the resolved `dataDir` path.
 
 `trusted-proxy` requires `127.0.0.1` or `::1` and rejects all TLS file fields.
 The proxy must preserve the public Host and browser Origin.

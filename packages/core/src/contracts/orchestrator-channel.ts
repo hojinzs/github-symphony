@@ -88,6 +88,7 @@ export type OrchestratorChannelHeartbeatEvent = TokenMeasurementProvenance & {
   executionPhase: WorkflowExecutionPhase | null;
   runPhase: RunAttemptPhase | null;
   lastError: string | null;
+  gitSyncSucceeded?: boolean;
   unpublishedWorktree?: UnpublishedWorktree | null;
 };
 
@@ -284,6 +285,13 @@ export function isOrchestratorChannelEvent(
     }
 
     if (value.runPhase !== null && !isRunAttemptPhase(value.runPhase)) {
+      return false;
+    }
+
+    if (
+      value.gitSyncSucceeded !== undefined &&
+      typeof value.gitSyncSucceeded !== "boolean"
+    ) {
       return false;
     }
 
