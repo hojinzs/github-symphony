@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -424,18 +424,62 @@ export function getProcessIdentity(pid: number): string | null {
   return identity.length > 0 ? identity : null;
 }
 
-/** Linux start ticks are independent of ps availability and locale. */
+function linuxProcessStat(pid: number) {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  // comm (field 2) may contain spaces and parentheses.
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return { group: Number(fields[2]), ticks: fields[19] };
+}
+
+function linuxIdentity(ticks: string | undefined): string | null {
+  if (!ticks || !/^\d+$/.test(ticks)) return null;
+  const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  return boot ? `linux:${boot}:${ticks}` : null;
+}
+
 export function getLinuxProcessStartIdentity(pid: number): string | null {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    // comm (field 2) may contain spaces and parentheses. Field 22 is starttime.
-    const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-    if (!ticks || !/^\d+$/.test(ticks)) return null;
-    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    return `linux:${boot}:${ticks}`;
+    return linuxIdentity(linuxProcessStat(pid).ticks);
   } catch {
     return null;
   }
+}
+
+/** Read group and start time from the same process observation. */
+export function getWorkerGroupMembers(group: number) {
+  const members: { pid: number; identity: string }[] = [];
+  if (process.platform === "linux") {
+    let entries: string[];
+    try {
+      entries = readdirSync("/proc");
+    } catch {
+      return members;
+    }
+    for (const entry of entries) {
+      const pid = Number(entry);
+      if (!Number.isInteger(pid) || pid === group) continue;
+      try {
+        const stat = linuxProcessStat(pid);
+        if (stat.group !== group) continue;
+        const identity = linuxIdentity(stat.ticks);
+        if (identity) members.push({ pid, identity });
+      } catch {
+        // Processes can exit between listing and reading stat.
+      }
+    }
+  } else {
+    const result = spawnSync("ps", ["-axo", "pid=,pgid=,lstart="], {
+      encoding: "utf8",
+    });
+    if (result.status !== 0) return members;
+    for (const line of result.stdout.split("\n")) {
+      const [id, pgid, ...start] = line.trim().split(/\s+/);
+      const pid = Number(id);
+      if (Number(pgid) === group && pid !== group && start.length)
+        members.push({ pid, identity: start.join(" ") });
+    }
+  }
+  return members;
 }
 
 export function getProcessStartIdentity(pid: number): string | null {

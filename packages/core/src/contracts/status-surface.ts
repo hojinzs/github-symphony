@@ -232,8 +232,9 @@ export type OrchestratorRunRecord = TokenMeasurementProvenance & {
   processIdentity?: string | null;
   /** Last active state charged while the tracker moves out of active states. */
   slotState?: string;
-  /** Group ownership checked when requesting termination, before the leader can exit. */
-  workerStop?: { requestedAt: string; verified: boolean };
+  /** Detached children observed at leader exit or before termination. */
+  workerGroupMembers?: { pid: number; identity: string }[];
+  workerStop?: { requestedAt: string };
   /** Project-lock owner identity of the orchestrator instance that spawned this run. */
   ownerInstanceId?: string | null;
   /** Stable process start-time identity of the project-lock owner. */

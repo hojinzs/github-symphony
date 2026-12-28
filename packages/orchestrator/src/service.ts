@@ -121,6 +121,7 @@ import { offerBestEffort } from "./publication.js";
 import { OrchestratorFsStore } from "./fs-store.js";
 import {
   getLinuxProcessStartIdentity,
+  getWorkerGroupMembers,
   getProcessStartIdentity,
   isProcessRunning as isDirectProcessRunning,
 } from "./lock.js";
@@ -498,7 +499,11 @@ export class OrchestratorService {
   private readonly activeWorkerPids = new Set<number>();
   private readonly workerExitResults = new Map<
     string,
-    { code: number | null; signal: NodeJS.Signals | null }
+    {
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      members?: OrchestratorRunRecord["workerGroupMembers"];
+    }
   >();
   private readonly workerStderrBuffers = new Map<string, string>();
   private readonly workerStderrDecoders = new Map<string, StringDecoder>();
@@ -578,6 +583,8 @@ export class OrchestratorService {
       killImpl?: (pid: number, signal?: NodeJS.Signals) => void;
       isProcessRunning?: (pid: number) => boolean;
       isOwnerProcessRunning?: (pid: number) => boolean;
+      getWorkerGroupMembers?: typeof getWorkerGroupMembers;
+      isDirectProcessRunning?: typeof isDirectProcessRunning;
       getProcessStartIdentity?: (pid: number) => string | null;
       waitImpl?: (ms: number) => Promise<void>;
       stderr?: Pick<NodeJS.WriteStream, "write">;
@@ -1512,8 +1519,10 @@ export class OrchestratorService {
             exitedBeforeStop ||
             run.workerExitCode != null ||
             run.workerExitSignal != null
-          )
+          ) {
+            if (run?.workerStop) await this.saveLifecycleRun(run);
             continue;
+          }
           const now = this.now().toISOString();
           await this.saveLifecycleRun({
             ...run,
@@ -4379,7 +4388,11 @@ export class OrchestratorService {
       // Make the exit result visible before the serialized persistence write.
       // A polling tick may already own the serialization slot; it must still
       // classify this completed process as abnormal rather than hot-retrying it.
-      this.workerExitResults.set(runId, { code, signal });
+      const members =
+        child.pid && this.activeWorkerPids.has(child.pid)
+          ? this.groupMembers(child.pid)
+          : undefined;
+      this.workerExitResults.set(runId, { code, signal, members });
       void this.runSerialized(() =>
         this.recordWorkerExit(runId, code, signal)
       ).catch((error: unknown) => {
@@ -6185,6 +6198,8 @@ export class OrchestratorService {
       ...run,
       workerExitCode,
       workerExitSignal,
+      workerGroupMembers:
+        run.workerGroupMembers ?? this.workerExitResults.get(runId)?.members,
       updatedAt: this.now().toISOString(),
     });
     this.workerExitResults.delete(runId);
@@ -7472,6 +7487,28 @@ export class OrchestratorService {
     return stoppingWorkers;
   }
 
+  private groupMembers(pid: number) {
+    return (this.dependencies.getWorkerGroupMembers ?? getWorkerGroupMembers)(
+      pid
+    );
+  }
+
+  private hasSurvivingMember(run: OrchestratorRunRecord, pid: number): boolean {
+    const saved =
+      run.workerGroupMembers ?? this.workerExitResults.get(run.runId)?.members;
+    if (
+      !saved?.length ||
+      (this.dependencies.isDirectProcessRunning ?? isDirectProcessRunning)(pid)
+    )
+      return false;
+    const current = this.groupMembers(pid);
+    return saved.some((member) =>
+      current.some(
+        (live) => live.pid === member.pid && live.identity === member.identity
+      )
+    );
+  }
+
   private requestWorkerStop(
     run: OrchestratorRunRecord,
     requireIdentity = false
@@ -7482,11 +7519,20 @@ export class OrchestratorService {
       run.processIdentity &&
       this.resolveProcessIdentity(pid, run.processIdentity);
     if (identity && identity !== run.processIdentity) return false;
-    if (requireIdentity && !identity) return false;
+    if (
+      !identity &&
+      (requireIdentity || run.processIdentity) &&
+      !this.hasSurvivingMember(run, pid)
+    )
+      return false;
+    // Capture children before TERM can remove the leader. Never adopt a
+    // fresh group based solely on a previously verified stop or numeric PID.
+    if (identity) run.workerGroupMembers = this.groupMembers(pid);
+    else
+      run.workerGroupMembers ??= this.workerExitResults.get(run.runId)?.members;
     if (!this.sendSignal(pid, "SIGTERM")) return false;
     run.workerStop ??= {
       requestedAt: this.now().toISOString(),
-      verified: !!identity,
     };
     return true;
   }
@@ -7505,11 +7551,9 @@ export class OrchestratorService {
       return false;
     if (signal === "SIGTERM") return this.requestWorkerStop(run, true);
     const identity = this.resolveProcessIdentity(pid, run.processIdentity);
-    // Loss of ps access is not proof of exit. Only a verified TERM and an
-    // absent leader allow escalation to its surviving detached group.
     if (
       identity === null
-        ? !run.workerStop?.verified || isDirectProcessRunning(pid)
+        ? !this.hasSurvivingMember(run, pid)
         : identity !== run.processIdentity
     )
       return false;

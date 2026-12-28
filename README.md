@@ -70,7 +70,9 @@ A graceful `project stop` preserves the current attempt and failure count for
 active issues. Workers that already failed still consume a retry.
 If a worker is still exiting, `project status` names the waiting issue. The
 worker keeps its workspace and concurrency slots until its process group exits,
-even after a stall timeout or when only the agent remains.
+even after a stall timeout or when only the agent remains. After ten seconds,
+the daemon can force the group to stop if the original worker or a recorded
+child still matches its process identity.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree

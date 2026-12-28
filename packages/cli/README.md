@@ -513,8 +513,10 @@ When an issue becomes active again or the daemon restarts, `project status`
 shows the issue and PID of any old worker still exiting. Its workspace and
 concurrency slots stay reserved, including during stall recovery. After ten
 seconds, the next poll sends SIGKILL to the group if the leader still matches
-or the verified leader exited after SIGTERM and left children behind. A live
-foreign owner or an unverifiable live leader prevents escalation.
+its recorded identity. If the leader died before or after SIGTERM, a child
+recorded at leader exit or stop time must still match both its process ID and
+start identity in that group. A live foreign owner or an unverifiable live
+leader prevents escalation.
 
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI

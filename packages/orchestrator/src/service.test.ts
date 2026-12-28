@@ -7152,7 +7152,13 @@ Prefer focused changes.
       state: "Ready",
     };
     const items = [issue];
-    const spawnImpl = vi.fn().mockReturnValue({ pid: 4310, unref: vi.fn() });
+    const worker = Object.assign(new EventEmitter(), {
+      pid: 4310,
+      unref: vi.fn(),
+    });
+    const spawnImpl = vi.fn().mockReturnValue(worker);
+    const members = vi.fn(() => [{ pid: 4312, identity: "linux:boot:100" }]);
+    const leaderAlive = vi.fn(() => false);
     const killImpl = vi.fn();
     const clock = { now: Date.now(), alive: true };
     const identity = vi.fn((): string | null => "original");
@@ -7168,6 +7174,9 @@ Prefer focused changes.
         killImpl,
         isProcessRunning: () => clock.alive,
         getProcessStartIdentity: identity,
+        getWorkerGroupMembers: members,
+        isDirectProcessRunning: leaderAlive,
+        waitImpl: async () => {},
         now: () => new Date(clock.now),
       });
     const service = restart();
@@ -7181,6 +7190,9 @@ Prefer focused changes.
       });
     }
     return {
+      worker,
+      members,
+      leaderAlive,
       service,
       store,
       run: run!,
@@ -7220,16 +7232,61 @@ Prefer focused changes.
     await service.runOnce();
     identity.mockReturnValue(null);
     clock.now += 10000;
-    const probe = vi.spyOn(process, "kill").mockImplementation(() => {
-      throw Object.assign(new Error("gone"), { code: "ESRCH" });
-    });
-    try {
-      await restart().recover();
-      expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
-    } finally {
-      probe.mockRestore();
-    }
+    await restart().recover();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
   });
+
+  it.each(["shutdown", "stall"])(
+    "stops a surviving agent when the leader dies before %s",
+    async (mode) => {
+      const { service, worker, restart, identity, clock, killImpl, store } =
+        await oldWorkerFixture();
+      identity.mockReturnValue(null);
+      worker.emit("exit", null, "SIGKILL");
+      if (mode === "shutdown") {
+        await service.shutdown();
+      } else {
+        clock.now += 310000;
+        await service.runOnce();
+        clock.now += 10000;
+        await restart().recover();
+      }
+      expect(killImpl.mock.calls).toEqual([
+        [4310, "SIGTERM"],
+        [4310, "SIGKILL"],
+      ]);
+      expect((await store.loadAllRuns())[0]?.workerStop).toBeDefined();
+    }
+  );
+
+  it.each([
+    ["different member", 4313, "linux:boot:100", false],
+    ["reused member PID", 4312, "linux:boot:101", false],
+    ["different boot", 4312, "linux:other:100", false],
+    ["unreadable live leader", 4312, "linux:boot:100", true],
+  ] as const)(
+    "refuses escalation after restart with %s",
+    async (_, pid, start, alive) => {
+      const {
+        service,
+        restart,
+        issue,
+        identity,
+        members,
+        leaderAlive,
+        clock,
+        killImpl,
+      } = await oldWorkerFixture();
+      issue.state = "Review";
+      await service.runOnce();
+      identity.mockReturnValue(null);
+      members.mockReturnValue([{ pid, identity: start }]);
+      leaderAlive.mockReturnValue(alive);
+      clock.now += 10000;
+      await restart().recover();
+      expect(killImpl.mock.calls).toEqual([[4310, "SIGTERM"]]);
+    }
+  );
 
   it("reserves the global slot for a canceled worker across runtimes", async () => {
     const { service, restart, issue, items, spawnImpl } =
