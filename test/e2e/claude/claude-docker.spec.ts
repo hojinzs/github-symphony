@@ -333,6 +333,12 @@ Worker prompt.
     await runGit(root, "init", "--bare", remote);
     await runGit(remote, "config", "http.receivepack", "true");
     await runGit(workspace, "init", "-b", "feat/assigned");
+    // The isolated --version probe logs inside the fixture. Keep that test
+    // instrumentation out of the clean handoff's Git snapshot.
+    await writeFile(
+      join(workspace, ".git", "info", "exclude"),
+      "/.claude-stub/\n"
+    );
     await runGit(workspace, "config", "user.name", "Symphony E2E");
     await runGit(workspace, "config", "user.email", "e2e@example.com");
     await runGit(workspace, "add", "WORKFLOW.md");

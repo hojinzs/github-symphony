@@ -229,7 +229,10 @@ session. The branch and workpad carry context across the boundary.
 The daemon persists profile visits in `profileSwitchStates` across restarts,
 failures and turn limits. Resuming the same state does not add a visit.
 Changes to tracked or untracked files, HEAD, local branches or remote-tracking
-refs during a run clear the history. Tracker comments alone do not.
+refs during a run clear the history. The comparison includes untracked nested
+repositories and dirty submodules. Tracker comments, ignored untracked files
+and tags alone do not count. If inspection fails or times out, Symphony clears
+the history because it cannot establish that the workspace was idle.
 The limit is fixed. Before a third visit to the same state, Symphony
 suppresses the retry and reports a runtime profile loop in status, the run
 record and logs. A new tracker update timestamp or state releases the hold.

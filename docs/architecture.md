@@ -134,7 +134,7 @@ the tracker adapter:
 - Shared lifecycle state normalization and execution-phase classification: `packages/core/src/workflow/lifecycle.ts`
 - MCP declarations are resolved at the host boundary. Codex advertises adapter tools through dynamic-tool schemas without `config.mcp_servers`; Claude's worker starts a loopback HTTP MCP service and generates an `mcp.json` containing only its URL and ephemeral session capability. Repository/project subprocess entries are not exposed to either coding-agent child.
 - Agent-child launchers share the core `AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES` allowlist for non-secret run and repository identity. Codex, Claude, and custom runtimes compose that context consistently, then remove adapter-declared tracker secrets and generic host credential plumbing at the final child boundary. Adapter declarations are authoritative for identifying the active tracker's credentials. As a deliberate defense-in-depth divergence from strict tracker-name ownership, core also retains the legacy GitHub and Linear names as an unconditional custom-child backstop: removing them would make previously unreachable credentials reachable when a declaration is absent or belongs to another tracker. New tracker integrations remain declaration-driven and do not require extending that compatibility backstop.
-- State-based runtime selection is a repository extension. Core resolves normalized state mappings. The orchestrator pins a profile ID per dispatch, including retries, and records its kind and model. The worker resolves that ID from its own workflow parse and compares kind and model with the dispatch values before reporting a runtime kind or starting runtime preflight. A mismatch fails startup and preserves the dispatch record. The tracker adapter supplies only the issue state. The orchestrator counts running agents by recorded profile for candidate and retry dispatch. A runtime hold appears in the issue record without claiming a new slot. As a repository exception to §7.1's same-thread recommendation, a confirmed active state selecting a different profile ends either worker loop cleanly. The orchestrator records `runtime_profile_changed` from the heartbeat and uses the standard continuation retry to start a new session. As a local safeguard on this extension, the worker compares Git status, dirty file contents and branch refs at run boundaries, including failed runs. It reports a progress flag before final publication. The daemon persists dispatch states on each run and suppresses a third visit without progress until the tracker issue changes.
+- State-based runtime selection is a repository extension. Core resolves normalized state mappings. The orchestrator pins a profile ID per dispatch, including retries, and records its kind and model. The worker resolves that ID from its own workflow parse and compares kind and model with the dispatch values before reporting a runtime kind or starting runtime preflight. A mismatch fails startup and preserves the dispatch record. The tracker adapter supplies only the issue state. The orchestrator counts running agents by recorded profile for candidate and retry dispatch. A runtime hold appears in the issue record without claiming a new slot. As a repository exception to §7.1's same-thread recommendation, a confirmed active state selecting a different profile ends either worker loop cleanly. The orchestrator records `runtime_profile_changed` from the heartbeat and uses the standard continuation retry to start a new session.
 - The workflow parser preserves the default runtime’s credential names across profile selection. Worker and orchestrator factories pass those names, named profile declarations and configured provider variables to Claude and custom adapters. Claude keeps its provider sign-in names across collisions. Adapters apply them after merging turn inputs, preserving the selected profile’s explicit key subject to host and tracker restrictions. Codex selects its OpenAI variables through the core allowlist.
 - The orchestrator removes the operator API token from the worker environment at dispatch. Core filters the same token and worker-only `SYMPHONY_*` names before agent launch. Claude preflight restricts executable lookup and version checks to search, version manager and system paths. As a repository extension to §11.5, `packages/worker/src/worker-socket.ts` accepts tracker-state and assigned-branch publication requests on a per-run Unix socket. It supplies the worker identity and token upstream. Tracker decisions and Git publication remain orchestrator-owned.
 - Both the worker and orchestrator pass the selected runtime model to Claude argv construction or set `SYMPHONY_AGENT_MODEL` after filtering the custom command environment. They remove any inherited value when the model is unset.
@@ -159,6 +159,10 @@ the tracker adapter:
   status renderers label it without exposing environment names or values.
 
 ### 3. Coordination — the orchestrator
+
+- The runtime profile extension persists state visits across retries and restarts.
+  A switch that would revisit a state for the third time without progress
+  suppresses dispatch until the issue changes. A progress report clears the history.
 
 - The supervised lifecycle extension uses `packages/management-protocol/src/lifecycle.ts`
   to classify local exits from start, stop and exit records at a supplied observation
@@ -329,6 +333,12 @@ the tracker adapter:
 - Workflow source resolution (declared external/repo sources): `service.ts` + core workflow config. The file is defensively re-read on every reconciliation tick; no filesystem watcher is installed (an explicit upstream divergence documented in [ADR 2026-08-26](adr/2026-08-26-workflow-reload-divergence.md)).
 
 ### 4. Execution — worker and agent subprocess
+
+For state-based profiles the worker compares Git status, dirty file contents
+and branch refs at run boundaries, including failed runs. It inspects nested
+repositories and dirty submodules with the same restricted Git environment
+and shared ten-second inspection budget. Before publication it reports whether
+the daemon should clear the visit history. Failed comparisons clear it too.
 
 The local `packages/management-agent` registry holds a process-identity heartbeat
 lock for its canonical data directory, reusing the orchestrator lock contract.
