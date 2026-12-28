@@ -1274,29 +1274,45 @@ function parseRuntimeConfig(
     );
   }
 
-  const authEnv = readOptionalString(auth, "env");
-  if (authEnv && RUNTIME_RESERVED_AUTH_NAMES.includes(authEnv)) {
-    throw new WorkflowValidationError(
-      "workflow_validation_error",
-      "runtime.auth.env",
-      `Workflow front matter field "runtime.auth.env" cannot use reserved environment name "${authEnv}".`
-    );
+  function readAuthName(name: WorkflowFrontMatterNode, path: string): string {
+    if (typeof name !== "string" || !name.trim()) {
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        path,
+        `Workflow front matter field "${path}" must be a non-empty environment name.`
+      );
+    }
+    if (RUNTIME_RESERVED_AUTH_NAMES.includes(name)) {
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        path,
+        `Workflow front matter field "${path}" cannot use reserved environment name "${name}".`
+      );
+    }
+    if (
+      kind === "custom" &&
+      isCustomRuntimeReservedAuthEnvironmentName(
+        name,
+        env,
+        options.trackerAdapter?.secretEnvironmentNames?.() ?? []
+      )
+    ) {
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        path,
+        `Workflow front matter field "${path}" cannot use reserved credential environment name "${name}".`
+      );
+    }
+
+    return name;
   }
-  if (
-    kind === "custom" &&
-    authEnv &&
-    isCustomRuntimeReservedAuthEnvironmentName(
-      authEnv,
-      env,
-      options.trackerAdapter?.secretEnvironmentNames?.() ?? []
-    )
-  ) {
-    throw new WorkflowValidationError(
-      "workflow_validation_error",
-      "runtime.auth.env",
-      `Workflow front matter field "runtime.auth.env" cannot use reserved credential environment name "${authEnv}".`
-    );
-  }
+  const authEnv = Array.isArray(auth.env)
+    ? auth.env.map((name, index) =>
+        readAuthName(name, `runtime.auth.env[${index}]`)
+      )
+    : auth.env == null
+      ? null
+      : readAuthName(auth.env, "runtime.auth.env");
 
   const model = readOptionalNonEmptyString(runtime, "model", "runtime.model");
   if (model !== null && /^-|\p{Cc}/u.test(model)) {

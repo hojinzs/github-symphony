@@ -334,7 +334,7 @@ profiles also accept a local login in `~/.claude/.credentials.json`,
 When macOS Keychain or a configured cloud provider could supply credentials,
 doctor warns if it cannot verify them offline. Doctor probes each Claude
 binary with `--version` and checks the shared `.mcp.json` once. Custom
-commands need the variable named by `auth.env` when configured.
+commands need every variable named by `auth.env` when configured.
 These checks inspect credential presence without contacting providers or
 refreshing logins. They do not verify whether a token has expired.
 
@@ -796,7 +796,7 @@ The worker applies these rules to the selected runtime on every turn.
 - Claude drops the four OpenAI variables and credentials declared by the
   default runtime or named profiles. Claude retains its own sign-in variables
   even when another profile declares them.
-- Custom commands receive only their declared `auth.env` credential by default.
+- Custom commands receive only their declared `auth.env` credentials by default.
   With environment inheritance enabled, they exclude other profiles' declared
   credentials, the four OpenAI variables when Codex is configured, and the
   Claude sign-in variables below when Claude is configured. A standalone
@@ -812,7 +812,13 @@ The following Claude sign-in variables are shared across Claude profiles.
 | Foundry   | `ANTHROPIC_FOUNDRY_API_KEY`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_FEDERATED_TOKEN_FILE`                      |
 
 Other provider settings such as `ANTHROPIC_BASE_URL` pass through unless
-another profile declares them. `auth.env` accepts one variable name.
+another profile declares them. `auth.env` accepts a single name or a list, for
+example `env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`. Each name is
+validated even when unset. An invalid second entry in the `ship` profile is
+reported at `runtimes.ship.auth.env[1]`. Both `doctor` and `workflow validate`
+check every declared custom credential. For each runtime, `doctor` also lists
+the names of configured profile and known provider variables that are set
+but withheld by credential isolation. It never prints their values.
 
 For every runtime kind, `runtime.auth.env` and `runtimes.<name>.auth.env` reject
 the following names. Declaring one as a credential could remove it from another
@@ -888,7 +894,7 @@ execution variables, a private workspace-contained `HOME` and `GH_CONFIG_DIR`,
 `GIT_TERMINAL_PROMPT=0`, the rendered prompt, and stdin. Unlike the built-in
 runtimes, they do not receive a runtime-managed `DOCKER_CONFIG`.
 
-Declare the one provider credential a custom command needs with `runtime.auth.env`:
+Declare the provider credentials a custom command needs with `runtime.auth.env`:
 
 ```yaml
 runtime:

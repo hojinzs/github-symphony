@@ -4638,7 +4638,7 @@ Prompt
           checks
             .filter((c: DoctorCheckResult) => c.details?.profile)
             .map((c: DoctorCheckResult) => c.status)
-        ).toEqual(["pass", "pass", "pass", "pass"]);
+        ).toEqual(Array(checks === doctor.checks ? 6 : 4).fill("pass"));
         expect(JSON.stringify(checks)).not.toContain("dummy-managed");
       }
     } finally {
@@ -4813,6 +4813,66 @@ Prompt
       vi.unstubAllEnvs();
     }
   });
+
+  it.each([true, false])(
+    "reports withheld names without values and requires both custom keys (json=%s)",
+    async (json) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      await writeFile(
+        join(repoDir, "WORKFLOW.md"),
+        `---
+tracker:
+  kind: github-project
+runtime:
+  kind: custom
+  command: ${join(pathEnv, "fake-agent")}
+  auth:
+    env: DEFAULT_TOKEN
+runtimes:
+  ship:
+    kind: custom
+    command: ${join(pathEnv, "fake-agent")}
+    auth:
+      env: [SHIP_ID, SHIP_TOKEN]
+---
+Prompt`
+      );
+      vi.stubEnv("DEFAULT_TOKEN", "sentinel-default");
+      vi.stubEnv("SHIP_ID", "sentinel-id");
+      vi.stubEnv("SHIP_TOKEN", undefined);
+      const options = { ...baseOptions(join(repoDir, "missing")), json };
+      const stdout = captureWrites(process.stdout);
+      try {
+        await withCwd(repoDir, () =>
+          runDoctorCommand([], options, authDependencies({ pathEnv }))
+        );
+        const output = stdout.output();
+        expect(output).not.toContain("sentinel-");
+        expect(output).toMatch(
+          /\[default\] Withheld environment variables: [^.]*SHIP_ID/
+        );
+        expect(output).toMatch(
+          /\[ship\] Withheld environment variables: [^.]*DEFAULT_TOKEN/
+        );
+        expect(output).toContain("Set SHIP_TOKEN.");
+        vi.stubEnv("SHIP_TOKEN", "sentinel-token");
+        const ready = await withCwd(repoDir, () =>
+          runDoctorDiagnostics(options, [], authDependencies({ pathEnv }))
+        );
+        expect(ready.ok).toBe(true);
+        expect(JSON.stringify(ready)).not.toContain("sentinel-");
+        expect(
+          ready.checks.find(
+            (check) =>
+              check.details?.profile === "ship" && check.details.withheld
+          )?.details?.withheld
+        ).not.toContain("SHIP_ID");
+      } finally {
+        stdout.restore();
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 
   it("keeps the single runtime doctor check unchanged", async () => {
     const { repoDir, pathEnv } = await createWorkflowFixture();
