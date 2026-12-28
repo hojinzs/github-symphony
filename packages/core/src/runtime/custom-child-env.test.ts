@@ -165,7 +165,7 @@ describe("buildCustomRuntimeChildEnvironment", () => {
           SYMPHONY_TRACKER_SECRET_ENVIRONMENT_NAMES: '["CUSTOM_AGENT_TOKEN"]',
         },
         input: { CUSTOM_AGENT_TOKEN: "custom-token" },
-        authEnvKey: "CUSTOM_AGENT_TOKEN",
+        authEnvKeys: ["AGENT_ID", "CUSTOM_AGENT_TOKEN"],
       })
     ).toThrow(
       "Custom runtime auth environment variable CUSTOM_AGENT_TOKEN is reserved"

@@ -59,10 +59,16 @@ const CLAUDE_ENV_KEYS = [
   "AZURE_FEDERATED_TOKEN_FILE",
 ] as const;
 
+export function configuredAuthEnvironmentNames(
+  name: string | null | undefined
+): string[] {
+  return name ? [name] : [];
+}
+
 export function runtimeAuthEnvironmentNames(
   runtime: WorkflowRuntimeConfig
 ): string[] {
-  const names = runtime.auth.env ? [runtime.auth.env] : [];
+  const names = configuredAuthEnvironmentNames(runtime.auth.env);
   if (runtime.kind === "codex-app-server") names.push(...CODEX_ENV_KEYS);
   if (runtime.kind === "claude-print") names.push(...CLAUDE_ENV_KEYS);
   return names;
@@ -108,13 +114,13 @@ export function profileAuthEnvironmentNames(
 export function foreignRuntimeEnvironmentNames(
   kind: "claude-print" | "custom",
   profileNames: readonly string[] = [],
-  authEnvKey?: string
+  authEnvKeys: readonly string[] = []
 ): Set<string> {
   const excluded = new Set(profileNames);
   if (kind === "claude-print") {
     for (const name of CODEX_ENV_KEYS) excluded.add(name);
     for (const name of CLAUDE_ENV_KEYS) excluded.delete(name);
   }
-  if (authEnvKey) excluded.delete(authEnvKey);
+  for (const name of authEnvKeys) excluded.delete(name);
   return excluded;
 }

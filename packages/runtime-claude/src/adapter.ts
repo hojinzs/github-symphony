@@ -14,6 +14,7 @@ import type {
 import {
   buildAgentChildEnvironmentAssignments,
   collectMcpSecretEnvironmentNames,
+  configuredAuthEnvironmentNames,
   CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES,
   foreignRuntimeEnvironmentNames,
   prepareAgentChildHome,
@@ -55,6 +56,8 @@ export type ClaudeRuntimeConfig = {
   env?: NodeJS.ProcessEnv;
   extraArgs?: readonly string[];
   isolation?: ClaudeRuntimeIsolationOptions;
+  authEnvKeys?: readonly string[];
+  /** Single-name input from the orchestrator runtime factory. */
   authEnvKey?: string;
   profileAuthNames?: readonly string[];
   inheritProcessEnv?: boolean;
@@ -416,7 +419,8 @@ export class ClaudePrintRuntimeAdapter implements AgentRuntimeAdapter<
           foreignNames: foreignRuntimeEnvironmentNames(
             "claude-print",
             this.config.profileAuthNames,
-            this.config.authEnvKey
+            this.config.authEnvKeys ??
+              configuredAuthEnvironmentNames(this.config.authEnvKey)
           ),
           childHome,
         }),
