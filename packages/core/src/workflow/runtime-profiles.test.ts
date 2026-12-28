@@ -392,3 +392,56 @@ runtimes:
   expect(workflow.runtime?.model).toBe("provider/model-1.2:latest");
   expect(workflow.runtimeProfiles.plan?.model).toBe("sonnet[1m]");
 });
+
+it.each(["HOME", "SHELL", "USERPROFILE", "GH_CONFIG_DIR", "SYMPHONY_ISSUE_ID"])(
+  "rejects %s at runtime.auth.env",
+  (name) => {
+    expect(() =>
+      parse(`runtime:
+  kind: claude-print
+  auth:
+    env: ${name}`)
+    ).toThrowError(
+      expect.objectContaining({
+        path: "runtime.auth.env",
+        message: expect.stringContaining(
+          `"runtime.auth.env" cannot use reserved environment name "${name}"`
+        ),
+      })
+    );
+  }
+);
+
+it("reports the full profile path when a custom command claims PATH", () => {
+  expect(() =>
+    parse(`${base}
+runtimes:
+  plan:
+    kind: custom
+    command: plan
+    auth:
+      env: PATH`)
+  ).toThrowError(
+    expect.objectContaining({
+      path: "runtimes.plan.auth.env",
+      message: expect.stringContaining(
+        '"runtimes.plan.auth.env" cannot use reserved environment name "PATH"'
+      ),
+    })
+  );
+});
+
+it("preserves a single auth variable for the default runtime and a profile", () => {
+  const workflow = parse(`runtime:
+  kind: claude-print
+  auth:
+    env: ACME_TOKEN
+runtimes:
+  plan:
+    kind: custom
+    command: plan
+    auth:
+      env: PLAN_TOKEN`);
+  expect(workflow.runtime?.auth.env).toBe("ACME_TOKEN");
+  expect(workflow.runtimeProfiles.plan?.auth.env).toBe("PLAN_TOKEN");
+});

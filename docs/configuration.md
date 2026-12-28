@@ -765,6 +765,18 @@ The following Claude sign-in variables are shared across Claude profiles.
 Other provider settings such as `ANTHROPIC_BASE_URL` pass through unless
 another profile declares them. `auth.env` accepts one variable name.
 
+For every runtime kind, `runtime.auth.env` and `runtimes.<name>.auth.env` reject
+the following names. Declaring one as a credential could remove it from another
+profile's environment and prevent the runtime from starting.
+
+- Process and terminal variables: `COLORTERM`, `LANG`, `PATH`, `SHELL`, `SYSTEMROOT`,
+  `TEMP`, `TERM`, `TMP`, `TMPDIR`, `USER`.
+- Child directories: `HOME`, `USERPROFILE`, `GH_CONFIG_DIR`.
+- Worker context: `SYMPHONY_ASSIGNED_BRANCH`, `SYMPHONY_ISSUE_ID`,
+  `SYMPHONY_ISSUE_IDENTIFIER`, `SYMPHONY_ISSUE_STATE`, `SYMPHONY_TRACKER_KIND`,
+  `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
+  `TARGET_REPOSITORY_OWNER`, `TARGET_REPOSITORY_URL`.
+
 To share one otherwise excluded variable, name it in the selected Claude or
 custom profile. For example, a Claude tool that calls OpenAI can use this
 configuration when the worker already has the key.

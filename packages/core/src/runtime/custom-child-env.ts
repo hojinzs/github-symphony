@@ -29,6 +29,15 @@ export const AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES = [
   "TARGET_REPOSITORY_URL",
 ] as const;
 
+// These names must remain available even when another profile is selected.
+export const RUNTIME_RESERVED_AUTH_NAMES: readonly string[] = [
+  ...PORTABLE_ENVIRONMENT_NAMES,
+  ...AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES,
+  "HOME",
+  "USERPROFILE",
+  "GH_CONFIG_DIR",
+];
+
 export function readAgentVisibleSymphonyContext(
   ...sources: ReadonlyArray<NodeJS.ProcessEnv | undefined>
 ): NodeJS.ProcessEnv {
