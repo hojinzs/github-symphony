@@ -91,7 +91,7 @@ export async function inspectGitWorkBeforeRemoval(
       ? null
       : "git_inspection_failed";
   }
-  const env = buildWorkspaceGitEnvironment(process.env, tmpdir());
+  const env = buildWorkspaceGitEnvironment();
   try {
     if (await readUnpublishedWorktreeChanges(cwd, env, inspectionTimeoutMs)) {
       return "git_unpublished_worktree";
@@ -315,9 +315,20 @@ export function buildHostGitEnvironment(
   };
 }
 
+export function workspaceGitArgs(args: string[]): string[] {
+  return [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    `core.hooksPath=${devNull}`,
+    ...args,
+  ];
+}
+
+// Repository clean filters can still run even when hooks are disabled.
 export function buildWorkspaceGitEnvironment(
-  sourceEnv: NodeJS.ProcessEnv,
-  home: string
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+  home: string = tmpdir()
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     HOME: home,
@@ -349,7 +360,7 @@ async function readCurrentBranch(
 ): Promise<string | null> {
   const args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
   try {
-    const { stdout } = await execFileAsync("git", args, {
+    const { stdout } = await execFileAsync("git", workspaceGitArgs(args), {
       cwd,
       env,
       maxBuffer: 4 * 1024 * 1024,
@@ -379,8 +390,6 @@ async function readUnpublishedWorktreeChanges(
     cwd,
     env,
     [
-      "-c",
-      "core.fsmonitor=false",
       "--no-optional-locks",
       "status",
       "--porcelain=v1",
@@ -442,7 +451,7 @@ async function runGit(
   args: string[],
   timeout?: number
 ): Promise<string> {
-  const safeArgs = ["-c", `core.hooksPath=${devNull}`, ...args];
+  const safeArgs = workspaceGitArgs(args);
   try {
     const { stdout } = await execFileAsync("git", safeArgs, {
       cwd,
