@@ -213,6 +213,11 @@ the tracker adapter:
   includes later retries that use normal dispatch after a previous failure
   cleared the current run ID. Both paths require no active successor and
   retain normal tracker and capacity checks.
+- If the current run already records retry exhaustion, reconciliation
+  releases its stale reservation and restores the recorded failure count
+  and tracker state. It leaves the suppressed run terminal. Prepared runs
+  have no start time until launch. Recovery ignores legacy start times on
+  PID-less preparation records and retains accumulated execution time.
 - The repository intentionally diverges from the upstream `on_retry_timer`
   pseudocode for rate limits only. Instead of incrementing the attempt on
   every failed refresh, Coordination treats a typed
