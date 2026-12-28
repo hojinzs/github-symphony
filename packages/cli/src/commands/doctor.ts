@@ -2455,6 +2455,7 @@ export async function runDoctorDiagnostics(
                 ).secretEnvironmentNames()
               : []),
           ],
+          runtimeProfiles: workflow.workflow.runtimeProfiles,
           runtimeAuthName: workflow.workflow.runtime?.auth.env ?? undefined,
           resourceIdentity: {
             "service.version": __CLI_VERSION__,

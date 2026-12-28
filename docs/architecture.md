@@ -337,8 +337,9 @@ outside this management executor.
 
 - Exporter credential ownership: `packages/orchestrator/src/exporter-environment.ts`
   uses core OTLP auth-reference provenance to strip final worker/hook environments.
-  Name-only conflicts with agent/tracker credentials fail even for disabled OTLP;
-  owner resolution remains outside worker parsing and shared workflow caches.
+  The orchestrator and `doctor` check tracker, default runtime and all named
+  profile credential names even for disabled OTLP. Credential resolution stays
+  outside worker parsing and shared workflow caches.
   Owner validation faults enter the invalid reload path before last-known-good
   persistence, allowing other active runs to reconcile.
 
