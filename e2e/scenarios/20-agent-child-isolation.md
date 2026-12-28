@@ -2,7 +2,7 @@
 
 ## Setup
 
-Run `pnpm e2e:claude`. The Claude Docker fixture supplies raw GitHub aliases,
+Run `pnpm e2e:claude`. The Claude Docker fixture supplies a dummy `GH_SYMPHONY_HTTP_TOKEN`, raw GitHub aliases,
 `GITHUB_TOKEN_BROKER_SECRET`, `LINEAR_API_KEY`, and `LINEAR_AUTHORIZATION` to
 the worker host. It seeds a real local bare Git remote and an assigned branch.
 
@@ -29,7 +29,9 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
 
 ## Expected
 
-- No invocation receives `SYMPHONY_ORCHESTRATOR_TOKEN` or `SYMPHONY_RUN_ID`.
+- No invocation receives `GH_SYMPHONY_HTTP_TOKEN`, `SYMPHONY_ORCHESTRATOR_TOKEN`
+  or `SYMPHONY_RUN_ID`. The Claude version probe also excludes
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `TOOL_SECRET`.
   Claude and Codex exclude the orchestrator URL. Custom children exclude the
   tracker item ID and receive the current prompt on each turn.
 

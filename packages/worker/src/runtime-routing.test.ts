@@ -23,6 +23,28 @@ it.each([undefined, "", "removed", "constructor"])(
   }
 );
 
+it.each([
+  ["custom", "sonnet"],
+  ["claude-print", "other"],
+  ["claude-print", ""],
+])("rejects dispatch drift from %s model %s", (kind, model) => {
+  const workflow = workflowWithRuntime({
+    kind: "claude-print",
+    command: "claude",
+    args: [],
+  });
+  expect(() =>
+    selectWorkerWorkflow(
+      {
+        ...workflow,
+        runtimeProfiles: { plan: { ...workflow.runtime!, model: "sonnet" } },
+      },
+      "plan",
+      { SYMPHONY_RUNTIME_KIND: kind, SYMPHONY_RUNTIME_MODEL: model }
+    )
+  ).toThrow(/changed since dispatch/);
+});
+
 describe("resolveWorkerRuntimeRoute", () => {
   it("keeps legacy codex fallback on the Codex app-server route", () => {
     expect(resolveWorkerRuntimeRoute(workflowWithRuntime(null))).toBe(

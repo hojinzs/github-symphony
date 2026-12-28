@@ -323,12 +323,20 @@ it.each([
 ])("shares credential ownership rejection for %s", async (name) => {
   const { validateExporterCredentialNames } =
     await import("@gh-symphony/orchestrator/otlp-validation");
+  const { runtime } = parseWorkflowMarkdown(`---
+runtime:
+  kind: custom
+  command: agent
+  auth:
+    env: CUSTOM_AUTH
+---
+Prompt`);
   const raw = { ...policy()!, enabled: false, authReferenceNames: [name] };
   expect(() =>
     validateExporterCredentialNames(
       {
         observability: { otlp: raw },
-        runtime: { auth: { env: "CUSTOM_AUTH" } },
+        runtime,
       },
       ["TRACKER_SECRET"]
     )
@@ -336,7 +344,7 @@ it.each([
   await expect(
     inspectOtlp(raw, {}, true, vi.fn(), {
       trackerSecretNames: ["TRACKER_SECRET"],
-      runtimeAuthName: "CUSTOM_AUTH",
+      runtime,
     })
   ).rejects.toThrow("distinct exporter credential name");
 });

@@ -6,6 +6,93 @@ import {
 } from "./exporter-environment.js";
 
 describe("OT-09 exporter credential ownership", () => {
+  function namedProfiles(reference: string) {
+    return parseWorkflowMarkdown(
+      `---
+runtime:
+  kind: codex-app-server
+runtimes:
+  plan:
+    kind: custom
+    command: planner
+    auth:
+      env: PLAN_AUTH
+  review:
+    kind: custom
+    command: reviewer
+    auth:
+      env: REVIEW_AUTH
+observability:
+  otlp:
+    enabled: false
+    headers:
+      Authorization: $${reference}
+---
+Prompt`,
+      {}
+    );
+  }
+
+  it("rejects a credential owned only by an unselected named profile", () => {
+    expect(() =>
+      validateExporterCredentialNames(namedProfiles("REVIEW_AUTH"), [])
+    ).toThrow(/use a distinct exporter credential name/);
+  });
+
+  it("returns only the unrelated exporter reference for stripping", () => {
+    expect(
+      validateExporterCredentialNames(namedProfiles("EXPORT_AUTH"), [])
+    ).toEqual(new Set(["EXPORT_AUTH"]));
+  });
+
+  it.each([
+    ["CLAUDE_CODE_OAUTH_TOKEN", "claude-print", "codex-app-server", "default"],
+    ["AWS_SECRET_ACCESS_KEY", "codex-app-server", "claude-print", "review"],
+    ["OPENAI_PROJECT", "claude-print", "codex-app-server", "review"],
+  ])(
+    "identifies the metrics header and owner of %s",
+    (name, kind, other, owner) => {
+      const workflow = parseWorkflowMarkdown(`---
+runtime:
+  kind: ${kind}
+runtimes:
+  review:
+    kind: ${other}
+observability:
+  otlp:
+    metrics:
+      headers: env:${name}
+---
+Prompt`);
+      expect(() => validateExporterCredentialNames(workflow, [])).toThrow(
+        `observability.otlp.metrics.headers conflicts with runtime profile "${owner}"`
+      );
+    }
+  );
+
+  it("checks the implicit Codex default for legacy workflows", () => {
+    const workflow = parseWorkflowMarkdown(`---
+observability:
+  otlp:
+    logs:
+      headers:
+        Authorization: $OPENAI_ORG_ID
+---
+Prompt`);
+    expect(() => validateExporterCredentialNames(workflow, [])).toThrow(
+      'observability.otlp.logs.headers conflicts with runtime profile "default"'
+    );
+  });
+
+  it("accepts a Claude-only reference without a Claude runtime", () => {
+    expect(
+      validateExporterCredentialNames(
+        namedProfiles("AWS_SECRET_ACCESS_KEY"),
+        []
+      )
+    ).toEqual(new Set(["AWS_SECRET_ACCESS_KEY"]));
+  });
+
   it.each([false, true])(
     "strips all final sources when enabled=%s",
     (enabled) => {

@@ -13,9 +13,18 @@ const messages: Record<OtlpValidationReason, string> = {
     "OTLP custom resource attribute is invalid or reserved; use finite scalar values and preserve runtime identity.",
 };
 
-/** Fixed reasons contain no configuration values, keys or credential names. */
+/** Only the schema field and validated profile ID may identify a conflict. */
 export class OtlpValidationError extends WorkflowValidationError {
-  constructor(public readonly reason: OtlpValidationReason) {
-    super("workflow_validation_error", "observability.otlp", messages[reason]);
+  constructor(
+    public readonly reason: OtlpValidationReason,
+    conflict?: { field: string; profile: string }
+  ) {
+    super(
+      "workflow_validation_error",
+      conflict?.field ?? "observability.otlp",
+      conflict
+        ? `${conflict.field} conflicts with runtime profile "${conflict.profile}". Please use a distinct exporter credential name.`
+        : messages[reason]
+    );
   }
 }

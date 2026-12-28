@@ -259,7 +259,8 @@ async function resolveConfiguredLinearToken(
 
 async function preflightWorkflowStart(
   projectConfig: OrchestratorProjectConfig,
-  runtimeRoot: string
+  runtimeRoot: string,
+  environment: NodeJS.ProcessEnv
 ): Promise<
   | { ok: true; workflow: ParsedWorkflow | null; otlpEnabled: boolean }
   | { ok: false }
@@ -269,10 +270,6 @@ async function preflightWorkflowStart(
   if (!workflowPath) return { ok: true, workflow: null, otlpEnabled: false };
 
   try {
-    const environment = resolveManagedProjectEnvironment(
-      projectConfig,
-      runtimeRoot
-    );
     const workflow = parseWorkflowMarkdown(
       await readFile(workflowPath, "utf8"),
       environment,
@@ -657,8 +654,8 @@ function parsePort(value: string, optionName: string): number {
   return parsed;
 }
 
-function resolveHttpApiToken(): string {
-  const configured = process.env[HTTP_API_TOKEN_ENV]?.trim();
+function resolveHttpApiToken(environment = process.env): string {
+  const configured = environment[HTTP_API_TOKEN_ENV]?.trim();
   return configured || randomBytes(32).toString("base64url");
 }
 
@@ -1144,9 +1141,14 @@ const handler = async (
   if (!authPreflight.ok) {
     return;
   }
-  const workflowPreflight = await preflightWorkflowStart(
+  const environment = resolveManagedProjectEnvironment(
     projectConfig,
     runtimeRoot
+  );
+  const workflowPreflight = await preflightWorkflowStart(
+    projectConfig,
+    runtimeRoot,
+    environment
   );
   if (!workflowPreflight.ok) {
     return;
@@ -1161,7 +1163,7 @@ const handler = async (
   const explicitHttpPort =
     parsed.httpPortExplicit ||
     (parsed.httpPort === undefined && configuredServerPort !== undefined);
-  const httpApiToken = resolveHttpApiToken();
+  const httpApiToken = resolveHttpApiToken(environment);
   const httpHost = parsed.bindAll ? BIND_ALL_HTTP_HOST : DEFAULT_HTTP_HOST;
 
   if (parsed.daemon) {

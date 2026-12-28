@@ -359,6 +359,14 @@ export type OrchestratorEvent =
   | TrackerStateRequestEvent
   | TrackerTransitionCommentEvent
   | RunDispatchedEvent
+  | {
+      at: string;
+      event: "runtime_profile_changed";
+      projectId: string;
+      issueIdentifier: string;
+      issueId: string;
+      runtimeProfile?: string;
+    }
   | WorkerCredentialMissingEvent
   | RunRecoveredEvent
   | RunRestartFailedEvent

@@ -6,6 +6,7 @@ import {
 import {
   resolveOtlpConfiguration,
   WorkflowValidationError,
+  type WorkflowDefinition,
   type WorkflowOtlpPolicy,
   type OtlpSafeDescriptor,
 } from "@gh-symphony/core";
@@ -52,14 +53,18 @@ export async function inspectOtlp(
   fetchImpl: typeof fetch = probeRequest,
   owner: {
     trackerSecretNames?: readonly string[];
-    runtimeAuthName?: string;
+    defaultRuntimeAuthNames?: readonly string[];
+    runtime?: WorkflowDefinition["runtime"];
+    runtimeProfiles?: WorkflowDefinition["runtimeProfiles"];
     resourceIdentity?: Record<string, string>;
   } = {}
 ) {
   validateExporterCredentialNames(
     {
-      observability: { otlp: policy },
-      runtime: { auth: { env: owner.runtimeAuthName } },
+      observability: { otlp: policy ?? null },
+      defaultRuntimeAuthNames: owner.defaultRuntimeAuthNames,
+      runtimeProfiles: owner.runtimeProfiles,
+      runtime: owner.runtime,
     },
     owner.trackerSecretNames ?? []
   );
