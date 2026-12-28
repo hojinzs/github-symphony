@@ -202,6 +202,15 @@ the tracker adapter:
   retry that just ran; it still consumes neither failure budget nor retry
   backoff. Due reservations are excluded from retry-fire capacity accounting
   and count as running immediately after restart.
+- The original retry remains active through `before_run`. Coordination retires
+  it before saving the replacement, which stays retryable until the worker
+  PID is saved. If a stop separates those writes, reconciliation restores
+  the failed run named by the queued reservation. A failed launch can also
+  leave the issue pointing to a prepared replacement as running. Recovery
+  requeues that replacement if launch failed before acquiring a PID. This
+  includes later retries that use normal dispatch after a previous failure
+  cleared the current run ID. Both paths require no active successor and
+  retain normal tracker and capacity checks.
 - The repository intentionally diverges from the upstream `on_retry_timer`
   pseudocode for rate limits only. Instead of incrementing the attempt on
   every failed refresh, Coordination treats a typed
