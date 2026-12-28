@@ -58,6 +58,8 @@ import {
   resolveOtlpConfiguration,
   type WorkflowDefinition,
   resolveWorkflowExecutionPhase,
+  resolveRuntimeByProfile,
+  resolveRuntimeForState,
   resolveWorkflowRuntimeCommand,
   resolveWorkflowRuntimeTimeouts,
   resolveIssueWorkspaceDirectory,
@@ -223,6 +225,11 @@ function formatFatalHookError(result: HookResult): string {
       : 'after_create hook skipped: configure "hooks.after_create" to populate fresh workspaces';
   }
   return `${result.kind} hook ${result.outcome}: ${result.error ?? "unknown hook failure"}`;
+}
+
+// Legacy workflows and run records omit the runtime kind and use Codex.
+function usesCodex(kind: OrchestratorRunRecord["runtimeKind"]): boolean {
+  return kind === undefined || kind === "codex-app-server";
 }
 
 export function clampPollInterval(intervalMs: number): number {
@@ -1519,8 +1526,13 @@ export class OrchestratorService {
   }
 
   private dispatchPause(resolution: WorkflowResolution) {
-    const kind = resolution.workflow.runtime?.kind ?? "codex-app-server";
-    return kind === "codex-app-server" ? this.codexPause() : null;
+    const { runtime, runtimeProfiles } = resolution.workflow;
+    const hasCodex =
+      usesCodex(runtime?.kind) ||
+      Object.values(runtimeProfiles).some(
+        (profile) => profile.kind === "codex-app-server"
+      );
+    return hasCodex ? this.codexPause() : null;
   }
 
   private async reconcileProject(
@@ -2107,9 +2119,13 @@ export class OrchestratorService {
         }
         if (
           pause &&
+          usesCodex(
+            resolveRuntimeForState(workflowResolution.workflow, issue.state)
+              ?.runtime.kind
+          ) &&
           !(await pause.allow(now.getTime(), tenant.projectId + "/" + issue.id))
         ) {
-          break;
+          continue;
         }
         const failureRetryRearmed = this.isFailureRetryRearmedIssue(
           issue,
@@ -2299,18 +2315,7 @@ export class OrchestratorService {
           ...buildStructuredTrackerEventMetadata(tenant, trackerAdapter, issue),
           rateLimits: eventRateLimits,
         });
-        await this.store.appendRunEvent(run.runId, {
-          at: now.toISOString(),
-          event: "run-dispatched",
-          projectId: tenant.projectId,
-          issueIdentifier: issue.identifier,
-          issueId: run.issueId,
-          issueState: issue.state,
-          workflowRevision: (
-            await this.loadProjectWorkflow(tenant, issue.repository)
-          ).revision,
-          ...buildStructuredTrackerEventMetadata(tenant, trackerAdapter, issue),
-        });
+        await this.recordDispatch(tenant, trackerAdapter, issue, run, now);
         this.logVerbose(
           `[dispatch] Issue ${issue.identifier} → run ${run.runId}`
         );
@@ -3785,6 +3790,16 @@ export class OrchestratorService {
     const shouldSaveWorkspaceRecord =
       !existingWorkspaceAtConfiguredRoot || createdNow;
 
+    const profile = resolveRuntimeForState(
+      workflowForPopulate.workflow,
+      issue.state
+    );
+    const runtimeProfile = profile?.profileId ?? "default";
+    const runtime = profile?.runtime ?? null;
+    const agentCommand = resolveWorkflowRuntimeCommand(
+      runtime,
+      workflowForPopulate.workflow.codex
+    );
     const destinations = resolveRuntimeSkillsDirectories(
       repositoryDirectory,
       workflowForPopulate.workflow
@@ -3929,7 +3944,7 @@ export class OrchestratorService {
     }
 
     const runtimeTimeouts = resolveWorkflowRuntimeTimeouts(
-      workflow.workflow.runtime,
+      runtime,
       workflow.workflow.codex
     );
     // Snapshot the project environment at the worker consumption point. The
@@ -3956,7 +3971,7 @@ export class OrchestratorService {
         SYMPHONY_PROJECT_DIR:
           tenant.projectDir ?? this.store.projectDir(tenant.projectId),
         SYMPHONY_TRUST_REPO_CONFIG: String(
-          workflow.workflow.runtime?.isolation.trustRepoConfig === true
+          runtime?.isolation.trustRepoConfig === true
         ),
         SYMPHONY_RUN_ID: runId,
         SYMPHONY_ISSUE_STATE: issue.state,
@@ -3980,10 +3995,8 @@ export class OrchestratorService {
         ...workerCredentials,
         SYMPHONY_RENDERED_PROMPT: renderedPrompt,
         SYMPHONY_WORKFLOW_PATH: workflow.workflowPath ?? "",
-        SYMPHONY_AGENT_COMMAND: resolveWorkflowRuntimeCommand(
-          workflow.workflow.runtime,
-          workflow.workflow.codex
-        ),
+        SYMPHONY_RUNTIME_PROFILE: runtimeProfile,
+        SYMPHONY_AGENT_COMMAND: agentCommand,
         SYMPHONY_APPROVAL_POLICY: workflow.workflow.codex.approvalPolicy ?? "",
         SYMPHONY_THREAD_SANDBOX: workflow.workflow.codex.threadSandbox ?? "",
         SYMPHONY_TURN_SANDBOX_POLICY:
@@ -4032,6 +4045,9 @@ export class OrchestratorService {
       issueState: issue.state,
       issueUpdatedAt: issue.updatedAt,
       repository: issue.repository,
+      runtimeProfile,
+      runtimeKind: runtime?.kind ?? "codex-app-server",
+      model: runtime?.model ?? null,
       status: "running",
       attempt: options.attempt ?? 1,
       processId,
@@ -4315,7 +4331,11 @@ export class OrchestratorService {
     }
 
     if (this.isRunProcessRunning(run)) {
-      const retryPolicy = await this.loadRetryPolicy(tenant, run.repository);
+      const retryPolicy = await this.loadRetryPolicy(
+        tenant,
+        run.repository,
+        run.runtimeProfile
+      );
       const configuredStallTimeoutMs = retryPolicy?.stallTimeoutMs ?? null;
       const lastActivityAtMs = parseTimestampMs(
         run.lastEventAt ?? run.startedAt
@@ -4502,7 +4522,11 @@ export class OrchestratorService {
       }
 
       const pause = this.dispatchPause(retryWorkflow);
-      if (await pause?.waiting(now.getTime())) {
+      if (
+        usesCodex(retryWorkflow.workflow.runtime?.kind) &&
+        Object.keys(retryWorkflow.workflow.agent.runtimeByState).length === 0 &&
+        (await pause?.waiting(now.getTime()))
+      ) {
         return { issueRecords, recovered: false };
       }
       const retryAction = await this.resolveRetryRestartAction(
@@ -4568,6 +4592,12 @@ export class OrchestratorService {
 
       if (
         pause &&
+        usesCodex(
+          resolveRuntimeForState(
+            retryWorkflow.workflow,
+            retryAction.issue.state
+          )?.runtime.kind
+        ) &&
         !(await pause.allow(
           now.getTime(),
           tenant.projectId + "/" + run.issueId
@@ -4690,12 +4720,14 @@ export class OrchestratorService {
       };
     }
 
-    const limit =
-      runWithTokens.usageLimit ??
-      usageLimit(runWithTokens.lastError, now.getTime());
+    const isCodex = usesCodex(runWithTokens.runtimeKind);
+    const limit = isCodex
+      ? (runWithTokens.usageLimit ??
+        usageLimit(runWithTokens.lastError, now.getTime()))
+      : null;
     if (limit && !runWithTokens.usageLimit) {
       await this.codexPause().pause(now.getTime(), limit.reset);
-    } else if (runWithTokens.runPhase === "succeeded") {
+    } else if (isCodex && runWithTokens.runPhase === "succeeded") {
       await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
     }
     const finalizationExhausted = currentTrackerProgress?.state === "unknown";
@@ -5134,8 +5166,9 @@ export class OrchestratorService {
               ? {}
               : { tokenUsageMeasured: event.tokenUsageMeasured }),
           };
+    const isCodex = usesCodex(provenance.runtimeKind ?? run.runtimeKind);
     const limit =
-      event.type === "turn_failed"
+      isCodex && event.type === "turn_failed"
         ? usageLimit(event.error, this.now().getTime())
         : null;
     if (
@@ -5229,7 +5262,8 @@ export class OrchestratorService {
     }
 
     if (event.type === "turn_completed") {
-      await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
+      if (isCodex)
+        await this.codexPause().succeeded(run.projectId + "/" + run.issueId);
       await this.store.appendRunEvent(runId, {
         at: event.completedAt,
         event: "turn_completed",
@@ -6208,6 +6242,30 @@ export class OrchestratorService {
     );
   }
 
+  private async recordDispatch(
+    tenant: OrchestratorProjectConfig,
+    trackerAdapter: OrchestratorTrackerAdapter,
+    issue: TrackedIssue,
+    run: OrchestratorRunRecord,
+    now: Date
+  ): Promise<void> {
+    await this.store.appendRunEvent(run.runId, {
+      at: now.toISOString(),
+      event: "run-dispatched",
+      runtimeProfile: run.runtimeProfile,
+      runtimeKind: run.runtimeKind,
+      model: run.model,
+      projectId: tenant.projectId,
+      issueIdentifier: issue.identifier,
+      issueId: run.issueId,
+      issueState: issue.state,
+      workflowRevision: (
+        await this.loadProjectWorkflow(tenant, issue.repository)
+      ).revision,
+      ...buildStructuredTrackerEventMetadata(tenant, trackerAdapter, issue),
+    });
+  }
+
   private async restartRun(
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
@@ -6239,8 +6297,9 @@ export class OrchestratorService {
     let nextIssueRecords = issueRecords;
     let preparedRun: OrchestratorRunRecord | null = null;
     let restarted: OrchestratorRunRecord;
+    let issue: TrackedIssue;
     try {
-      const issue =
+      issue =
         refreshedIssue ??
         resolveTrackerAdapter(tenant.tracker).reviveIssue(tenant, run);
       const recovery = await this.resolveRetryRunRecoveryContext(tenant, run);
@@ -6325,6 +6384,13 @@ export class OrchestratorService {
       turnCount: 0,
     };
     await this.saveLifecycleRun(recoveredRecord);
+    await this.recordDispatch(
+      tenant,
+      resolveTrackerAdapter(tenant.tracker),
+      issue,
+      recoveredRecord,
+      now
+    );
     await this.store.saveProjectIssueOrchestrations(
       tenant.projectId,
       nextIssueRecords
@@ -6727,7 +6793,8 @@ export class OrchestratorService {
 
   private async loadRetryPolicy(
     tenant: OrchestratorProjectConfig,
-    repository: RepositoryRef
+    repository: RepositoryRef,
+    profileId = "default"
   ): Promise<{
     baseDelayMs: number;
     maxDelayMs: number;
@@ -6746,7 +6813,7 @@ export class OrchestratorService {
           this.dependencies.retryBackoffMs ??
           resolution.workflow.agent.maxRetryBackoffMs,
         stallTimeoutMs: resolveWorkflowRuntimeTimeouts(
-          resolution.workflow.runtime,
+          resolveRuntimeByProfile(resolution.workflow, profileId),
           resolution.workflow.codex
         ).stallTimeoutMs,
       };
