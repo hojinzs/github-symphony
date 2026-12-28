@@ -13704,6 +13704,131 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
   }
 
   it.each([
+    ["running", "canceled_by_reconciliation"],
+    ["retry_queued", "canceled_by_reconciliation"],
+    ["retry_queued", "failed"],
+  ] as const)(
+    "releases a split cancellation from %s (%s) before redispatch",
+    async (state, runPhase) => {
+      const { store, service, queued, spawnImpl, fetchImpl } =
+        await createDueRetryFixture();
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      await store.saveProjectIssueOrchestrations("tenant-1", [
+        {
+          ...owner!,
+          state,
+          failureRetryCount: 2,
+          retryEntry: state === "running" ? null : owner!.retryEntry,
+        },
+      ]);
+      await store.saveRun({
+        ...queued,
+        status: "suppressed",
+        runPhase,
+        lastError:
+          runPhase === "failed"
+            ? "git_transport_failed: push"
+            : queued.lastError,
+        nextRetryAt: null,
+        processId: null,
+        completedAt: queued.updatedAt,
+      });
+      fetchImpl.mockResolvedValueOnce(createEmptyTrackerResponse());
+      await service.recover();
+      expect(spawnImpl).not.toHaveBeenCalled();
+      expect(
+        await store.loadProjectIssueOrchestrations("tenant-1")
+      ).toMatchObject([
+        {
+          state: "released",
+          currentRunId: null,
+          retryEntry: null,
+          failureRetryCount: 2,
+        },
+      ]);
+
+      await service.runOnce();
+      expect(spawnImpl).toHaveBeenCalledOnce();
+      const [next] = await store.loadProjectIssueOrchestrations("tenant-1");
+      expect(next).toMatchObject({ state: "running", retryEntry: null });
+      expect(next?.currentRunId).not.toBe(queued.runId);
+    }
+  );
+
+  it.each([
+    ["running", "canceled_by_reconciliation"],
+    ["retry_queued", "failed"],
+  ] as const)(
+    "restores an exhausted budget after split suppression from %s (%s)",
+    async (state, runPhase) => {
+      const { store, service, queued, spawnImpl } =
+        await createDueRetryFixture();
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      await store.saveProjectIssueOrchestrations("tenant-1", [
+        {
+          ...owner!,
+          state,
+          failureRetryCount: 9,
+          retryEntry: state === "running" ? null : owner!.retryEntry,
+        },
+      ]);
+      const suppression =
+        "Run suppressed: max_failure_retries_exceeded. failureRetryCount=10. maxFailureRetries=10.";
+      await store.saveRun({
+        ...queued,
+        status: "suppressed",
+        runPhase,
+        lastError:
+          runPhase === "failed"
+            ? `git_transport_failed: push (${suppression})`
+            : suppression,
+        nextRetryAt: null,
+        processId: null,
+        completedAt: queued.updatedAt,
+      });
+
+      await service.recover();
+      await service.runOnce();
+      expect(spawnImpl).not.toHaveBeenCalled();
+      expect(
+        await store.loadProjectIssueOrchestrations("tenant-1")
+      ).toMatchObject([
+        {
+          state: "released",
+          currentRunId: null,
+          retryEntry: null,
+          failureRetryCount: 10,
+          failureRetrySuppressedState: queued.issueState,
+        },
+      ]);
+    }
+  );
+
+  it("reattaches a live worker behind a legacy claim", async () => {
+    const { store, service, spawnImpl } =
+      await createSuccessfulFinalizationFixture("Todo", {
+        processId: 4105,
+        isProcessRunning: (pid) => pid === 4105,
+        maxConcurrentAgents: 1,
+      });
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    await store.saveProjectIssueOrchestrations("tenant-1", [
+      {
+        ...owner!,
+        state: "claimed",
+        currentRunId: null,
+      },
+    ]);
+    const run = (await store.loadRun("run-1"))!;
+    await store.saveRun({ ...run, runPhase: "streaming_turn" });
+    await service.recover();
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(
+      await store.loadProjectIssueOrchestrations("tenant-1")
+    ).toMatchObject([{ currentRunId: run.runId, state: "running" }]);
+  });
+
+  it.each([
     { runPhase: "failed" as const },
     { runPhase: "succeeded" as const },
     { workerExitCode: 1 },
@@ -22261,59 +22386,82 @@ Prefer focused changes.
     expect(spawnImpl).not.toHaveBeenCalled();
   });
 
-  it("repopulates an unrecorded checkout interrupted after branch creation", async () => {
-    process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
-    const tempRoot = await mkdtemp(
-      join(tmpdir(), "orchestrator-partial-population-recovery-")
-    );
-    const repository = await createRepositoryFixture(
-      tempRoot,
-      "acme",
-      "platform"
-    );
-    const store = new OrchestratorFsStore(tempRoot);
-    const projectConfig = createProjectConfig(tempRoot, repository);
-    await store.saveProjectConfig(projectConfig);
-    await writeFile(
-      join(store.projectDir(projectConfig.projectId), ".env"),
-      "SYMPHONY_ALLOW_WORKFLOW_HOOKS=1\n",
-      "utf8"
-    );
-    const workspaceKey = deriveIssueWorkspaceKey(
-      {
-        adapter: "github-project",
-        issueSubjectId: "issue-1",
-      },
-      "acme/platform#1"
-    );
-    const workspacePath = resolveIssueWorkspaceDirectory(
-      store.projectDir(projectConfig.projectId),
-      workspaceKey
-    );
-    const repositoryPath = join(workspacePath, "repository");
-    await mkdir(workspacePath, { recursive: true });
-    execSync(
-      `git clone ${shell(repository.path)} ${shell(repositoryPath)} && git -C ${shell(repositoryPath)} checkout -b symphony/tenant-1/acme-platform-1`,
-      { stdio: "ignore" }
-    );
-    await writeFile(join(repositoryPath, ".population-incomplete"), "partial");
+  it.each(["clone", "after_create"])(
+    "recovers a legacy claim interrupted during %s",
+    async (phase) => {
+      process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+      const tempRoot = await mkdtemp(
+        join(tmpdir(), "orchestrator-partial-population-recovery-")
+      );
+      const repository = await createRepositoryFixture(
+        tempRoot,
+        "acme",
+        "platform"
+      );
+      const store = new OrchestratorFsStore(tempRoot);
+      const projectConfig = createProjectConfig(tempRoot, repository);
+      await store.saveProjectConfig(projectConfig);
+      await writeFile(
+        join(store.projectDir(projectConfig.projectId), ".env"),
+        "SYMPHONY_ALLOW_WORKFLOW_HOOKS=1\n",
+        "utf8"
+      );
+      const workspaceKey = deriveIssueWorkspaceKey(
+        {
+          adapter: "github-project",
+          issueSubjectId: "issue-1",
+        },
+        "acme/platform#1"
+      );
+      const workspacePath = resolveIssueWorkspaceDirectory(
+        store.projectDir(projectConfig.projectId),
+        workspaceKey
+      );
+      const repositoryPath = join(workspacePath, "repository");
+      await mkdir(workspacePath, { recursive: true });
+      if (phase === "clone") {
+        await mkdir(join(repositoryPath, ".git"), { recursive: true });
+      } else {
+        execSync(
+          `git clone ${shell(repository.path)} ${shell(repositoryPath)} && git -C ${shell(repositoryPath)} checkout -b symphony/tenant-1/acme-platform-1`,
+          { stdio: "ignore" }
+        );
+      }
+      await writeFile(
+        join(repositoryPath, ".population-incomplete"),
+        "partial"
+      );
 
-    const spawnImpl = vi.fn().mockReturnValue({ pid: 4308, unref: vi.fn() });
-    const service = new OrchestratorService(store, projectConfig, {
-      fetchImpl: vi.fn().mockResolvedValue(createTrackerResponse(repository)),
-      spawnImpl: spawnImpl as never,
-    });
+      await store.saveProjectIssueOrchestrations(projectConfig.projectId, [
+        {
+          issueId: "issue-1",
+          identifier: "acme/platform#1",
+          workspaceKey,
+          completedOnce: false,
+          failureRetryCount: 0,
+          state: "claimed",
+          currentRunId: null,
+          retryEntry: null,
+          updatedAt: new Date().toISOString(),
+        },
+      ]);
+      const spawnImpl = vi.fn().mockReturnValue({ pid: 4308, unref: vi.fn() });
+      const service = new OrchestratorService(store, projectConfig, {
+        fetchImpl: vi.fn().mockResolvedValue(createTrackerResponse(repository)),
+        spawnImpl: spawnImpl as never,
+      });
 
-    await service.runOnce();
+      await service.recover();
 
-    expect(spawnImpl).toHaveBeenCalledOnce();
-    await expect(gitModule.readGitCurrentBranch(repositoryPath)).resolves.toBe(
-      "symphony/tenant-1/acme-platform-1"
-    );
-    await expect(
-      access(join(repositoryPath, ".population-incomplete"))
-    ).rejects.toMatchObject({ code: "ENOENT" });
-  });
+      expect(spawnImpl).toHaveBeenCalledOnce();
+      await expect(
+        gitModule.readGitCurrentBranch(repositoryPath)
+      ).resolves.toBe("symphony/tenant-1/acme-platform-1");
+      await expect(
+        access(join(repositoryPath, ".population-incomplete"))
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  );
 
   it("passes issue workspace root to after_run hook environment", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
