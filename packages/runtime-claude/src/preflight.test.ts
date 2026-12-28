@@ -119,24 +119,67 @@ echo "claude 1.2.3"
   it.each([
     [
       "mise.toml",
+      "mise parse error. Check configuration and env files",
       "mise ERROR TOML parse error at line 3, column 12\n" +
         '2 | DB_PASS = "dummy-before"\n3 | MYSQL_PWD = dummy-broken\n' +
         '4 | SLACK_WEBHOOK_URL = "https://example.invalid/dummy-after"',
     ],
     [
       "template",
+      "mise template error. Check template variables",
       "mise ERROR Failed to render template: postgres://user:dummy-password@db/{{ env.UNSET }}",
     ],
     [
       "JSON",
+      "mise parse error. Check configuration and env files",
       'mise ERROR invalid type: string "dummy-json", expected a map at line 1 column 12',
     ],
     [
       "YAML",
+      "mise parse error. Check configuration and env files",
       "mise ERROR invalid type: sequence, expected a string\n  - dummy-yaml",
     ],
-    ["TOML", "mise ERROR failed to parse env.toml\n1 | VALUE = dummy-toml"],
-  ])("omits source from mise %s errors", async (_, stderr) => {
+    [
+      "legacy config",
+      "mise parse error. Check configuration and env files",
+      "Error: failed to parse .rtx.toml\n1 | DB_PASS = dummy-legacy",
+    ],
+    [
+      "trust",
+      "mise configuration is not trusted. Review the file before running mise trust",
+      "mise ERROR Config files in /dummy-project/mise.toml are not trusted.",
+    ],
+    [
+      "install",
+      "mise tool is not installed. Run mise install",
+      "mise ERROR tool not installed: dummy-tool@1",
+    ],
+    [
+      "missing version",
+      "mise tool is not installed. Run mise install",
+      "mise ERROR missing tool version: dummy-tool@1",
+    ],
+    [
+      "selection",
+      "mise has no version set. Select a version with mise use",
+      "mise ERROR No version is set for shim: dummy-tool",
+    ],
+    [
+      "broken shim",
+      "mise shim is invalid. Run mise reshim",
+      "mise ERROR dummy-tool is not a valid shim",
+    ],
+    [
+      "unknown",
+      "mise failed. Check configuration, env files and templates.",
+      "mise ERROR dummy-unknown",
+    ],
+    [
+      "TOML",
+      "mise parse error. Check configuration and env files",
+      "mise ERROR failed to parse env.toml\n1 | VALUE = dummy-toml",
+    ],
+  ])("omits source from mise %s errors", async (_, expected, stderr) => {
     const report = await runClaudePreflight(
       {
         cwd: process.cwd(),
@@ -153,7 +196,7 @@ echo "claude 1.2.3"
       /dummy-|DB_PASS|MYSQL_PWD|SLACK_WEBHOOK_URL|env\.UNSET/
     );
     expect(formatClaudePreflightText(report)).toContain(
-      "exited with status 1. mise failed. Check configuration, env files and templates."
+      "exited with status 1. " + expected
     );
   });
 

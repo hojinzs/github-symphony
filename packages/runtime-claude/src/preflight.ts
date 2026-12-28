@@ -200,15 +200,16 @@ function shimDiagnostic(
     text = text.replaceAll(secret, "[REDACTED]");
   }
   const diagnostic = redactObservabilityText(text).replace(/\s+/g, " ").trim();
-  if (/\bmise\b/i.test(stripVTControlCharacters(raw))) {
-    return miseDiagnostic(diagnostic);
+  const source = stripVTControlCharacters(raw);
+  if (/\bmise\b|\.rtx\.toml\b/i.test(source)) {
+    return miseDiagnostic(diagnostic, source);
   }
   return diagnostic.slice(0, 512);
 }
 
 // mise can echo entire templates, neighbouring lines and arbitrary typed
 // values. Only forward known messages whose payload has been fully masked.
-function miseDiagnostic(text: string): string {
+function miseDiagnostic(text: string, source: string): string {
   const version = text.match(/^mise: (?:no version selected|invalid version)/i);
   if (version) return version[0];
   if (
@@ -220,6 +221,29 @@ function miseDiagnostic(text: string): string {
     )
   ) {
     return text.slice(0, 512);
+  }
+  // Match before redaction can obscure the cause. Never interpolate source.
+  if (
+    /template error|(?:render|parse|rendering|parsing) (?:a )?template/i.test(
+      source
+    )
+  ) {
+    return "mise template error. Check template variables and syntax.";
+  }
+  if (/parse error|failed to parse|error parsing|invalid type/i.test(source)) {
+    return "mise parse error. Check configuration and env files for invalid syntax or values.";
+  }
+  if (/not trusted/i.test(source)) {
+    return "mise configuration is not trusted. Review the file before running mise trust.";
+  }
+  if (/not installed|missing tool version/i.test(source)) {
+    return "mise tool is not installed. Run mise install.";
+  }
+  if (/no version (?:is )?set/i.test(source)) {
+    return "mise has no version set. Select a version with mise use.";
+  }
+  if (/not a valid shim/i.test(source)) {
+    return "mise shim is invalid. Run mise reshim.";
   }
   return "mise failed. Check configuration, env files and templates.";
 }
