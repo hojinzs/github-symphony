@@ -5,11 +5,14 @@ import {
 
 import { OtlpValidationError } from "./otlp-validation-error.js";
 
+type RuntimeCredential = { auth: { env?: string | null } };
+
 /** Validate name-only ownership, then return exporter references for stripping. */
 export function validateExporterCredentialNames(
   workflow: {
     observability?: { otlp?: WorkflowOtlpPolicy | null } | null;
-    runtime?: { auth: { env?: string | null } } | null;
+    runtime?: RuntimeCredential | null;
+    runtimeProfiles?: Record<string, RuntimeCredential>;
   },
   trackerSecretNames: readonly string[],
   retainedNames: ReadonlySet<string> = new Set()
@@ -23,8 +26,13 @@ export function validateExporterCredentialNames(
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "SYMPHONY_ORCHESTRATOR_TOKEN",
-    ...(workflow.runtime?.auth.env ? [workflow.runtime.auth.env] : []),
   ]);
+  for (const runtime of [
+    workflow.runtime,
+    ...Object.values(workflow.runtimeProfiles ?? {}),
+  ]) {
+    if (runtime?.auth.env) required.add(runtime.auth.env);
+  }
   for (const name of new Set([...required, ...names])) {
     if (
       (names.has(name) &&

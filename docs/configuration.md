@@ -1256,8 +1256,9 @@ along with `OTEL_EXPORTER_OTLP_*HEADERS`, `*CLIENT_KEY`, and
 project environment policy stays unchanged; no agent OTEL inheritance is added.
 
 Exporter auth references must use distinct names from agent, tracker, and reserved
-child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and
-`runtime.auth.env`. A shared name is rejected visibly before OTLP value resolution,
+child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
+every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
+and `doctor` reject a shared name before OTLP value resolution,
 even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
 need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no
