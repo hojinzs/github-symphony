@@ -21,7 +21,7 @@ runtimes:
     kind: custom
     command: reviewer
     auth:
-      env: REVIEW_AUTH
+      env: [REVIEW_ID, REVIEW_AUTH]
 observability:
   otlp:
     enabled: false

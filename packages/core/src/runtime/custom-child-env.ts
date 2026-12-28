@@ -157,7 +157,7 @@ export function buildCustomRuntimeChildEnvironment(options: {
   source?: NodeJS.ProcessEnv;
   input?: NodeJS.ProcessEnv;
   authEnvKeys?: readonly string[];
-  /** Single-name input from the orchestrator runtime factory. */
+  /** Backward-compatible single-name input. */
   authEnvKey?: string;
   profileAuthNames?: readonly string[];
   inheritEnvironment?: boolean;
@@ -184,7 +184,9 @@ export function buildCustomRuntimeChildEnvironment(options: {
       }
     }
     for (const name of authEnvKeys) {
-      const value = input[name] ?? source[name];
+      const value =
+        (Object.hasOwn(input, name) ? input[name] : undefined) ??
+        (Object.hasOwn(source, name) ? source[name] : undefined);
       if (value !== undefined) env[name] = value;
     }
   }

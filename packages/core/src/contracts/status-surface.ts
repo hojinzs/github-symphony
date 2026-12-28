@@ -233,6 +233,11 @@ export type OrchestratorRunRecord = TokenMeasurementProvenance & {
   workerExitSignal?: string | null;
   /** Stable process start-time identity used to reject PID reuse. */
   processIdentity?: string | null;
+  /** Last active state charged while the tracker moves out of active states. */
+  slotState?: string;
+  /** Detached children observed during polling, shutdown or leader exit. */
+  workerGroupMembers?: { pid: number; identity: string }[];
+  workerStop?: { requestedAt: string };
   /** Project-lock owner identity of the orchestrator instance that spawned this run. */
   ownerInstanceId?: string | null;
   /** Stable process start-time identity of the project-lock owner. */

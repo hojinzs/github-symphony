@@ -62,12 +62,20 @@ gh-symphony project start --project-dir <path>
 Each start that acquires the project locks records its cause and process ID in
 `lifecycle/start.json` under the project runtime. If workflow validation fails,
 check `lifecycle/last-exit.json` for the diagnostic code.
+After an interrupted turn, `gh-symphony project status` and the recovery prompt show renamed files under their new paths. They quote names containing control characters so each name stays on one line.
+
 Run `gh-symphony project status` to see the start cause and last recorded exit
 reason. `project stop` records the intended target before sending a signal,
 including when `--force` prevents the daemon from writing an exit record.
 If the intent cannot be saved, the CLI warns and still attempts the stop.
 A graceful `project stop` preserves the current attempt and failure count for
 active issues. Workers that already failed still consume a retry.
+If a worker is still exiting, `project status` names the waiting issue. The
+worker keeps its workspace and concurrency slots until its process group exits,
+even after a stall timeout or when only the agent remains. After ten seconds,
+the daemon can force the group to stop if the original worker or a recorded
+child still matches its process identity. If the daemon missed the worker’s
+exit and cannot verify a surviving child, it shows the wait without signaling.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree
@@ -1222,6 +1230,10 @@ Look for `workspace-cleanup-deferred` in the daemon log. An unreadable checkout
 does not prevent other issues from starting. Recovery and cleanup skip optional
 Git locks so a timed-out status check leaves the index available for new commits.
 
+Recovery and cleanup disable Git hooks and filesystem monitors. Repository
+clean filters can still run during status checks. They must work without
+daemon credentials or global and system Git configuration.
+
 Cleanup does not check stashes or commits reachable only from other local
 branches. Push or back up that work separately. After an upgrade, older runs
 may lack a recorded push SHA (`publishedHead`), so the daemon may keep a
@@ -1293,9 +1305,11 @@ CLI credentials remain outside the child boundary.
 
 Claude excludes OpenAI variables and credentials declared by the default
 runtime or named profiles, except for Claude provider sign-in variables.
-Custom commands receive only their declared provider key by default. To share
-one key explicitly, set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
-on the Claude or custom profile. Choose a dedicated credential name. Workflow
+Custom commands receive only their declared provider keys by default. Set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
+to one name or a list such as `[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`
+on a Claude or custom profile. `gh-symphony doctor` lists withheld provider
+and profile credentials by name only. Before the first start, it reads
+`.env` beside `WORKFLOW.md` when checking credentials. Workflow
 validation rejects reserved names such as `PATH` and `HOME` for all runtimes.
 Custom `runtime.isolation.inherit_environment: true`
 can expose undeclared secrets. It filters declared credentials from other

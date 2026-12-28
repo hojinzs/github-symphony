@@ -1,7 +1,7 @@
 # ADR: State-scoped runtime profiles
 
 - **Date**: 2026-10-29
-- **Status**: Proposed
+- **Status**: Accepted
 - **Symphony Layers**: Policy, Configuration, Coordination, Execution, Observability
 - **Related Spec**: `docs/symphony-spec.md` §5 (Workflow), §10 (Runtime), §13 (Runtime Snapshot)
 - **Related ADRs**: [2026-04-15 claude-print runtime support](2026-04-15_claude-print-runtime-support.md), [2026-08-28 agent tool isolation](2026-08-28_agent-tool-isolation.md)

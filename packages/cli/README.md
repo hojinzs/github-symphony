@@ -246,9 +246,11 @@ surfaced in status snapshot warnings.
 
 Claude excludes OpenAI variables and credentials declared by the default
 runtime or named profiles, except for Claude provider sign-in variables.
-Custom commands receive only their declared provider key by default. To share
-one key explicitly, set [`runtime.auth.env`](../../docs/configuration.md#agent-runtime-authentication)
-on the Claude or custom profile. Choose a dedicated credential name. Workflow
+Custom commands receive only their declared provider keys by default. Set [`runtime.auth.env`](../../docs/configuration.md#agent-runtime-authentication)
+to one name or a list such as `[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`
+on a Claude or custom profile. `gh-symphony doctor` lists withheld provider
+and profile credentials by name only. Before the first start, it reads
+`.env` beside `WORKFLOW.md` when checking credentials. Workflow
 validation rejects reserved names such as `PATH` and `HOME` for all runtimes.
 Custom `runtime.isolation.inherit_environment: true`
 can expose undeclared secrets. It filters declared credentials from other
@@ -467,6 +469,10 @@ Look for `workspace-cleanup-deferred` in the daemon log. An unreadable checkout
 does not prevent other issues from starting. Recovery and cleanup skip optional
 Git locks so a timed-out status check leaves the index available for new commits.
 
+Recovery and cleanup disable Git hooks and filesystem monitors. Repository
+clean filters can still run during status checks. They must work without
+daemon credentials or global and system Git configuration.
+
 Cleanup does not check stashes or commits reachable only from other local
 branches. Push or back up that work separately. After an upgrade, older runs
 may lack a recorded push SHA (`publishedHead`), so the daemon may keep a
@@ -484,6 +490,8 @@ each poll until a new run confirms publication.
 A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
+
+After an interrupted turn, `gh-symphony project status` and the recovery prompt show renamed files under their new paths. They quote names containing control characters so each name stays on one line.
 
 If `gh-symphony project status` reports a Codex usage limit, Codex dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
@@ -524,6 +532,15 @@ a matching stop request and `signal` otherwise. Other reasons include
 After a graceful `project stop`, the next start resumes eligible issues at the
 same attempt and failure count, including retries interrupted in `before_run`.
 Independent worker failures still count. A forced stop skips graceful shutdown.
+
+When an issue becomes active again or the daemon restarts, `project status`
+shows the issue and PID of any old worker still exiting. Its workspace and
+concurrency slots stay reserved, including during stall recovery. After ten
+seconds, the next poll sends SIGKILL to the group if the leader still matches
+its recorded identity. If the leader died before or after SIGTERM, a child
+recorded during polling, at leader exit or at stop time must still match both its process ID and
+start identity in that group. A live foreign owner or an unverifiable live
+leader prevents escalation.
 
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI

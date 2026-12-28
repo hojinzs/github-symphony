@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { constants as osConstants } from "node:os";
 import { spawn } from "node:child_process";
 import { access, mkdir } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -5,12 +7,14 @@ import { join } from "node:path";
 import {
   createInvalidWorkflowResolution,
   createDefaultWorkflowResolution,
+  formatRecoveryPath,
   formatWorkflowValidationError,
   WorkflowConfigStore,
   type OrchestratorTrackerAdapter,
   type RepositoryRef,
   type WorkflowResolution,
 } from "@gh-symphony/core";
+import { workspaceGitArgs, workspaceGitEnvironment } from "./workspace-git.js";
 import { getSupportedTrackerKinds } from "./tracker-adapters.js";
 
 const defaultWorkflowConfigStore = new WorkflowConfigStore({
@@ -87,12 +91,14 @@ export async function inspectIssueWorkspaceDirtyStatus(input: {
     return null;
   }
 
-  const status = await readGitStatusPorcelain(repositoryDirectory);
+  const entries = parseGitStatus(
+    await readGitStatusPorcelain(repositoryDirectory)
+  );
   return {
     repositoryDirectory,
-    dirty: status.trim().length > 0,
-    dirtyFiles: parseGitStatusFiles(status),
-    summary: status.trim() ? summarizeGitStatus(status) : null,
+    dirty: entries.length > 0,
+    dirtyFiles: entries.map((entry) => entry.path),
+    summary: summarizeGitStatus(entries),
   };
 }
 
@@ -171,7 +177,8 @@ export function runGitCommand(args: string[]): Promise<void> {
 
 function runCommand(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(command, workspaceGitArgs(args), {
+      env: workspaceGitEnvironment(),
       stdio: "pipe",
     });
     let stderr = "";
@@ -194,22 +201,32 @@ function runCommand(command: string, args: string[]): Promise<void> {
   });
 }
 
-function summarizeGitStatus(status: string): string {
-  const lines = status
-    .trim()
-    .split(/\r?\n/)
-    .map(normalizeWhitespace)
-    .filter(Boolean);
-  const summary = lines.slice(0, 5).join("; ");
-  return lines.length > 5 ? `${summary}; ...` : summary;
+type GitStatusEntry = { path: string; description: string };
+
+function parseGitStatus(status: string): GitStatusEntry[] {
+  const fields = status.split("\0");
+  const entries: GitStatusEntry[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const record = fields[i];
+    if (!record) continue;
+    const code = record.slice(0, 2);
+    const path = record.slice(3);
+    // Porcelain v1 -z puts the destination first and the source in a separate field.
+    const description = /[RC]/.test(code)
+      ? `${code} ${formatRecoveryPath(fields[++i]!)} -> ${formatRecoveryPath(path)}`
+      : `${code} ${formatRecoveryPath(path)}`;
+    entries.push({ path, description });
+  }
+  return entries;
 }
 
-function parseGitStatusFiles(status: string): string[] {
-  return status
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean);
+function summarizeGitStatus(entries: GitStatusEntry[]): string | null {
+  if (!entries.length) return null;
+  const summary = entries
+    .slice(0, 5)
+    .map(({ description }) => normalizeWhitespace(description))
+    .join("; ");
+  return entries.length > 5 ? `${summary}; ...` : summary;
 }
 
 function normalizeWhitespace(value: string): string {
@@ -224,11 +241,10 @@ async function readGitStatusPorcelain(
     [
       "-C",
       repositoryDirectory,
-      "-c",
-      "core.fsmonitor=false",
       "--no-optional-locks",
       "status",
-      "--porcelain",
+      "--porcelain=v1",
+      "-z",
     ],
     10_000
   );
@@ -244,7 +260,7 @@ async function pathExists(path: string): Promise<boolean> {
 }
 
 export function runGitCommandCapture(args: string[]): Promise<string> {
-  return runCommandCapture("git", args);
+  return runCommandCapture("git", args).then((output) => output.trim());
 }
 
 export class GitInspectionTimeoutError extends Error {}
@@ -254,41 +270,48 @@ function runCommandCapture(
   args: string[],
   timeout?: number
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      timeout,
-      killSignal: "SIGKILL",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr?.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (timeout && child.killed && signal === "SIGKILL") {
+  const child = spawn(command, workspaceGitArgs(args), {
+    env: workspaceGitEnvironment(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+
+  // A clean filter can inherit stderr and keep "close" pending after Git exits.
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<string>((resolve, reject) => {
+    if (timeout) {
+      timer = setTimeout(() => {
         reject(
           new GitInspectionTimeoutError(
             `${command} timed out after ${timeout}ms`
           )
         );
-        return;
-      }
-      if (code === 0) {
-        resolve(stdout.trim());
-        return;
-      }
-
-      reject(
-        new Error(
+        child.kill(osConstants.signals.SIGKILL);
+      }, timeout);
+    }
+    child.stderr.once("error", reject);
+    const exited = once(child, "exit").then(([code]) => {
+      if (code !== 0) {
+        throw new Error(
           stderr.trim() || `${command} exited with code ${code ?? "unknown"}`
-        )
-      );
+        );
+      }
     });
+    Promise.all([exited, once(child.stdout, "end")]).then(
+      () => resolve(stdout),
+      reject
+    );
+  }).finally(() => {
+    clearTimeout(timer);
+    child.stdout.destroy();
+    child.stderr.destroy();
   });
 }
 

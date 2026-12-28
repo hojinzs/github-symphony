@@ -13,9 +13,10 @@ import { createClaudePrintRuntimeAdapter } from "@gh-symphony/runtime-claude";
 import {
   AGENT_CHILD_CREDENTIAL_ENVIRONMENT_NAMES,
   AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES,
+  parseWorkflowMarkdown,
   type AgentEvent,
 } from "@gh-symphony/core";
-import { CustomCommandWorkerRuntimeAdapter } from "../../../packages/worker/src/non-codex-runtime.js";
+import { createWorkerNonCodexRuntimeAdapter } from "../../../packages/worker/src/non-codex-runtime.js";
 
 type Invocation = {
   invocation: number;
@@ -176,42 +177,64 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
 `,
         "utf8"
       );
-      const adapter = new CustomCommandWorkerRuntimeAdapter({
-        workingDirectory: workspace,
-        command: process.execPath,
-        args: [commandPath, outputPath],
-        runtimeDirectory,
-        inheritEnvironment,
-        authEnvKeys: ["CUSTOM_AGENT_TOKEN", "CUSTOM_AGENT_ID"],
-        profileAuthNames: [
-          "CUSTOM_AGENT_TOKEN",
-          "CUSTOM_AGENT_ID",
-          "OTHER_AGENT_TOKEN",
-        ],
-        env: {
-          PATH: process.env.PATH,
-          HOME: hostHome,
-          USERPROFILE: hostHome,
-          GH_CONFIG_DIR: join(hostHome, ".config", "gh"),
-          GH_SYMPHONY_HTTP_TOKEN: "operator-only",
-          SYMPHONY_ORCHESTRATOR_TOKEN: "worker-only",
-          SYMPHONY_RUN_ID: "worker-run",
-          SYMPHONY_TRACKER_ITEM_ID: "item",
-          CUSTOM_AGENT_TOKEN: "custom-agent-token",
-          CUSTOM_AGENT_ID: "custom-agent-id",
-          OTHER_AGENT_TOKEN: "other-token",
-          GITHUB_TOKEN: "github-token",
-          LINEAR_API_KEY: "linear-token",
-          GITHUB_TOKEN_BROKER_SECRET: "github-broker-secret",
-          AGENT_CREDENTIAL_BROKER_SECRET: "agent-broker-secret",
-          GIT_CONFIG_KEY_0: "credential.helper",
-          GIT_CONFIG_VALUE_0: "store",
-          SYMPHONY_TRACKER_SECRET_ENVIRONMENT_NAMES: JSON.stringify([
-            "TRACKER_SECRET",
-          ]),
-          TRACKER_SECRET: "tracker-secret",
+      const workflowPath = join(workspace, "WORKFLOW.md");
+      await writeFile(
+        workflowPath,
+        `---
+runtime:
+  kind: custom
+  command: other
+  auth:
+    env: OTHER_AGENT_TOKEN
+runtimes:
+  tool:
+    kind: custom
+    command: ${process.execPath}
+    args: [${JSON.stringify(commandPath)}, ${JSON.stringify(outputPath)}]
+    auth:
+      env: [CUSTOM_AGENT_TOKEN, CUSTOM_AGENT_ID]
+    isolation:
+      inherit_environment: ${inheritEnvironment}
+---
+Prompt`
+      );
+      const workflow = parseWorkflowMarkdown(
+        await readFile(workflowPath, "utf8"),
+        {}
+      );
+      const adapter = createWorkerNonCodexRuntimeAdapter(
+        {
+          ...workflow,
+          runtime: workflow.runtimeProfiles.tool!,
         },
-      });
+        {
+          workingDirectory: workspace,
+          runtimeDirectory,
+          env: {
+            PATH: process.env.PATH,
+            HOME: hostHome,
+            USERPROFILE: hostHome,
+            GH_CONFIG_DIR: join(hostHome, ".config", "gh"),
+            GH_SYMPHONY_HTTP_TOKEN: "operator-only",
+            SYMPHONY_ORCHESTRATOR_TOKEN: "worker-only",
+            SYMPHONY_RUN_ID: "worker-run",
+            SYMPHONY_TRACKER_ITEM_ID: "item",
+            CUSTOM_AGENT_TOKEN: "custom-agent-token",
+            CUSTOM_AGENT_ID: "custom-agent-id",
+            OTHER_AGENT_TOKEN: "other-token",
+            GITHUB_TOKEN: "github-token",
+            LINEAR_API_KEY: "linear-token",
+            GITHUB_TOKEN_BROKER_SECRET: "github-broker-secret",
+            AGENT_CREDENTIAL_BROKER_SECRET: "agent-broker-secret",
+            GIT_CONFIG_KEY_0: "credential.helper",
+            GIT_CONFIG_VALUE_0: "store",
+            SYMPHONY_TRACKER_SECRET_ENVIRONMENT_NAMES: JSON.stringify([
+              "TRACKER_SECRET",
+            ]),
+            TRACKER_SECRET: "tracker-secret",
+          },
+        }
+      );
 
       await adapter.prepare();
       for (const prompt of ["custom E2E prompt", "continue"]) {

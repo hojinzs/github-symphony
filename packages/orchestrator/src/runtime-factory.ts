@@ -11,6 +11,7 @@ import {
   extractEnvForCodex,
   readAgentVisibleSymphonyContext,
   prepareAgentChildHome,
+  configuredAuthEnvironmentNames,
   profileAuthEnvironmentNames,
   readTrackerSecretEnvironmentNames,
   resolveAgentChildHome,
@@ -60,6 +61,7 @@ export type CustomCommandRuntimeConfig = {
   command: string;
   args: readonly string[];
   model?: string;
+  authEnvKeys?: readonly string[];
   authEnvKey?: string;
   profileAuthNames?: readonly string[];
   env?: NodeJS.ProcessEnv;
@@ -104,6 +106,7 @@ export class CustomCommandRuntimeAdapter implements AgentRuntimeAdapter<
       childHome: this.resolveChildHome(),
       source: this.config.env,
       input: input.env,
+      authEnvKeys: this.config.authEnvKeys,
       authEnvKey: this.config.authEnvKey,
       profileAuthNames: this.config.profileAuthNames,
       inheritEnvironment: this.config.inheritEnvironment,
@@ -210,7 +213,7 @@ export function createWorkflowRuntimeAdapter(
           args: runtime.args,
           model: runtime.model ?? undefined,
           env: context.env,
-          authEnvKey: runtime.auth.env ?? undefined,
+          authEnvKeys: configuredAuthEnvironmentNames(runtime.auth.env),
           profileAuthNames: profileAuthEnvironmentNames(workflow),
           isolation: {
             bare: runtime.isolation.bare,
@@ -228,7 +231,7 @@ export function createWorkflowRuntimeAdapter(
           args: runtime.args,
           model: runtime.model ?? undefined,
           env: context.env,
-          authEnvKey: runtime.auth.env ?? undefined,
+          authEnvKeys: configuredAuthEnvironmentNames(runtime.auth.env),
           profileAuthNames: profileAuthEnvironmentNames(workflow),
           inheritEnvironment: runtime.isolation.inheritEnvironment,
           runtimeDirectory:
