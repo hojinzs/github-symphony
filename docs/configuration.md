@@ -216,7 +216,7 @@ Each dispatch, including a retry or restart, selects a profile from the issue's
 current state using `agent.runtime_by_state`. The choice stays fixed for that
 run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 `codex` settings. The example below runs `plan` for Ready and `default` for
-In progress. Per-profile concurrency limits are validated but not enforced yet.
+In progress.
 
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so
@@ -247,6 +247,18 @@ agent:
     default: 3
     plan: 1
 ```
+
+The example allows one running `plan` agent and three running `default` agents
+within the project. Global and per-state limits still apply. Omit a profile
+to leave it without a separate cap. Declare `runtime` to enable the `default`
+profile limit.
+
+Each running agent counts against its recorded profile until it stops, even
+if its issue changes state. A due retry checks the profile for the current
+state. When that profile is full, the issue record shows
+`holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
+time and failure budget. Candidates and retries wait for the selected
+profile without switching to another one.
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
