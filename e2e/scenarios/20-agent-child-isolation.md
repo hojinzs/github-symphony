@@ -13,7 +13,8 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
    Codex and custom profiles, and synthetic credentials for all three runtimes.
    Check both child environments for the expected `ANTHROPIC_API_KEY` and the
    absence of `OPENAI_API_KEY` and the custom profile’s `TOOL_SECRET`.
-3. Spawn the real custom-child fixture twice in default mode and twice with the
+3. Load a named profile with two auth names from WORKFLOW.md. Spawn the real
+   custom child twice in default mode and twice with the
    documented compatibility escape hatch.
 4. Dump the Claude and Codex stub invocations' complete child environments,
    compare literal expected names and assignments with the exported core
@@ -41,9 +42,9 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
   against the exported contract, host-constructed paths and values are asserted
   independently, and no injected contract sentinel leaks under another name.
 - The default custom child has no supplied GitHub, Linear, tracker, or broker
-  secret, while its declared custom provider credential remains available.
-- The compatibility custom child receives raw worker credentials by design, but
-  both custom modes retain private `HOME`/`GH_CONFIG_DIR`, override
+  secret. Both modes receive `CUSTOM_AGENT_TOKEN` and `CUSTOM_AGENT_ID` and
+  exclude `OTHER_AGENT_TOKEN` and worker credentials.
+- Both custom modes retain private `HOME`/`GH_CONFIG_DIR`, override
   `USERPROFILE`, and remove Git credential-helper injection.
 - `HOME` and `GH_CONFIG_DIR` point below `WORKSPACE_RUNTIME_DIR/child-home`.
 - No `GIT_CONFIG_*` credential helper reaches the child.

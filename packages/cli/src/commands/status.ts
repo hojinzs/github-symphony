@@ -3,6 +3,7 @@ import { renderOtlpStatus } from "../otlp-diagnostics.js";
 import type { GlobalOptions } from "../index.js";
 import {
   DEFAULT_POLL_INTERVAL_MS,
+  formatRecoveryPath,
   WorkflowConfigStore,
   deriveLegacyWorkspaceKey,
   type ProjectStatusSnapshot,
@@ -286,7 +287,7 @@ function renderLegacyStatus(
     lines.push(`    Issue      ${recovery.issueId}`);
     lines.push(`    Workspace  ${recovery.workspacePath}`);
     lines.push(
-      `    Dirty      ${recovery.dirtyFiles.length > 0 ? recovery.dirtyFiles.join(", ") : "none"}`
+      `    Dirty      ${recovery.dirtyFiles.length > 0 ? recovery.dirtyFiles.map(formatRecoveryPath).join(", ") : "none"}`
     );
     lines.push(`    Last       ${recovery.lastEvent ?? "unknown"}`);
     lines.push(`    At         ${recovery.lastEventAt ?? "unknown"}`);

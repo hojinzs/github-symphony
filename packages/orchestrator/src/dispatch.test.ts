@@ -1094,7 +1094,7 @@ describe("targeted canonical subject dispatch", () => {
     const service = new OrchestratorService(store, projectConfig, {
       now: () => new Date("2026-03-08T00:05:00.000Z"),
       killImpl,
-      isProcessRunning: vi.fn().mockReturnValue(true),
+      isProcessRunning: () => !killImpl.mock.calls.length,
       spawnImpl: vi.fn() as never,
     });
 

@@ -445,3 +445,25 @@ runtimes:
   expect(workflow.runtime?.auth.env).toBe("ACME_TOKEN");
   expect(workflow.runtimeProfiles.plan?.auth.env).toBe("PLAN_TOKEN");
 });
+
+it.each(["PATH", "GITHUB_TOKEN"])(
+  "rejects unset reserved %s at the list index",
+  (name) => {
+    expect(() =>
+      parse(`${base}
+runtimes:
+  plan:
+    kind: custom
+    command: plan
+    auth:
+      env: [PLAN_TOKEN, ${name}]`)
+    ).toThrowError(
+      expect.objectContaining({
+        path: "runtimes.plan.auth.env[1]",
+        message: expect.stringContaining(
+          '"runtimes.plan.auth.env[1]" cannot use reserved'
+        ),
+      })
+    );
+  }
+);

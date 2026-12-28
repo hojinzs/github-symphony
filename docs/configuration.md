@@ -320,13 +320,15 @@ named profiles, both `doctor` and `workflow validate` check every profile,
 including `default` and unused profiles. Look for `details.profile` in
 `doctor --json` checks or `workflow validate --json` under `checks.runtimes`.
 A missing prerequisite fails `doctor`. Workflow validation reports it as
-`warn` and exits successfully when the workflow itself is valid. Doctor uses
-the managed project environment. Validation reads `.env` beside the workflow.
+`warn` and exits successfully when the workflow itself is valid. Before registration, both
+commands read `.env` beside the workflow. After registration, `doctor` uses
+the managed project environment.
 Process variables take precedence except for `CODEX_HOME`, which uses the
 first nonblank value from the project file and then the shell. A key in the
 shell alone can pass diagnostics even if the worker never receives it.
-Relative executable paths resolve from
-the workflow directory. Single-runtime doctor output is unchanged.
+Relative executable paths resolve from the workflow directory. Even without
+named profiles, `doctor` checks a custom command and its credentials when
+`runtime.auth.env` is set. It lists withheld credentials by name only.
 
 Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`
 (default `~/.codex/auth.json`). Bare Claude requires `ANTHROPIC_API_KEY`. Non-bare
@@ -335,7 +337,7 @@ profiles also accept a local login in `~/.claude/.credentials.json`,
 When macOS Keychain or a configured cloud provider could supply credentials,
 doctor warns if it cannot verify them offline. Doctor probes each Claude
 binary with `--version` and checks the shared `.mcp.json` once. Custom
-commands need the variable named by `auth.env` when configured.
+commands need every variable named by `auth.env` when configured.
 These checks inspect credential presence without contacting providers or
 refreshing logins. They do not verify whether a token has expired.
 
@@ -808,7 +810,7 @@ The worker applies these rules to the selected runtime on every turn.
 - Claude drops the four OpenAI variables and credentials declared by the
   default runtime or named profiles. Claude retains its own sign-in variables
   even when another profile declares them.
-- Custom commands receive only their declared `auth.env` credential by default.
+- Custom commands receive only their declared `auth.env` credentials by default.
   With environment inheritance enabled, they exclude other profiles' declared
   credentials, the four OpenAI variables when Codex is configured, and the
   Claude sign-in variables below when Claude is configured. A standalone
@@ -824,7 +826,13 @@ The following Claude sign-in variables are shared across Claude profiles.
 | Foundry   | `ANTHROPIC_FOUNDRY_API_KEY`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_FEDERATED_TOKEN_FILE`                      |
 
 Other provider settings such as `ANTHROPIC_BASE_URL` pass through unless
-another profile declares them. `auth.env` accepts one variable name.
+another profile declares them. `auth.env` accepts a single name or a list, for
+example `env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`. Each name is
+validated even when unset. An invalid second entry in the `ship` profile is
+reported at `runtimes.ship.auth.env[1]`. Both `doctor` and `workflow validate`
+check every declared custom credential. For each runtime, `doctor` also lists
+the names of configured profile and known provider variables that are set
+but withheld by credential isolation. It never prints their values.
 
 For every runtime kind, `runtime.auth.env` and `runtimes.<name>.auth.env` reject
 the following names. Declaring one as a credential could remove it from another
@@ -900,7 +908,7 @@ execution variables, a private workspace-contained `HOME` and `GH_CONFIG_DIR`,
 `GIT_TERMINAL_PROMPT=0`, the rendered prompt, and stdin. Unlike the built-in
 runtimes, they do not receive a runtime-managed `DOCKER_CONFIG`.
 
-Declare the one provider credential a custom command needs with `runtime.auth.env`:
+Declare the provider credentials a custom command needs with `runtime.auth.env`:
 
 ```yaml
 runtime:
@@ -1152,7 +1160,7 @@ values from leaking into new runs.
 | Variable                              | Default                       | Read by        | Audience          | Notes                                                     |
 | ------------------------------------- | ----------------------------- | -------------- | ----------------- | --------------------------------------------------------- |
 | `SYMPHONY_RECOVERY_KIND`              | unset                         | Worker         | Internal/injected | Recovery mode metadata.                                   |
-| `SYMPHONY_RECOVERY_DIRTY_FILES`       | unset                         | Worker         | Internal/injected | Dirty file summary for recovery prompts.                  |
+| `SYMPHONY_RECOVERY_DIRTY_FILES`       | unset                         | Worker         | Internal/injected | One path per line, with control characters escaped.       |
 | `SYMPHONY_RECOVERY_SUGGESTED_COMMAND` | unset                         | Worker         | Internal/injected | Suggested recovery command.                               |
 | `SYMPHONY_SESSION_STARTED_AT`         | unset on fresh worker start   | Worker/runtime | Internal          | Reserved session metadata.                                |
 | `SYMPHONY_GLOBAL_MAX_TURNS`           | cleared on fresh worker start | Worker/runtime | Legacy internal   | Legacy budget context.                                    |

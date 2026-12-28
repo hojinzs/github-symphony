@@ -131,7 +131,7 @@ export type WorkflowRuntimeIsolationConfig = {
 };
 
 export type WorkflowRuntimeAuthConfig = {
-  env: string | null;
+  env: string | string[] | null;
 };
 
 export type WorkflowRuntimeTimeoutsConfig = {
