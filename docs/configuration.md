@@ -215,8 +215,8 @@ only and does not expose its entries to the coding-agent child.
 Each dispatch, including a retry or restart, selects a profile from the issue's
 current state using `agent.runtime_by_state`. The choice stays fixed for that
 run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
-`codex` settings. The example below runs `plan` for Ready and `default` for
-In progress.
+`codex` settings. In the example below, Ready selects Claude (`plan`) and In progress
+falls back to Codex (`default`).
 
 After each successful turn, the worker checks the confirmed, routable active
 state against the same workflow. States mapped to the same profile can share
@@ -251,18 +251,19 @@ runtime:
   model: main-model
 runtimes:
   plan:
-    kind: codex-app-server
+    kind: claude-print
     model: planning-model
 agent:
   runtime_by_state:
     Ready: plan
   max_concurrent_agents_by_runtime:
-    default: 3
+    default: 1
     plan: 1
 ```
 
-The example allows one running `plan` agent and three running `default` agents
-within the project. Global and per-state limits still apply. Omit a profile
+The example allows one agent per profile within the project. If another
+issue occupies the Codex slot when planning finishes, the continuation waits
+until that slot opens. Global and per-state limits still apply. Omit a profile
 to leave it without a separate cap. Declare `runtime` to enable the `default`
 profile limit.
 
@@ -589,6 +590,11 @@ current behavior.
 Dispatch selects a runtime for the current issue state. A retry can select a
 different profile if the state changes. `workflow preview` uses the preview
 issue's state for the same selection.
+
+For the Ready issue in the [profile example](#runtime-profile-validation),
+`{{ runtime.profile }}/{{ runtime.kind }}/{{ runtime.model }}` renders
+`plan/claude-print/planning-model`. The In progress continuation renders
+`default/codex-app-server/main-model`.
 
 - `{{ runtime.profile }}` is the selected profile ID or `default` when no route matches.
 - `{{ runtime.kind }}` is the selected runtime's kind (`codex-app-server`, `claude-print`, or `custom`). Legacy `codex` workflows use `codex-app-server`.

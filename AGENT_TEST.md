@@ -977,3 +977,9 @@ successful installed run and the separate native service suite on each OS.
 A simulator, Docker, a skipped prerequisite or a UI screenshot cannot satisfy
 the native requirement. Keep release on hold until the session and operator
 checks in TC-38 are recorded.
+
+### State-scoped runtime profiles
+
+| Scenario                            | Docker procedure                                                                                                                                                                    | Required evidence                                                                                                                                                                                                                                                |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TC-39 — state-scoped runtime switch | Run `./e2e/run-runtime-profiles-e2e.sh` with Docker. The file tracker moves a Claude issue from Ready to In progress during its turn while another issue holds the only Codex slot. | Check `runtime_profile_changed`, a continuation held by `runtime_concurrency_limit` with no second run, then a new `default` Codex run after the holder moves to Done. Both skill trees must be ignored and the same checkout clean before and after the switch. |
