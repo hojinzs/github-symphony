@@ -44,6 +44,9 @@ export function generateWorkflowSchemaReference(
     "| `pull_request_context` | Normalized linked-PR context and checkout guidance. |",
     "| `attempt` | null on the initial execution; otherwise the persisted execution attempt. Failure retries retain the execution sequence (the first is 2); continuation retries restart at 1. |",
     "| `execution_phase` | Normalized lifecycle classification: `planning`, `implementation`, or null. Classification alone does not gate agent behavior. |",
+    "| `runtime.profile` | Selected profile ID or `default` when no route matches. |",
+    "| `runtime.kind` | Selected runtime kind (`codex-app-server`, `claude-print`, or `custom`). |",
+    "| `runtime.model` | Configured model or an empty string when unset. |",
     "",
     "Only these variables are supported by strict-mode prompt rendering.",
   ].join("\n");

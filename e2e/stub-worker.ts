@@ -205,7 +205,10 @@ function emitOrchestratorEvent(event: string): void {
 
 function sleep(ms: number): Promise<void> {
   if (!Number.isFinite(ms)) {
-    return new Promise(() => {}); // never resolves (stall)
+    // An unresolved promise alone lets Node exit before the stop signal.
+    return new Promise(() => {
+      setInterval(() => {}, 60_000);
+    });
   }
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -560,6 +563,12 @@ async function run() {
     throw new Error(
       `stub_prompt_phase_missing:${JSON.stringify(RENDERED_PROMPT.slice(0, 200))}`
     );
+  }
+  if (
+    SCENARIO === "prompt-phase" &&
+    !RENDERED_PROMPT.includes("runtime=default/codex-app-server/.")
+  ) {
+    throw new Error("stub_prompt_runtime_missing");
   }
   const retryAttempt =
     SCENARIO === "retry-attempt"

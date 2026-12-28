@@ -216,7 +216,15 @@ Each dispatch, including a retry or restart, selects a profile from the issue's
 current state using `agent.runtime_by_state`. The choice stays fixed for that
 run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 `codex` settings. The example below runs `plan` for Ready and `default` for
-In progress. Per-profile concurrency limits are validated but not enforced yet.
+In progress.
+
+After each successful turn, the worker checks the confirmed, routable active
+state against the same workflow. States mapped to the same profile can share
+a session. Selecting a different profile, including a model-only change,
+ends the run successfully with `runtime_profile_changed` in
+`runtimeSession.exitClassification` and a matching event in `events.ndjson`.
+The usual continuation retry selects the current profile and starts a fresh
+session. The branch and workpad carry context across the boundary.
 
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so
@@ -224,10 +232,15 @@ event counts include repeat attempts for the same issue. A Codex usage pause
 applies only to dispatches and retries that select Codex. Claude and custom runs
 leave that pause in place.
 
-The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`,
+The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`, `SYMPHONY_RUNTIME_KIND`,
+`SYMPHONY_RUNTIME_MODEL` (empty for an unset model),
 `SYMPHONY_AGENT_COMMAND`, `SYMPHONY_READ_TIMEOUT_MS` and `SYMPHONY_TURN_TIMEOUT_MS`
 to the worker. The worker looks up that profile in its own copy of `WORKFLOW.md`.
-A missing profile ID or a named profile removed before launch fails startup.
+Startup fails before agent launch if the ID is missing, the named profile was
+removed, or the kind or model differs from dispatch. This includes adding or
+removing a model on the default runtime. The failed attempt retains the original
+dispatch metadata. A worker launched by an older daemon that passes only the
+profile ID can check only whether that profile exists.
 
 For `codex-app-server`, the selected profile's `model` appends `-c` and one quoted `model="<value>"`
 argument to the launch command. Omitting it preserves the command arguments.
@@ -247,6 +260,18 @@ agent:
     default: 3
     plan: 1
 ```
+
+The example allows one running `plan` agent and three running `default` agents
+within the project. Global and per-state limits still apply. Omit a profile
+to leave it without a separate cap. Declare `runtime` to enable the `default`
+profile limit.
+
+Each running agent counts against its recorded profile until it stops, even
+if its issue changes state. A due retry checks the profile for the current
+state. When that profile is full, the issue record shows
+`holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
+time and failure budget. Candidates and retries wait for the selected
+profile without switching to another one.
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
@@ -551,6 +576,22 @@ gate: configure a Liquid conditional in the prompt when planning runs must not
 implement. Existing prompts that do not reference the variable keep their
 current behavior.
 
+### Runtime prompt variables
+
+Dispatch selects a runtime for the current issue state. A retry can select a
+different profile if the state changes. `workflow preview` uses the preview
+issue's state for the same selection.
+
+- `{{ runtime.profile }}` is the selected profile ID or `default` when no route matches.
+- `{{ runtime.kind }}` is the selected runtime's kind (`codex-app-server`, `claude-print`, or `custom`). Legacy `codex` workflows use `codex-app-server`.
+- `{{ runtime.model }}` is the configured model or an empty string when unset.
+
+```liquid
+{% if runtime.kind == "claude-print" %}
+Use the Claude skill invocation syntax.
+{% endif %}
+```
+
 ### GitHub Project provider profile
 
 For `tracker.kind: github-project`, configure GitHub-specific settings in
@@ -774,7 +815,7 @@ profile's environment and prevent the runtime from starting.
 - Child directories: `HOME`, `USERPROFILE`, `GH_CONFIG_DIR`.
 - Worker context: `SYMPHONY_ASSIGNED_BRANCH`, `SYMPHONY_ISSUE_ID`,
   `SYMPHONY_ISSUE_IDENTIFIER`, `SYMPHONY_ISSUE_STATE`, `SYMPHONY_TRACKER_KIND`,
-  `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
+  `SYMPHONY_WORKER_SOCKET`, `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
   `TARGET_REPOSITORY_OWNER`, `TARGET_REPOSITORY_URL`.
 
 To share one otherwise excluded variable, name it in the selected Claude or
@@ -957,17 +998,44 @@ Every Codex, Claude, and custom coding-agent child receives the same explicit,
 non-secret run context. The allowlist is defined by
 `AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES` in `@gh-symphony/core`:
 
-| Variable                      | Agent-visible meaning                           |
-| ----------------------------- | ----------------------------------------------- |
-| `SYMPHONY_ASSIGNED_BRANCH`    | Immutable branch assigned to this run.          |
-| `SYMPHONY_ISSUE_ID`           | Tracker-native issue ID.                        |
-| `SYMPHONY_ISSUE_IDENTIFIER`   | Human-readable issue identifier.                |
-| `SYMPHONY_ISSUE_STATE`        | Tracker state captured for dispatch.            |
-| `SYMPHONY_TRACKER_KIND`       | Active tracker kind.                            |
-| `TARGET_REPOSITORY_CLONE_URL` | Repository clone URL with URL userinfo removed. |
-| `TARGET_REPOSITORY_OWNER`     | Repository owner.                               |
-| `TARGET_REPOSITORY_NAME`      | Repository name.                                |
-| `TARGET_REPOSITORY_URL`       | Repository browser URL.                         |
+| Variable                      | Agent-visible meaning                                          |
+| ----------------------------- | -------------------------------------------------------------- |
+| `SYMPHONY_ASSIGNED_BRANCH`    | Immutable branch assigned to this run.                         |
+| `SYMPHONY_ISSUE_ID`           | Tracker-native issue ID.                                       |
+| `SYMPHONY_ISSUE_IDENTIFIER`   | Human-readable issue identifier.                               |
+| `SYMPHONY_ISSUE_STATE`        | Tracker state captured for dispatch.                           |
+| `SYMPHONY_TRACKER_KIND`       | Active tracker kind.                                           |
+| `SYMPHONY_WORKER_SOCKET`      | Local socket for this run when the worker has API credentials. |
+| `TARGET_REPOSITORY_CLONE_URL` | Repository clone URL with URL userinfo removed.                |
+| `TARGET_REPOSITORY_OWNER`     | Repository owner.                                              |
+| `TARGET_REPOSITORY_NAME`      | Repository name.                                               |
+| `TARGET_REPOSITORY_URL`       | Repository browser URL.                                        |
+
+Only the listed `SYMPHONY_*` names pass through to agent processes, including
+on resumed turns and with custom `inherit_environment: true`. This keeps
+`SYMPHONY_ORCHESTRATOR_TOKEN`, `SYMPHONY_ORCHESTRATOR_URL`, `SYMPHONY_RUN_ID`,
+tracker binding and item IDs, recovery metadata, policy and turn limits with
+the worker. Use names outside the reserved Symphony namespace for custom
+authentication. Codex and Claude receive prompts through their protocols.
+The custom adapter sets `SYMPHONY_RENDERED_PROMPT` from the current turn and
+`SYMPHONY_AGENT_MODEL` only when a model is configured, after filtering.
+
+The worker creates a Unix socket in a private temporary directory. The
+`/gh-project` and `/push` skills can request only `POST /api/v1/tracker-state`
+and `POST /api/v1/assigned-branch/publish` through it. The worker sets the
+destination, run ID and token. Existing skills should remove both Symphony
+headers and use the socket with the same request body. For example, read
+the current issue state with
+
+```bash
+curl --fail-with-body --silent --show-error --unix-socket "$SYMPHONY_WORKER_SOCKET" \
+  -X POST http://localhost/api/v1/tracker-state \
+  -H 'Content-Type: application/json' --data '{"type":"state-read"}'
+```
+
+Anyone with socket access can request those two operations for this run.
+Environment filtering prevents accidental inheritance. It is not a security
+boundary when the agent and worker run as the same operating system user.
 
 Tracker-declared secret environment names and reserved broker/authentication
 variables are removed after environment composition, even if a runtime enables
@@ -1201,8 +1269,9 @@ along with `OTEL_EXPORTER_OTLP_*HEADERS`, `*CLIENT_KEY`, and
 project environment policy stays unchanged; no agent OTEL inheritance is added.
 
 Exporter auth references must use distinct names from agent, tracker, and reserved
-child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and
-`runtime.auth.env`. A shared name is rejected visibly before OTLP value resolution,
+child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
+every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
+and `doctor` reject a shared name before OTLP value resolution,
 even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
 need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no

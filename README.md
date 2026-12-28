@@ -66,6 +66,8 @@ Run `gh-symphony project status` to see the start cause and last recorded exit
 reason. `project stop` records the intended target before sending a signal,
 including when `--force` prevents the daemon from writing an exit record.
 If the intent cannot be saved, the CLI warns and still attempts the stop.
+A graceful `project stop` preserves the current attempt and failure count for
+active issues. Workers that already failed still consume a retry.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree
@@ -331,7 +333,8 @@ Optional `observability.otlp` workflow policy defaults to disabled. Set
 the audited CLI pipeline. Ambient `OTEL_*` settings alone do not activate export.
 The orchestrator validates enabled transport settings before dispatch and excludes
 exporter credentials from workers and hooks. Exporter auth references must use
-separate names from agent/tracker credentials, even when OTLP is disabled.
+separate names from tracker credentials and all runtime credentials, including
+unselected named profiles, even when OTLP is disabled.
 Durable local events and committed status remain authoritative; publication
 failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;
@@ -731,7 +734,9 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 ### Project Runtime
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
+
+Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 
 Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
@@ -952,6 +957,9 @@ Available template variables:
 | `{{issue.number}}`      | Issue number                             |
 | `{{attempt}}`           | Retry attempt number (null on first run) |
 | `{{execution_phase}}`   | `planning`, `implementation`, or null    |
+| `{{runtime.profile}}`   | Selected profile ID or `default`         |
+| `{{runtime.kind}}`      | Runtime kind, e.g. `claude-print`        |
+| `{{runtime.model}}`     | Configured model or an empty string      |
 | `{{guidelines}}`        | Prompt guidelines from WORKFLOW.md       |
 
 `tracker.provider.planning_states` classifies matching states as `planning`; it does not
@@ -1285,6 +1293,14 @@ Custom `runtime.isolation.inherit_environment: true`
 can expose undeclared secrets. It filters declared credentials from other
 profiles and built-in credentials for configured providers. Standalone custom
 commands retain inherited provider settings. Tracker and broker filters still apply.
+
+Codex, Claude and custom agents receive only the documented Symphony context
+and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
+`SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
+headers using the [worker socket example](docs/configuration.md#agent-visible-symphony-context).
+Environment filtering is not a security boundary when the worker and agent
+share an operating system user.
 
 Codex supports only `approval_policy: never` and uses the
 `danger-full-access` thread sandbox; Claude uses `bypassPermissions`.

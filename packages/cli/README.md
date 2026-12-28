@@ -161,7 +161,9 @@ Examples of generated validation guidance include `make test`, `just build`, `uv
 
 ### Customizing Agent Behavior
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
+
+Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 
 Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
@@ -216,6 +218,11 @@ available to the prompt as `{{ execution_phase }}`, but does not itself prevent
 implementation: the `WORKFLOW.md` prompt policy must branch on that variable
 when a plan-only posture is required.
 
+Use `{{ runtime.profile }}`, `{{ runtime.kind }}`, and `{{ runtime.model }}` in
+`WORKFLOW.md` to tailor instructions to the selected runtime. `workflow preview`
+selects the profile using the preview issue's state. Without a matching route,
+the profile is `default`. An unset model renders as an empty string.
+
 Between-turn tracker refresh failures include HTTP, provider, or exception
 diagnostics in worker logs. Transient failures keep the configured consecutive
 failure threshold; an adapter response of `tracker_state_requests_unsupported`
@@ -247,6 +254,14 @@ Custom `runtime.isolation.inherit_environment: true`
 can expose undeclared secrets. It filters declared credentials from other
 profiles and built-in credentials for configured providers. Standalone custom
 commands retain inherited provider settings. Tracker and broker filters still apply.
+
+Codex, Claude and custom agents receive only the documented Symphony context
+and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
+`SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
+headers using the [worker socket example](../../docs/configuration.md#agent-visible-symphony-context).
+Environment filtering is not a security boundary when the worker and agent
+share an operating system user.
 
 Before dispatch, GitHub candidates are checked against the source issue and linked closing PR state. A closed issue or merged linked PR left in an active Project status is reconciled to the first configured terminal status, suppressed from worker startup, and reported as `tracker-terminal-candidate-reconciled`.
 
@@ -502,6 +517,10 @@ one-shot run records `completed`. Signal shutdown records `operator_stop` for
 a matching stop request and `signal` otherwise. Other reasons include
 `lease_lost`, `fatal_startup` and `fatal_runtime`.
 
+After a graceful `project stop`, the next start resumes eligible issues at the
+same attempt and failure count, including retries interrupted in `before_run`.
+Independent worker failures still count. A forced stop skips graceful shutdown.
+
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI
 warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
@@ -643,7 +662,8 @@ Optional `observability.otlp` workflow policy defaults to disabled. Set
 the audited CLI pipeline. Ambient `OTEL_*` settings alone do not activate export.
 The orchestrator validates enabled transport settings before dispatch and excludes
 exporter credentials from workers and hooks. Exporter auth references must use
-separate names from agent/tracker credentials, even when OTLP is disabled.
+separate names from tracker credentials and all runtime credentials, including
+unselected named profiles, even when OTLP is disabled.
 Durable local events and committed status remain authoritative; publication
 failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;

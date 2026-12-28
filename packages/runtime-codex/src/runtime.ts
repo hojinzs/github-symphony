@@ -87,10 +87,6 @@ export type CodexRuntimeConfig = {
   /** Command line to launch codex app-server. Parsed into argv and spawned without a shell. */
   agentCommand?: string;
   model?: string | null;
-  /** Run-scoped orchestrator context required by worker skills such as /gh-project. */
-  orchestratorUrl?: string;
-  orchestratorRunId?: string;
-  orchestratorToken?: string;
   projectDirectory?: string;
   trustRepoConfig?: boolean;
   trackerSecretEnvironmentNames?: readonly string[];
@@ -606,17 +602,6 @@ export function buildCodexRuntimePlan(
     agentCommand.args.push("-c", `model=${JSON.stringify(config.model)}`);
   }
   const agentEnv = resolvePreparedAgentEnvironment(config.agentEnv);
-  const orchestratorRunEnv = {
-    ...(config.orchestratorUrl
-      ? { SYMPHONY_ORCHESTRATOR_URL: config.orchestratorUrl }
-      : {}),
-    ...(config.orchestratorRunId
-      ? { SYMPHONY_RUN_ID: config.orchestratorRunId }
-      : {}),
-    ...(config.orchestratorToken
-      ? { SYMPHONY_ORCHESTRATOR_TOKEN: config.orchestratorToken }
-      : {}),
-  };
   const plan = {
     cwd: config.workingDirectory,
     command: agentCommand.command,
@@ -627,7 +612,6 @@ export function buildCodexRuntimePlan(
       ...config.agentEnv,
       CODEX_PROJECT_ID: config.projectId,
       GITHUB_PROJECT_ID: config.githubProjectId ?? "",
-      ...orchestratorRunEnv,
       ...agentEnv,
     } as NodeJS.ProcessEnv,
     tools: [],
