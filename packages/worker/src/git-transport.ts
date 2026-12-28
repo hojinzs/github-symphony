@@ -10,7 +10,7 @@ import type {
 } from "@gh-symphony/core";
 import { createGitCredentialHelperEnvironment } from "@gh-symphony/runtime-codex";
 
-const inspectionTimeoutMs = 10_000;
+export const inspectionTimeoutMs = 10_000;
 const execFileAsync = promisify(execFile);
 
 export type GitTransportResult = {

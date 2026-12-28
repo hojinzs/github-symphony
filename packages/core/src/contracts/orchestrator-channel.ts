@@ -88,6 +88,7 @@ export type OrchestratorChannelHeartbeatEvent = TokenMeasurementProvenance & {
   executionPhase: WorkflowExecutionPhase | null;
   runPhase: RunAttemptPhase | null;
   lastError: string | null;
+  profileSwitchProgress?: boolean;
   gitSyncSucceeded?: boolean;
   gitSyncHead?: string;
   unpublishedWorktree?: UnpublishedWorktree | null;
@@ -286,6 +287,13 @@ export function isOrchestratorChannelEvent(
     }
 
     if (value.runPhase !== null && !isRunAttemptPhase(value.runPhase)) {
+      return false;
+    }
+
+    if (
+      value.profileSwitchProgress !== undefined &&
+      typeof value.profileSwitchProgress !== "boolean"
+    ) {
       return false;
     }
 

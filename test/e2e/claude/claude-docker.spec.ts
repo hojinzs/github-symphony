@@ -367,6 +367,12 @@ Worker prompt.
     await runGit(root, "init", "--bare", remote);
     await runGit(remote, "config", "http.receivepack", "true");
     await runGit(workspace, "init", "-b", "feat/assigned");
+    // The isolated --version probe logs inside the fixture. Keep that test
+    // instrumentation out of the clean handoff's Git snapshot.
+    await writeFile(
+      join(workspace, ".git", "info", "exclude"),
+      "/.claude-stub/\n"
+    );
     await runGit(workspace, "config", "user.name", "Symphony E2E");
     await runGit(workspace, "config", "user.email", "e2e@example.com");
     await runGit(workspace, "add", "WORKFLOW.md");
@@ -527,6 +533,7 @@ global.fetch = async (url, options) => {
     expect(claudeTokenEvents.at(-1)).toMatchObject({
       type: "heartbeat",
       gitSyncSucceeded: true,
+      profileSwitchProgress: false,
       sessionInfo: {
         exitClassification: "runtime_profile_changed",
         turnCount: 2,
@@ -653,6 +660,14 @@ global.fetch = async (url, options) => {
     }
 
     expect(failureResult.exitCode).toBe(1);
+    const failedHeartbeat = failureResult.stderr
+      .split("\n")
+      .filter((line) => line.startsWith('{"type":"heartbeat"'))
+      .at(-1);
+    expect(JSON.parse(failedHeartbeat!)).toMatchObject({
+      runPhase: "failed",
+      profileSwitchProgress: false,
+    });
     expect(failureResult.stderr).toContain(
       '"runPhase":"failed","lastError":"git_transport_failed:'
     );
@@ -717,6 +732,7 @@ lines.on("line", (line) => {
   } else if (message.method === "thread/start") {
     send({ jsonrpc: "2.0", id: message.id, result: { thread: { id: "thread-stub" } } });
   } else if (message.method === "turn/start") {
+    fs.writeFileSync("agent-work.txt", "implementation");
     send({ jsonrpc: "2.0", id: message.id, result: { turn: { id: "turn-stub" } } });
     setTimeout(() => {
       send({ jsonrpc: "2.0", method: "turn/completed", params: {} });
@@ -807,6 +823,7 @@ lines.on("line", (line) => {
     expect(successResult.stderr).toContain(
       '"exitClassification":"runtime_profile_changed"'
     );
+    expect(successResult.stderr).toContain('"profileSwitchProgress":true');
     expect(successResult.stderr.match(/"type":"turn_started"/g)).toHaveLength(
       1
     );

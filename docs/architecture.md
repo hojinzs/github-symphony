@@ -164,6 +164,9 @@ the tracker adapter:
 
 - For candidates and due retries, the orchestrator resolves the current tracker state to a profile and checks its cap alongside global and per-state limits. Running agents count against their recorded profile. A full profile leaves the issue waiting with `runtime_concurrency_limit`. Dispatch pins the profile ID, kind and model in the run record.
 - When the worker reports `runtime_profile_changed`, the orchestrator records the event and schedules the standard continuation retry on clean exit. The tracker adapter supplies the state and owns no routing rules.
+- The runtime profile extension persists state visits across retries and restarts.
+  A switch that would revisit a state for the third time without progress
+  suppresses dispatch until the issue changes. A progress report clears the history.
 - The supervised lifecycle extension uses `packages/management-protocol/src/lifecycle.ts`
   to classify local exits from start, stop and exit records at a supplied observation
   time. This shared function owns no I/O and leaves upstream scheduling unchanged.
@@ -275,7 +278,9 @@ the tracker adapter:
   conforms to the upstream retry-safety model; its restart-persistent storage
   follows the repository-local persistence divergence documented below.
 - Before counting slots, reconciliation releases legacy `claimed` entries
-  without a run ID and finishes queue release for a matching suppressed run
+  without a run ID. If a saved `succeeded` run still owns a running or queued
+  entry, reconciliation releases it and resets the failure budget just as normal
+  completion does. It also finishes queue release for a matching suppressed run
   marked `canceled_by_reconciliation`. A canceled retry after a failed push
   retains phase `failed` and the `git_transport_failed` diagnostic. In either
   phase, an exhausted failure budget takes precedence over cancellation.
@@ -374,6 +379,12 @@ confirmed active state against that workflow. A different profile ends the
 run cleanly with `runtime_profile_changed`, even for a model-only switch.
 Starting a fresh session on continuation is a repository exception to the
 same-thread recommendation in §7.1.
+
+For state-based profiles the worker compares Git status, dirty file contents
+and branch refs at run boundaries, including failed runs. It inspects nested
+repositories and dirty submodules with the same restricted Git environment
+and shared ten-second inspection budget. Before publication it reports whether
+the daemon should clear the visit history. Failed comparisons clear it too.
 
 The local `packages/management-agent` registry holds a process-identity heartbeat
 lock for its canonical data directory, reusing the orchestrator lock contract.

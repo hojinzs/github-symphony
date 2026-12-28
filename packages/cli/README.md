@@ -161,7 +161,7 @@ Examples of generated validation guidance include `make test`, `just build`, `uv
 
 ### Customizing Agent Behavior
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session. Symphony suppresses a third visit to the same state during profile switches without file changes or commits. This limit is fixed. Tracker comments, ignored untracked files and tags alone do not count as progress. Retries in the same state do not add visits. Update the issue to resume.
 
 Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 
@@ -809,9 +809,11 @@ again as described in the [CLI migration note](#repository-command-migration).
 
 On restart, the daemon releases stale claims left during first-run preparation
 or cancellation, including claims from 3.0.3. Eligible issues can start again
-without manual queue edits. After a crash, the restarted daemon stops
-any verified worker still running from the previous daemon and starts the issue
-again if it remains eligible. Unreaped zombies do not block recovery.
+without manual queue edits. If a crash interrupts the queue update after a
+successful run, the next start frees its slot and resets its failure count.
+After a crash, the restarted daemon stops any verified worker still running
+from the previous daemon and starts the issue again if it remains eligible.
+Unreaped zombies do not block recovery.
 
 If the daemon stops during a queued retry, the next start resumes eligible
 retries. Time offline before worker launch does not count toward execution
