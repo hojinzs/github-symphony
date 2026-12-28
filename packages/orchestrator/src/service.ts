@@ -3818,8 +3818,12 @@ export class OrchestratorService {
       workflowForPopulate.workflow,
       issue.state
     );
-    const runtimeProfile = profile?.profileId ?? "default";
     const runtime = profile?.runtime ?? null;
+    const dispatchRuntime = {
+      runtimeProfile: profile?.profileId ?? "default",
+      runtimeKind: runtime?.kind ?? "codex-app-server",
+      model: runtime?.model ?? null,
+    } as const;
     const agentCommand = resolveWorkflowRuntimeCommand(
       runtime,
       workflowForPopulate.workflow.codex
@@ -4019,7 +4023,9 @@ export class OrchestratorService {
         ...workerCredentials,
         SYMPHONY_RENDERED_PROMPT: renderedPrompt,
         SYMPHONY_WORKFLOW_PATH: workflow.workflowPath ?? "",
-        SYMPHONY_RUNTIME_PROFILE: runtimeProfile,
+        SYMPHONY_RUNTIME_PROFILE: dispatchRuntime.runtimeProfile,
+        SYMPHONY_RUNTIME_KIND: dispatchRuntime.runtimeKind,
+        SYMPHONY_RUNTIME_MODEL: dispatchRuntime.model ?? "",
         SYMPHONY_AGENT_COMMAND: agentCommand,
         SYMPHONY_APPROVAL_POLICY: workflow.workflow.codex.approvalPolicy ?? "",
         SYMPHONY_THREAD_SANDBOX: workflow.workflow.codex.threadSandbox ?? "",
@@ -4069,9 +4075,7 @@ export class OrchestratorService {
       issueState: issue.state,
       issueUpdatedAt: issue.updatedAt,
       repository: issue.repository,
-      runtimeProfile,
-      runtimeKind: runtime?.kind ?? "codex-app-server",
-      model: runtime?.model ?? null,
+      ...dispatchRuntime,
       status: "running",
       attempt: options.attempt ?? 1,
       processId,

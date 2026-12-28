@@ -400,6 +400,8 @@ global.fetch = async (url, options) => {
       TARGET_REPOSITORY_CLONE_URL: authenticatedRemoteUrl,
       WORKSPACE_RUNTIME_DIR: runtimeRoot,
       SYMPHONY_RUNTIME_PROFILE: "plan",
+      SYMPHONY_RUNTIME_KIND: "claude-print",
+      SYMPHONY_RUNTIME_MODEL: "worker-model",
       SYMPHONY_WORKFLOW_PATH: workflowPath,
       SYMPHONY_RENDERED_PROMPT: "Handle worker runtime adapter issue.",
       SYMPHONY_RUN_ID: "run-worker-claude",
@@ -412,6 +414,30 @@ global.fetch = async (url, options) => {
       SYMPHONY_MAX_TURNS: "2",
       SYMPHONY_CONTINUATION_GUIDANCE: "Continue with the same Claude session.",
     };
+    const dispatchedWorkflow = await readFile(workflowPath, "utf8");
+    for (const edit of [
+      dispatchedWorkflow.replace("claude-print", "custom"),
+      dispatchedWorkflow.replace("worker-model", "other-model"),
+    ]) {
+      await writeFile(workflowPath, edit);
+      const rejected = await runWorkerProcess({
+        cwd: repoRoot,
+        env: workerEnv,
+      });
+      expect(rejected.exitCode, rejected.stderr).toBe(1);
+      expect(rejected.stderr).toContain(
+        'Runtime profile "plan" changed since dispatch'
+      );
+      expect(rejected.stderr).not.toContain("Claude runtime preflight");
+      const heartbeat = rejected.stderr
+        .split("\n")
+        .filter((line) => line.startsWith('{"type":"heartbeat"'))
+        .at(-1);
+      const failure = JSON.parse(heartbeat!);
+      expect(failure).toMatchObject({ runPhase: "failed" });
+      expect(failure).not.toHaveProperty("runtimeKind");
+    }
+    await writeFile(workflowPath, dispatchedWorkflow);
     const leaseServer = await createTurnLeaseServer();
     let result: Awaited<ReturnType<typeof runWorkerProcess>>;
     try {

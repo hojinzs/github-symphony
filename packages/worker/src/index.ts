@@ -576,7 +576,8 @@ async function startAssignedRun() {
     );
     const workflow = selectWorkerWorkflow(
       parsedWorkflow,
-      launcherEnv.SYMPHONY_RUNTIME_PROFILE
+      launcherEnv.SYMPHONY_RUNTIME_PROFILE,
+      launcherEnv
     );
     runtimeState.runtimeKind = workflow.runtime?.kind ?? "codex-app-server";
     const route = resolveWorkerRuntimeRoute(workflow);

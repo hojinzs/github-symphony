@@ -9563,6 +9563,8 @@ agent:
     await service.runOnce();
     expect(spawnImpl.mock.calls[0]?.[2]?.env).toMatchObject({
       SYMPHONY_RUNTIME_PROFILE: "plan",
+      SYMPHONY_RUNTIME_KIND: "claude-print",
+      SYMPHONY_RUNTIME_MODEL: "sonnet",
       SYMPHONY_AGENT_COMMAND: "claude-plan",
       SYMPHONY_READ_TIMEOUT_MS: "7001",
       SYMPHONY_TURN_TIMEOUT_MS: "8001",
@@ -9601,6 +9603,8 @@ agent:
       | undefined;
     expect(retryWorkerEnv).toMatchObject({
       SYMPHONY_RUNTIME_PROFILE: "default",
+      SYMPHONY_RUNTIME_KIND: "codex-app-server",
+      SYMPHONY_RUNTIME_MODEL: "implementation",
       SYMPHONY_AGENT_COMMAND: "codex app-server",
       SYMPHONY_READ_TIMEOUT_MS: "5000",
       SYMPHONY_TURN_TIMEOUT_MS: "3600000",
