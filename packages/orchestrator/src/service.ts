@@ -1956,6 +1956,9 @@ export class OrchestratorService {
           .filter((workspace) => workspace.status !== "removed")
           .map((workspace) => workspace.issueSubjectId)
       );
+      for (const latest of latestRunsByIssueId.values()) {
+        if (latest.profileLoopSuppressed) missingStateIds.add(latest.issueId);
+      }
       for (const record of suppressedRecords)
         missingStateIds.add(record.issueId);
       for (const id of trackedIssueSubjectIds) missingStateIds.delete(id);
@@ -1993,6 +1996,19 @@ export class OrchestratorService {
           (issue) => [issue.identifier, issue]
         )
       );
+      for (const latest of latestRunsByIssueId.values()) {
+        if (!latest.profileLoopSuppressed) continue;
+        const observed = cleanupIssuesByIdentifier.get(latest.issueIdentifier);
+        if (
+          observed?.id === latest.issueId &&
+          (observed.state !== latest.issueState ||
+            (observed.updatedAt &&
+              observed.updatedAt !== latest.issueUpdatedAt))
+        ) {
+          latest.profileLoopSuppressed = false;
+          await this.store.saveRun(latest);
+        }
+      }
       for (const record of suppressedRecords) {
         const observed = cleanupIssuesByIdentifier.get(record.identifier);
         if (
@@ -2134,6 +2150,10 @@ export class OrchestratorService {
               (record.state !== "retry_queued" || record.currentRunId !== null)
           )
         ) {
+          return false;
+        }
+
+        if (latestRunsByIssueId.get(issue.id)?.profileLoopSuppressed) {
           return false;
         }
 
@@ -2342,6 +2362,10 @@ export class OrchestratorService {
         try {
           run = await this.startRun(tenant, issue, {
             attempt: existingIssueRecord?.retryEntry?.attempt ?? null,
+            previousProfileRun:
+              recoveryContext || existingIssueRecord?.retryEntry
+                ? previousRun
+                : undefined,
             cumulativeRuntimeMs:
               recoveryContext || existingIssueRecord?.retryEntry
                 ? resolveCumulativeRuntimeMs(previousRun)
@@ -2891,6 +2915,12 @@ export class OrchestratorService {
       allTenantRuns
     );
     const latestById = buildLatestRunMapByIssueId(allTenantRuns);
+    for (const latest of latestById.values()) {
+      if (latest.profileLoopSuppressed) {
+        suppressed += 1;
+        dispatchWarnings.push(`${latest.issueIdentifier}: ${latest.lastError}`);
+      }
+    }
     const retryLimit =
       workflowResolution?.workflow.agent.maxFailureRetries ??
       DEFAULT_MAX_FAILURE_RETRIES;
@@ -3878,6 +3908,7 @@ export class OrchestratorService {
        * retry attempt exposed to workflow prompt rendering.
        */
       attempt?: number | null;
+      previousProfileRun?: OrchestratorRunRecord | null;
       cumulativeRuntimeMs?: number;
       runtimeLifecycleId?: string;
       recovery?: IncompleteTurnRecoveryContext | null;
@@ -4285,6 +4316,19 @@ export class OrchestratorService {
     );
     delete workerEnvironment.GH_SYMPHONY_HTTP_TOKEN;
     const environmentDigest = digestEnvironment(projectEnvironment);
+    let profileSwitchStates: string[] | undefined;
+    if (Object.keys(workflow.workflow.agent.runtimeByState).length) {
+      const previous = options.previousProfileRun;
+      profileSwitchStates = [...(previous?.profileSwitchStates ?? [])];
+      const state = normalizeWorkflowState(issue.state);
+      if (
+        !profileSwitchStates.length ||
+        (previous?.runtimeProfile !== dispatchRuntime.runtimeProfile &&
+          profileSwitchStates.at(-1) !== state)
+      ) {
+        profileSwitchStates.push(state);
+      }
+    }
     const buildRunRecord = (
       processId: number | null,
       processIdentity: string | null = null
@@ -4300,6 +4344,7 @@ export class OrchestratorService {
       issueUrl: issue.url,
       issueState: issue.state,
       issueUpdatedAt: issue.updatedAt,
+      ...(profileSwitchStates && { profileSwitchStates }),
       repository: issue.repository,
       ...dispatchRuntime,
       status: "running",
@@ -4917,6 +4962,46 @@ export class OrchestratorService {
           retryAction.reason
         );
       }
+      // Count actual handoffs only. A queued retry can be polled many times.
+      const profile = resolveRuntimeForState(
+        retryWorkflow.workflow,
+        retryAction.issue.state
+      );
+      const profileId = profile?.profileId ?? "default";
+      const target = retryAction.issue;
+      const targetState = normalizeWorkflowState(target.state);
+      if (
+        profileId !== run.runtimeProfile &&
+        run.profileSwitchStates?.at(-1) !== targetState &&
+        (run.profileSwitchStates ?? []).filter((state) => state === targetState)
+          .length >= 2
+      ) {
+        const reason = `Runtime profile loop: repeated returns to ${target.state} without workspace changes or commits. Update the issue to resume.`;
+        const result = await this.releaseRetryingRun(
+          {
+            ...run,
+            issueState: target.state,
+            issueUpdatedAt: target.updatedAt,
+            profileLoopSuppressed: true,
+            retryKind: null,
+          },
+          issueRecords,
+          now,
+          reason
+        );
+        await this.store.appendRunEvent(run.runId, {
+          at: now.toISOString(),
+          event: "run-suppressed",
+          projectId: run.projectId,
+          issueIdentifier: run.issueIdentifier,
+          issueId: run.issueId,
+          reason,
+        });
+        this.writeStderr(
+          `[orchestrator] ${run.issueIdentifier} suppressed: ${reason}\n`
+        );
+        return result;
+      }
       if (
         stoppingWorkers.some((old) => old.issueId === run.issueId) ||
         !(await this.hasRetryDispatchSlot(
@@ -4937,11 +5022,6 @@ export class OrchestratorService {
         );
       }
 
-      const profile = resolveRuntimeForState(
-        retryWorkflow.workflow,
-        retryAction.issue.state
-      );
-      const profileId = profile?.profileId ?? "default";
       const limit =
         retryWorkflow.workflow.agent.maxConcurrentAgentsByRuntime[profileId];
       if (limit !== undefined) {
@@ -5572,6 +5652,7 @@ export class OrchestratorService {
       const heartbeat: OrchestratorRunRecord = {
         ...run,
         updatedAt: nowIso,
+        ...(event.profileSwitchProgress ? { profileSwitchStates: [] } : {}),
         lastEvent: "heartbeat",
         lastTurnSummary: resolveLastTurnSummary(
           run.lastTurnSummary,
@@ -6723,6 +6804,7 @@ export class OrchestratorService {
       const recovery = await this.resolveRetryRunRecoveryContext(tenant, run);
       restarted = await this.startRun(tenant, issue, {
         attempt: run.attempt,
+        previousProfileRun: run,
         cumulativeRuntimeMs: resolveCumulativeRuntimeMs(run),
         runtimeLifecycleId: run.runtimeLifecycleId ?? run.createdAt,
         recovery,
