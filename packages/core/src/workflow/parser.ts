@@ -1274,6 +1274,15 @@ function parseRuntimeConfig(
     );
   }
 
+  if (Array.isArray(auth.env) && auth.env.length === 0) {
+    throw new WorkflowValidationError(
+      "workflow_validation_error",
+      "runtime.auth.env",
+      'Workflow front matter field "runtime.auth.env" must contain at least one environment name.'
+    );
+  }
+
+  const seenAuthNames = new Set<string>();
   function readAuthName(name: WorkflowFrontMatterNode, path: string): string {
     if (typeof name !== "string" || !name.trim()) {
       throw new WorkflowValidationError(
@@ -1282,6 +1291,23 @@ function parseRuntimeConfig(
         `Workflow front matter field "${path}" must be a non-empty environment name.`
       );
     }
+    if (/[\s=\p{Cc}]/u.test(name)) {
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        path,
+        `Workflow front matter field "${path}" must be an environment name without whitespace, control characters or '='.`
+      );
+    }
+    // Windows compares environment keys case-insensitively. Preserve the original for lookup.
+    const key = name.toUpperCase();
+    if (seenAuthNames.has(key)) {
+      throw new WorkflowValidationError(
+        "workflow_validation_error",
+        path,
+        `Workflow front matter field "${path}" duplicates an earlier environment name.`
+      );
+    }
+    seenAuthNames.add(key);
     if (RUNTIME_RESERVED_AUTH_NAMES.includes(name)) {
       throw new WorkflowValidationError(
         "workflow_validation_error",

@@ -1319,8 +1319,10 @@ CLI credentials remain outside the child boundary.
 Claude excludes OpenAI variables and credentials declared by the default
 runtime or named profiles, except for Claude provider sign-in variables.
 Custom commands receive only their declared provider keys by default. Set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
-to one name or a list such as `[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`
-on a Claude or custom profile. `gh-symphony doctor` lists withheld provider
+on a Claude or custom profile to one name or a non-empty list such as
+`[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`. Omit the field for no extra
+keys. Names must be unique within the list even when case differs, and
+cannot contain whitespace, control characters or `=`. `gh-symphony doctor` lists withheld provider
 and profile credentials by name only. Before the first start, it reads
 `.env` beside `WORKFLOW.md` when checking credentials. Workflow
 validation rejects reserved names such as `PATH` and `HOME` for all runtimes.
