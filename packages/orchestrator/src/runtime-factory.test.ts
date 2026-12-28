@@ -141,6 +141,29 @@ describe("createWorkflowRuntimeAdapter", () => {
     expect(plan?.args).toEqual(["app-server", "--model", "gpt-5"]);
   });
 
+  it("builds the dispatched Codex profile instead of the default adapter", async () => {
+    const workflow = parseWorkflow(`runtime:
+  kind: claude-print
+runtimes:
+  implement:
+    kind: codex-app-server
+    command: codex
+    args: [app-server]
+    model: implementation
+`);
+    const adapter = createWorkflowRuntimeAdapter(workflow, {
+      projectId: "project-1",
+      workingDirectory: await createTempWorkspace(),
+      env: { SYMPHONY_RUNTIME_PROFILE: "implement" },
+    });
+    expect(adapter).toBeInstanceOf(CodexRuntimeAdapter);
+    await adapter.prepare();
+    expect((adapter as CodexRuntimeAdapter).getPreparedPlan()).toMatchObject({
+      command: "codex",
+      args: ["app-server", "-c", 'model="implementation"'],
+    });
+  });
+
   it("appends the configured Codex model as one escaped override", async () => {
     const workflow = parseWorkflow(String.raw`runtime:
   kind: codex-app-server
