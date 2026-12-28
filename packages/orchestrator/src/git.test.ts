@@ -35,6 +35,53 @@ describe("issue workspaces", () => {
     cloneUrl: "https://github.com/acme/platform.git",
   };
 
+  it("keeps exact recovery paths across Git status changes", async () => {
+    const cwd = join(testDirectory, "repository");
+    await mkdir(cwd);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd });
+    const inspect = () =>
+      inspectIssueWorkspaceDirtyStatus({ issueWorkspacePath: testDirectory });
+
+    git("init", "-q");
+    await writeFile(join(cwd, "README.md"), "original");
+    git("add", "README.md");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.org",
+      "commit",
+      "-qm",
+      "initial",
+      "--no-gpg-sign"
+    );
+    expect(await inspect()).toMatchObject({
+      dirty: false,
+      dirtyFiles: [],
+      summary: null,
+    });
+
+    await writeFile(join(cwd, "README.md"), "edited");
+    expect(await inspect()).toMatchObject({
+      dirty: true,
+      dirtyFiles: ["README.md"],
+    });
+    git("add", "README.md");
+    expect((await inspect())?.dirtyFiles).toEqual(["README.md"]);
+
+    git("restore", "--staged", "--worktree", "README.md");
+    const extra = "new file.txt";
+    await writeFile(join(cwd, extra), "extra");
+    expect((await inspect())?.dirtyFiles).toEqual([extra]);
+
+    const destination = "한글 guide.md";
+    git("mv", "README.md", destination);
+    expect(await inspect()).toMatchObject({
+      dirtyFiles: [destination, extra],
+      summary: `R README.md -> ${destination}; ?? ${extra}`,
+    });
+  });
+
   it.skipIf(process.platform === "win32")(
     "kills stalled recovery and cleanup checks without leaving index locks",
     async () => {

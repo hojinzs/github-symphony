@@ -87,12 +87,14 @@ export async function inspectIssueWorkspaceDirtyStatus(input: {
     return null;
   }
 
-  const status = await readGitStatusPorcelain(repositoryDirectory);
+  const entries = parseGitStatus(
+    await readGitStatusPorcelain(repositoryDirectory)
+  );
   return {
     repositoryDirectory,
-    dirty: status.trim().length > 0,
-    dirtyFiles: parseGitStatusFiles(status),
-    summary: status.trim() ? summarizeGitStatus(status) : null,
+    dirty: entries.length > 0,
+    dirtyFiles: entries.map((entry) => entry.path),
+    summary: summarizeGitStatus(entries),
   };
 }
 
@@ -194,22 +196,32 @@ function runCommand(command: string, args: string[]): Promise<void> {
   });
 }
 
-function summarizeGitStatus(status: string): string {
-  const lines = status
-    .trim()
-    .split(/\r?\n/)
-    .map(normalizeWhitespace)
-    .filter(Boolean);
-  const summary = lines.slice(0, 5).join("; ");
-  return lines.length > 5 ? `${summary}; ...` : summary;
+type GitStatusEntry = { path: string; description: string };
+
+function parseGitStatus(status: string): GitStatusEntry[] {
+  const fields = status.split("\0");
+  const entries: GitStatusEntry[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const record = fields[i];
+    if (!record) continue;
+    const code = record.slice(0, 2);
+    const path = record.slice(3);
+    // Porcelain v1 -z puts the destination first and the source in a separate field.
+    const description = /[RC]/.test(code)
+      ? `${code} ${fields[++i]} -> ${path}`
+      : record;
+    entries.push({ path, description });
+  }
+  return entries;
 }
 
-function parseGitStatusFiles(status: string): string[] {
-  return status
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean);
+function summarizeGitStatus(entries: GitStatusEntry[]): string | null {
+  if (!entries.length) return null;
+  const summary = entries
+    .slice(0, 5)
+    .map(({ description }) => normalizeWhitespace(description))
+    .join("; ");
+  return entries.length > 5 ? `${summary}; ...` : summary;
 }
 
 function normalizeWhitespace(value: string): string {
@@ -228,7 +240,8 @@ async function readGitStatusPorcelain(
       "core.fsmonitor=false",
       "--no-optional-locks",
       "status",
-      "--porcelain",
+      "--porcelain=v1",
+      "-z",
     ],
     10_000
   );
@@ -244,7 +257,7 @@ async function pathExists(path: string): Promise<boolean> {
 }
 
 export function runGitCommandCapture(args: string[]): Promise<string> {
-  return runCommandCapture("git", args);
+  return runCommandCapture("git", args).then((output) => output.trim());
 }
 
 export class GitInspectionTimeoutError extends Error {}
@@ -262,14 +275,14 @@ function runCommandCapture(
     });
     let stdout = "";
     let stderr = "";
-    child.stdout?.on("data", (chunk) => {
-      stdout += String(chunk);
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
     });
     child.stderr?.on("data", (chunk) => {
       stderr += String(chunk);
     });
     child.once("error", reject);
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (timeout && child.killed && signal === "SIGKILL") {
         reject(
           new GitInspectionTimeoutError(
@@ -279,7 +292,7 @@ function runCommandCapture(
         return;
       }
       if (code === 0) {
-        resolve(stdout.trim());
+        resolve(stdout);
         return;
       }
 
