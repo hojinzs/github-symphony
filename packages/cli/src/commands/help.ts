@@ -35,6 +35,10 @@ export const HELP_SECTIONS: HelpSection[] = [
         description: "Render the worker prompt from a sample or live issue",
       },
       {
+        name: "repo explain",
+        description: "Show runtime profiles and limits by active state",
+      },
+      {
         name: "doctor",
         description: "Run diagnostics and optional remediation",
       },
