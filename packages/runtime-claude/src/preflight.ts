@@ -1,3 +1,5 @@
+import { redactObservabilityText } from "@gh-symphony/core";
+import { stripVTControlCharacters } from "node:util";
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
@@ -79,7 +81,7 @@ export async function runClaudePreflight(
   const checks: ClaudePreflightCheck[] = [];
 
   checks.push(
-    checkClaudeBinary(command, options.cwd, deps, options.versionTimeoutMs)
+    checkClaudeBinary(command, options.cwd, deps, env, options.versionTimeoutMs)
   );
   checks.push(checkClaudeAuthentication(env, options));
   if (options.includeMcpConfig !== false)
@@ -143,20 +145,44 @@ function fail(
   return { id, title, status: "fail", summary, remediation, details };
 }
 
+function shimDiagnostic(
+  stderr: unknown,
+  profileEnv: NodeJS.ProcessEnv
+): string {
+  if (typeof stderr !== "string" && !Buffer.isBuffer(stderr)) return "";
+  let text = stripVTControlCharacters(stderr.toString());
+  // A shim can also read credentials from disk and print them without labels.
+  for (const env of new Set([process.env, profileEnv])) {
+    for (const [name, value] of Object.entries(env)) {
+      if (value && /token|secret|key|password|credential|auth/i.test(name)) {
+        text = text.replaceAll(value, "[REDACTED]");
+      }
+    }
+  }
+  return redactObservabilityText(text)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 512);
+}
+
 function checkClaudeBinary(
   command: string,
   cwd: string,
   deps: Pick<ClaudePreflightDependencies, "execFileSync" | "platform">,
+  profileEnv: NodeJS.ProcessEnv,
   versionTimeoutMs?: number
 ): ClaudePreflightCheck {
   const executable = resolveExecutableCommand(command, cwd);
   try {
-    // Version-manager shims resolve the installed CLI relative to these paths.
+    // Only pass search paths and explicit version-manager settings.
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
       VOLTA_HOME: process.env.VOLTA_HOME,
       ASDF_DATA_DIR: process.env.ASDF_DATA_DIR,
+      ASDF_CLAUDE_VERSION: process.env.ASDF_CLAUDE_VERSION,
+      MISE_DATA_DIR: process.env.MISE_DATA_DIR,
+      MISE_CONFIG_DIR: process.env.MISE_CONFIG_DIR,
     };
     if (deps.platform === "win32") {
       env.USERPROFILE = process.env.USERPROFILE;
@@ -199,15 +225,23 @@ function checkClaudeBinary(
         { command: executable, timeoutMs: versionTimeoutMs }
       );
     }
+    const failure = error as { status?: number | null; stderr?: unknown };
+    if (typeof failure?.status === "number") {
+      const diagnostic = shimDiagnostic(failure.stderr, profileEnv);
+      return fail(
+        "claude_binary",
+        "Claude CLI binary",
+        `${executable} --version exited with status ${failure.status}.${diagnostic ? " " + diagnostic : ""}`,
+        "Check the selected Claude version or point runtime.command at the absolute Claude binary path. For workflow init, put its directory first on PATH.",
+        { command: executable, exitCode: failure.status }
+      );
+    }
     return fail(
       "claude_binary",
       "Claude CLI binary",
       `${executable} could not be found or executed from PATH.`,
       `Install Claude Code and ensure '${executable}' is on PATH, then re-run the command.`,
-      {
-        command: executable,
-        error: error instanceof Error ? error.message : String(error),
-      }
+      { command: executable }
     );
   }
 }

@@ -30,8 +30,13 @@ describe("Claude runtime preflight", () => {
       HOME: "/home/operator",
       VOLTA_HOME: "/tools/volta",
       ASDF_DATA_DIR: "/tools/asdf",
+      ASDF_CLAUDE_VERSION: "1.2.3",
+      MISE_DATA_DIR: "/tools/mise",
+      MISE_CONFIG_DIR: "/config/mise",
     };
     for (const [key, value] of Object.entries(paths)) vi.stubEnv(key, value);
+    vi.stubEnv("MISE_GITHUB_TOKEN", "mise-secret");
+    vi.stubEnv("ANTHROPIC_API_KEY", "claude-secret");
     vi.stubEnv("OPENAI_API_KEY", "other-profile");
     vi.stubEnv("GH_SYMPHONY_HTTP_TOKEN", "operator-only");
     try {
@@ -83,6 +88,33 @@ echo "claude 1.2.3"
       }
     }
   );
+
+  it("reports the shim exit and redacted stderr without raw error details", async () => {
+    const report = await runClaudePreflight(
+      {
+        cwd: process.cwd(),
+        includeMcpConfig: false,
+        env: { ANTHROPIC_API_KEY: "private-value" },
+      },
+      {
+        execFileSync: vi.fn((command: string) => {
+          if (command === "which") return "/bin/claude";
+          throw Object.assign(new Error("raw failure private-value"), {
+            status: 42,
+            stderr:
+              "mise: no version selected\nTOKEN=hidden private-value ghp_canary",
+          });
+        }) as never,
+        platform: "linux",
+      }
+    );
+    const text = formatClaudePreflightText(report);
+    expect(text).toContain("42");
+    expect(text).toContain("mise: no version selected");
+    expect(JSON.stringify(report)).not.toMatch(
+      /private-value|hidden|ghp_canary|raw failure/
+    );
+  });
 
   it("leaves the worker version probe unbounded by default", async () => {
     const exec = vi.fn(execSuccess);

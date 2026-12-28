@@ -54,6 +54,24 @@ mkdir -p "$HOME"
   test "$result" -eq 1
   grep -q "Refusing to overwrite" error.log
   echo "Direct init created a workflow and preserved hand edits"
+
+  mkdir shim
+  cat > shim/claude <<\EOF
+#!/bin/sh
+set -eu
+test "$1" = --version
+test "$MISE_DATA_DIR" = "$PWD/data"
+test "$MISE_CONFIG_DIR" = "$PWD/config"
+test "$ASDF_CLAUDE_VERSION" = 1.2.3
+test -z "${GH_SYMPHONY_HTTP_TOKEN+x}${ANTHROPIC_API_KEY+x}"
+echo "claude 1.2.3"
+EOF
+  chmod +x shim/claude
+  PATH="$PWD/shim:$PATH" MISE_DATA_DIR="$PWD/data" MISE_CONFIG_DIR="$PWD/config" \
+    ASDF_CLAUDE_VERSION=1.2.3 GH_SYMPHONY_HTTP_TOKEN=operator ANTHROPIC_API_KEY=secret \
+    "${init[@]}" --runtime claude-print --output claude.md
+  grep -q "kind: claude-print" claude.md
+  echo "Claude init passed shim settings and excluded credentials"
 )
 
 write_project() {

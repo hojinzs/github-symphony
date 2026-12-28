@@ -121,6 +121,12 @@ gh-symphony workflow preview --issue owner/repo#123
 gh-symphony doctor --smoke --issue owner/repo#123
 ```
 
+If a Claude wrapper needs extra environment variables, bypass it during
+`workflow init` by putting the real binary’s directory first on `PATH`
+(for example, `PATH="/opt/claude/bin:$PATH" gh-symphony workflow init`).
+Then set `runtime.command` to the absolute binary path, such as
+`/opt/claude/bin/claude`, for workers and `doctor`.
+
 If `workflow init` would change an existing `WORKFLOW.md` or `--output` file,
 it asks before replacing it and defaults to **No**. With `--non-interactive`,
 it exits with code 1 before writing any files. Use `--dry-run` to preview
