@@ -168,6 +168,7 @@ export const SESSION_EXIT_CLASSIFICATIONS = [
   "budget-exceeded",
   "convergence-detected",
   "first-lease-unavailable",
+  "runtime_profile_changed",
   "max-turns-reached",
   "user-input-required",
   "timeout",

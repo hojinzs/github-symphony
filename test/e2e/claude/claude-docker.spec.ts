@@ -307,6 +307,11 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
       `---
 tracker:
   kind: github-project
+  active_states: [Ready, In progress, Land]
+agent:
+  runtime_by_state:
+    Ready: plan
+    In progress: plan
 runtime:
   kind: codex-app-server
 runtimes:
@@ -426,11 +431,11 @@ global.fetch = async (url, options) => {
       SYMPHONY_ISSUE_NATIVE_REF: JSON.stringify({
         itemId: "item-worker-claude",
       }),
-      SYMPHONY_ISSUE_STATE: "In progress",
-      SYMPHONY_MAX_TURNS: "2",
+      SYMPHONY_ISSUE_STATE: "Ready",
+      SYMPHONY_MAX_TURNS: "3",
       SYMPHONY_CONTINUATION_GUIDANCE: "Continue with the same Claude session.",
     };
-    const leaseServer = await createTurnLeaseServer();
+    const leaseServer = await createTurnLeaseServer(["In progress", "Land"]);
     let result: Awaited<ReturnType<typeof runWorkerProcess>>;
     try {
       result = await runWorkerProcess({
@@ -462,6 +467,10 @@ global.fetch = async (url, options) => {
     expect(claudeTokenEvents.at(-1)).toMatchObject({
       type: "heartbeat",
       gitSyncSucceeded: true,
+      sessionInfo: {
+        exitClassification: "runtime_profile_changed",
+        turnCount: 2,
+      },
     });
     for (const event of claudeTokenEvents)
       expect(event).toMatchObject({
@@ -481,6 +490,7 @@ global.fetch = async (url, options) => {
       expect(probes[0]?.environment).not.toHaveProperty(key);
     }
     const workerInvocations = await readStubInvocations(logDir);
+    // In progress keeps the plan session. Land selects default before turn three.
     expect(workerInvocations).toHaveLength(2);
     const invocations = [...probes, ...workerInvocations];
     for (const { environment } of invocations) {
@@ -608,15 +618,23 @@ global.fetch = async (url, options) => {
       `---
 tracker:
   kind: github-project
+  active_states: [Ready, In progress]
 runtime:
   kind: claude-print
 runtimes:
+  review:
+    kind: codex-app-server
+    command: codex app-server
+    model: alternate
   implement:
     kind: codex-app-server
     command: codex app-server
     model: 'team "a"\\fast'
 agent:
-  max_turns: 1
+  runtime_by_state:
+    Ready: implement
+    In progress: review
+  max_turns: 2
 ---
 Worker prompt.
 `,
@@ -642,7 +660,6 @@ lines.on("line", (line) => {
     send({ jsonrpc: "2.0", id: message.id, result: { turn: { id: "turn-stub" } } });
     setTimeout(() => {
       send({ jsonrpc: "2.0", method: "turn/completed", params: {} });
-      setTimeout(() => process.exit(0), 25);
     }, 10);
   }
 });
@@ -714,7 +731,7 @@ lines.on("line", (line) => {
           SYMPHONY_WORKFLOW_PATH: workflowPath,
           SYMPHONY_RENDERED_PROMPT: "Handle worker Codex issue.",
           SYMPHONY_RUN_ID: "run-worker-codex-transport-success",
-          SYMPHONY_MAX_TURNS: "1",
+          SYMPHONY_MAX_TURNS: "2",
           SYMPHONY_APPROVAL_POLICY: "never",
           SYMPHONY_THREAD_SANDBOX: "workspace-write",
           SYMPHONY_TURN_SANDBOX_POLICY: "dangerFullAccess",
@@ -727,6 +744,12 @@ lines.on("line", (line) => {
     }
 
     expect(successResult.exitCode, successResult.stderr).toBe(0);
+    expect(successResult.stderr).toContain(
+      '"exitClassification":"runtime_profile_changed"'
+    );
+    expect(successResult.stderr.match(/"type":"turn_started"/g)).toHaveLength(
+      1
+    );
     expect(JSON.parse(await readFile(argvPath, "utf8"))).toEqual([
       "app-server",
       "-c",
@@ -1592,7 +1615,7 @@ function runWorkerProcess(options: {
   });
 }
 
-async function createTurnLeaseServer(): Promise<{
+async function createTurnLeaseServer(states: string[] = []): Promise<{
   url: string;
   close: () => Promise<void>;
 }> {
@@ -1616,7 +1639,7 @@ async function createTurnLeaseServer(): Promise<{
         JSON.stringify({
           ok: true,
           outcome: "confirmed",
-          state: "In progress",
+          state: states.shift() ?? "In progress",
           routable: true,
           routableReason: null,
         })
