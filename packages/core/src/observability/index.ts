@@ -8,3 +8,4 @@ export * from "./error-format.js";
 export * from "./event-export.js";
 export * from "./metric-projection.js";
 export * from "./publication.js";
+export * from "./recovery-path.js";

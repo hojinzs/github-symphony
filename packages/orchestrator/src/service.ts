@@ -26,6 +26,7 @@ import {
   TrackerRateLimitError,
   assertIssueOrchestrationTransition,
   assertIssueWorkspaceRootOutsideRepository,
+  formatRecoveryPath,
   buildHookEnv,
   buildIssueIdentityHeader,
   buildPromptVariables,
@@ -8477,11 +8478,15 @@ function isolateUntrustedIssueDescription(
 }
 
 function formatRecoveryDirtyFilesForContext(dirtyFiles: string[]): string {
-  return formatRecoveryDirtyFiles(dirtyFiles).join("\n");
+  return formatRecoveryDirtyFiles(dirtyFiles)
+    .map(formatRecoveryPath)
+    .join("\n");
 }
 
 function formatRecoveryDirtyFileLinesForPrompt(dirtyFiles: string[]): string[] {
-  return formatRecoveryDirtyFiles(dirtyFiles).map((file) => `- ${file}`);
+  return formatRecoveryDirtyFiles(dirtyFiles).map(
+    (file) => `- ${formatRecoveryPath(file)}`
+  );
 }
 
 function formatRecoveryDirtyFiles(dirtyFiles: string[]): string[] {

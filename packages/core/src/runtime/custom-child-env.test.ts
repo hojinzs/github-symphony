@@ -209,3 +209,13 @@ describe("custom runtime reserved-auth provenance", () => {
     ).toBe(true);
   });
 });
+
+it("ignores inherited credential properties", () => {
+  const child = buildCustomRuntimeChildEnvironment({
+    childHome: "/runtime/child-home",
+    authEnvKeys: ["constructor", "toString"],
+    source: { ["constructor"]: "own" },
+  });
+  expect(Object.hasOwn(child, "toString")).toBe(false);
+  expect(child["constructor"]).toBe("own");
+});

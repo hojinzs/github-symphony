@@ -60,8 +60,9 @@ const CLAUDE_ENV_KEYS = [
 ] as const;
 
 export function configuredAuthEnvironmentNames(
-  name: string | null | undefined
+  name: WorkflowRuntimeConfig["auth"]["env"] | undefined
 ): string[] {
+  if (Array.isArray(name)) return [...name];
   return name ? [name] : [];
 }
 
@@ -123,4 +124,35 @@ export function foreignRuntimeEnvironmentNames(
   }
   for (const name of authEnvKeys) excluded.delete(name);
   return excluded;
+}
+
+/** Consider only provider and workflow credential names, never arbitrary host keys. */
+export function withheldRuntimeEnvironmentNames(
+  runtime: WorkflowRuntimeConfig | null,
+  profileNames: readonly string[],
+  env: NodeJS.ProcessEnv
+): string[] {
+  const candidates = new Set([
+    ...profileNames,
+    ...CODEX_ENV_KEYS,
+    ...CLAUDE_ENV_KEYS,
+  ]);
+  const kind = runtime?.kind ?? "codex-app-server";
+  const configured = configuredAuthEnvironmentNames(runtime?.auth.env);
+  let excluded: Set<string>;
+  if (kind === "codex-app-server") {
+    excluded = candidates;
+    for (const name of CODEX_ENV_KEYS) excluded.delete(name);
+  } else {
+    const isolated =
+      kind === "custom" && !runtime?.isolation.inheritEnvironment;
+    excluded = foreignRuntimeEnvironmentNames(
+      kind,
+      isolated ? [...candidates] : profileNames,
+      configured
+    );
+  }
+  return [...excluded]
+    .filter((name) => Object.hasOwn(env, name) && !!env[name])
+    .sort();
 }

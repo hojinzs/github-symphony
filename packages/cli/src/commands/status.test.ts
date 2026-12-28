@@ -902,6 +902,7 @@ describe("status command", () => {
             dirtyFiles: [
               "apps/admin-v1/src/app/router.tsx",
               "apps/admin-v1/src/widgets/sidebar/Sidebar.tsx",
+              "x\nFake\u001b\u2028",
             ],
             lastEvent: "heartbeat",
             lastEventAt: "2026-05-26T08:20:42.912Z",
@@ -935,6 +936,7 @@ describe("status command", () => {
     expect(output).toContain("Issue      issue-78");
     expect(output).toContain("Workspace  /tmp/work/repository");
     expect(output).toContain("apps/admin-v1/src/app/router.tsx");
+    expect(output).toContain('"x\\nFake\\u001b\\u2028"');
     expect(output).toContain("Last       heartbeat");
     expect(output).toContain("At         2026-05-26T08:20:42.912Z");
     expect(output).toContain("Session    session-123");
