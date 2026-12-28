@@ -1,3 +1,4 @@
+import { profileFingerprint } from "./profile-progress.js";
 import { startWorkerSocket } from "./worker-socket.js";
 import { usageLimitError } from "./usage-limit.js";
 import { type ChildProcess } from "node:child_process";
@@ -197,6 +198,17 @@ let runtimeAdapter: AgentRuntimeAdapter | null = null;
 let shutdownPromise: Promise<void> | null = null;
 let orchestratorChannelDrainPending = false;
 const pendingOrchestratorChannelPayloads: string[] = [];
+let profileBaseline: string | null | undefined;
+let profileSwitchProgress: boolean | undefined;
+
+function recordProfileProgress() {
+  if (profileBaseline === undefined || profileSwitchProgress !== undefined)
+    return;
+  profileSwitchProgress =
+    profileBaseline === null ||
+    profileFingerprint(launcherEnv.WORKING_DIRECTORY!) !== profileBaseline;
+}
+
 let gitSyncHead: string | undefined;
 let orchestratorHeartbeatTimer: NodeJS.Timeout | null = null;
 const MAX_PENDING_ORCHESTRATOR_CHANNEL_PAYLOADS = 16;
@@ -367,6 +379,7 @@ function emitOrchestratorHeartbeat(): void {
 
   const payload: OrchestratorChannelEvent = {
     type: "heartbeat",
+    profileSwitchProgress,
     gitSyncSucceeded: gitSyncHead !== undefined,
     gitSyncHead,
     issueId,
@@ -397,6 +410,7 @@ function startOrchestratorHeartbeatTimer(): void {
 }
 
 function stopOrchestratorHeartbeatTimer(): void {
+  recordProfileProgress();
   if (!orchestratorHeartbeatTimer) {
     return;
   }
@@ -716,6 +730,9 @@ async function startAssignedRun() {
 // Resolve against the original default, before selectWorkerWorkflow substitutes
 // the launch runtime. A profile ID pins all fields, including the model.
 function createTurnGate(workflow: WorkflowDefinition, env: NodeJS.ProcessEnv) {
+  if (Object.keys(workflow.agent.runtimeByState).length) {
+    profileBaseline = profileFingerprint(env.WORKING_DIRECTORY!);
+  }
   let failures = 0;
   let warned = false;
   const threshold = resolveRefreshFailureThreshold(
@@ -2074,6 +2091,7 @@ async function synchronizeFinalBranch(
   cwd: string,
   env: NodeJS.ProcessEnv
 ): Promise<void> {
+  recordProfileProgress();
   const transportState = {
     status: runtimeState.status,
     runPhase:

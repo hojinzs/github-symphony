@@ -347,6 +347,11 @@ sed -i "/^hooks:/a\  before_run: $retry/hooks/retry.sh" "$retry/WORKFLOW.md"
 echo "retry_attempt={{attempt}}." >> "$retry/WORKFLOW.md"
 cat > "$retry/hooks/retry.sh" <<\EOF
 #!/bin/bash
+if ! test -f /tmp/first-preparation; then
+  touch /tmp/first-preparation
+  sleep 5
+  exit 0
+fi
 if test -f /tmp/retry-first && ! test -f /tmp/retry-stopped; then
   touch /tmp/retry-stopped
   sleep 5
@@ -359,6 +364,22 @@ start_retry() {
     node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-retry" project start >> /tmp/retry.log 2>&1) &
   retry_pid=$!
 }
+# Kill the daemon before the first worker, then replay the 3.0.3 queue.
+start_retry
+for _ in $(seq 1 40); do
+  test -f /tmp/first-preparation && break
+  sleep 1
+done
+test -f /tmp/first-preparation || { cat /tmp/retry.log; exit 1; }
+kill -KILL "$retry_pid"
+wait "$retry_pid" || true
+test "$(find "$CONFIG_DIR-retry" -name worker.log | wc -l)" -eq 0
+workspace=$(find "$CONFIG_DIR-retry/projects" -name workspace.json -print -quit)
+test -n "$workspace"
+jq "[{issueId: .issueSubjectId, identifier: .issueIdentifier, workspaceKey,
+  state: \"claimed\", currentRunId: null, retryEntry: null, failureRetryCount: 0, updatedAt}]" \
+  "$workspace" > "$(dirname "$(dirname "$workspace")")/issues.json"
+echo "reached: restarting a legacy first-run claim"
 start_retry
 for _ in $(seq 1 40); do
   test -f /tmp/retry-stopped && break
@@ -367,6 +388,8 @@ done
 test -f /tmp/retry-stopped || { cat /tmp/retry.log; exit 1; }
 kill -KILL "$retry_pid"
 wait "$retry_pid" || true
+echo "reached: exactly one worker after first-run recovery"
+test "$(find "$CONFIG_DIR-retry" -name worker.log | wc -l)" -eq 1
 # Replay the same queue with the exhausted run already committed.
 cp -R "$CONFIG_DIR-retry" "$CONFIG_DIR-exhausted"
 exhausted=$(find "$CONFIG_DIR-exhausted/projects" -name run.json -print -quit)
