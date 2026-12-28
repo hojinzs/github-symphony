@@ -13091,6 +13091,55 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     }
   );
 
+  it.each([
+    ["running", "canceled_by_reconciliation"],
+    ["retry_queued", "failed"],
+  ] as const)(
+    "restores an exhausted budget after split suppression from %s (%s)",
+    async (state, runPhase) => {
+      const { store, service, queued, spawnImpl } =
+        await createDueRetryFixture();
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      await store.saveProjectIssueOrchestrations("tenant-1", [
+        {
+          ...owner!,
+          state,
+          failureRetryCount: 9,
+          retryEntry: state === "running" ? null : owner!.retryEntry,
+        },
+      ]);
+      const suppression =
+        "Run suppressed: max_failure_retries_exceeded. failureRetryCount=10. maxFailureRetries=10.";
+      await store.saveRun({
+        ...queued,
+        status: "suppressed",
+        runPhase,
+        lastError:
+          runPhase === "failed"
+            ? `git_transport_failed: push (${suppression})`
+            : suppression,
+        nextRetryAt: null,
+        processId: null,
+        completedAt: queued.updatedAt,
+      });
+
+      await service.recover();
+      await service.runOnce();
+      expect(spawnImpl).not.toHaveBeenCalled();
+      expect(
+        await store.loadProjectIssueOrchestrations("tenant-1")
+      ).toMatchObject([
+        {
+          state: "released",
+          currentRunId: null,
+          retryEntry: null,
+          failureRetryCount: 10,
+          failureRetrySuppressedState: queued.issueState,
+        },
+      ]);
+    }
+  );
+
   it("reattaches a live worker behind a legacy claim", async () => {
     const { store, service, spawnImpl } =
       await createSuccessfulFinalizationFixture("Todo", {

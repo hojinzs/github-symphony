@@ -1634,13 +1634,14 @@ export class OrchestratorService {
         (owner.state === "retry_queued" || owner.state === "running")
       ) {
         const state = this.legacyFailureRetrySuppressedState(run);
-        // releaseRetryingRun preserves the failed push diagnostic on cancellation.
+        // A worker cancellation can consume the final failure attempt.
+        // A canceled Git retry can also retain the failed push diagnostic.
         if (
-          run.runPhase === "canceled_by_reconciliation" ||
-          (owner.state === "retry_queued" &&
-            run.runPhase === "failed" &&
-            isGitTransportFailure(run) &&
-            !state)
+          !state &&
+          (run.runPhase === "canceled_by_reconciliation" ||
+            (owner.state === "retry_queued" &&
+              run.runPhase === "failed" &&
+              isGitTransportFailure(run)))
         ) {
           issueRecords = await this.releaseRunIssueOrchestration(
             issueRecords,

@@ -273,8 +273,10 @@ the tracker adapter:
 - Before counting slots, reconciliation releases legacy `claimed` entries
   without a run ID and finishes queue release for a matching suppressed run
   marked `canceled_by_reconciliation`. A canceled retry after a failed push
-  retains phase `failed` and the `git_transport_failed` diagnostic. Recovery
-  releases that retry unless the failure budget was exhausted. Active runs
+  retains phase `failed` and the `git_transport_failed` diagnostic. In either
+  phase, an exhausted failure budget takes precedence over cancellation.
+  Recovery restores the final count and suppresses redispatch until the
+  tracker state changes, even when a worker reported cancellation. Active runs
   take precedence, and normal tracker eligibility gates redispatch.
 - During graceful shutdown the orchestrator reserves the same attempt for
   workers it signals. The reservation retains the process ID until the worker
