@@ -226,6 +226,13 @@ ends the run successfully with `runtime_profile_changed` in
 The usual continuation retry selects the current profile and starts a fresh
 session. The branch and workpad carry context across the boundary.
 
+For consecutive profile switches, the daemon records dispatch states in
+`profileSwitchStates` across restarts. A change in Git status or HEAD during
+a run clears the history. Before a third visit to the same state, Symphony
+suppresses the retry and reports a runtime profile loop in status, the run
+record and logs. A new tracker update timestamp or state releases the hold.
+This guard is independent of the failure retry budget.
+
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so
 event counts include repeat attempts for the same issue. A Codex usage pause

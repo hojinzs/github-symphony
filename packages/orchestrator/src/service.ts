@@ -2021,6 +2021,15 @@ export class OrchestratorService {
           return false;
         }
 
+        const latest = latestRunsByIssueId.get(issue.id);
+        if (
+          latest?.profileLoopSuppressed &&
+          latest.issueState === issue.state &&
+          (!issue.updatedAt || issue.updatedAt === latest.issueUpdatedAt)
+        ) {
+          return false;
+        }
+
         const convergenceLock = getConvergenceLockStatus(
           projectRunsAfterReconcile,
           issue.id,
@@ -2745,6 +2754,12 @@ export class OrchestratorService {
       allTenantRuns
     );
     const latestById = buildLatestRunMapByIssueId(allTenantRuns);
+    for (const latest of latestById.values()) {
+      if (latest.profileLoopSuppressed) {
+        suppressed += 1;
+        dispatchWarnings.push(`${latest.issueIdentifier}: ${latest.lastError}`);
+      }
+    }
     const retryLimit =
       workflowResolution?.workflow.agent.maxFailureRetries ??
       DEFAULT_MAX_FAILURE_RETRIES;
@@ -3705,6 +3720,7 @@ export class OrchestratorService {
        * retry attempt exposed to workflow prompt rendering.
        */
       attempt?: number | null;
+      profileSwitchStates?: string[];
       cumulativeRuntimeMs?: number;
       runtimeLifecycleId?: string;
       recovery?: IncompleteTurnRecoveryContext | null;
@@ -4120,6 +4136,14 @@ export class OrchestratorService {
       issueUrl: issue.url,
       issueState: issue.state,
       issueUpdatedAt: issue.updatedAt,
+      ...(Object.keys(workflow.workflow.agent.runtimeByState).length
+        ? {
+            profileSwitchStates: [
+              ...(options.profileSwitchStates ?? []),
+              normalizeWorkflowState(issue.state),
+            ],
+          }
+        : {}),
       repository: issue.repository,
       runtimeProfile,
       runtimeKind: runtime?.kind ?? "codex-app-server",
@@ -4663,6 +4687,40 @@ export class OrchestratorService {
           now,
           retryAction.reason
         );
+      }
+      // Count actual handoffs only. A queued retry can be polled many times.
+      const target = retryAction.issue;
+      if (
+        run.runtimeSession?.exitClassification === "runtime_profile_changed" &&
+        (run.profileSwitchStates ?? []).filter(
+          (state) => state === normalizeWorkflowState(target.state)
+        ).length >= 2
+      ) {
+        const reason = `Runtime profile loop: repeated returns to ${target.state} without workspace changes or commits. Update the issue to resume.`;
+        const result = await this.releaseRetryingRun(
+          {
+            ...run,
+            issueState: target.state,
+            issueUpdatedAt: target.updatedAt,
+            profileLoopSuppressed: true,
+            retryKind: null,
+          },
+          issueRecords,
+          now,
+          reason
+        );
+        await this.store.appendRunEvent(run.runId, {
+          at: now.toISOString(),
+          event: "run-suppressed",
+          projectId: run.projectId,
+          issueIdentifier: run.issueIdentifier,
+          issueId: run.issueId,
+          reason,
+        });
+        this.writeStderr(
+          `[orchestrator] ${run.issueIdentifier} suppressed: ${reason}\n`
+        );
+        return result;
       }
       if (!(await this.hasRetryDispatchSlot(tenant, run, issueRecords, now))) {
         return this.requeueRetryingRun(
@@ -5311,6 +5369,7 @@ export class OrchestratorService {
       const heartbeat: OrchestratorRunRecord = {
         ...run,
         updatedAt: nowIso,
+        ...(event.profileSwitchProgress ? { profileSwitchStates: [] } : {}),
         lastEvent: "heartbeat",
         lastTurnSummary: resolveLastTurnSummary(
           run.lastTurnSummary,
@@ -6443,6 +6502,10 @@ export class OrchestratorService {
       const recovery = await this.resolveRetryRunRecoveryContext(tenant, run);
       restarted = await this.startRun(tenant, issue, {
         attempt: run.attempt,
+        profileSwitchStates:
+          run.runtimeSession?.exitClassification === "runtime_profile_changed"
+            ? run.profileSwitchStates
+            : undefined,
         cumulativeRuntimeMs: resolveCumulativeRuntimeMs(run),
         runtimeLifecycleId: run.runtimeLifecycleId ?? run.createdAt,
         recovery,

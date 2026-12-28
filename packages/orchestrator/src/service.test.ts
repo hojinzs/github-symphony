@@ -9664,7 +9664,7 @@ Prefer focused changes.
     });
   });
 
-  it("resolves the current profile and renders the persisted attempt when restarting a continuation", async () => {
+  it("bounds idle profile loops", { timeout: 30000 }, async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-retry-attempt-prompt-")
@@ -9679,7 +9679,7 @@ Prefer focused changes.
         )
           .replace(
             "active_states:\n    - Ready",
-            "active_states: [Ready, In progress]"
+            "active_states: [Ready, In progress, Check]"
           )
           .replace(
             "agent:",
@@ -9687,6 +9687,9 @@ Prefer focused changes.
   kind: codex-app-server
   model: implementation
 runtimes:
+  verify:
+    kind: custom
+    command: verify
   plan:
     kind: claude-print
     command: claude-plan
@@ -9696,7 +9699,8 @@ runtimes:
       turn_timeout_ms: 8001
 agent:
   runtime_by_state:
-    Ready: plan`
+    Ready: plan
+    Check: verify`
           ),
       }
     );
@@ -9718,26 +9722,40 @@ agent:
     });
     let now = new Date("2026-03-08T00:00:00.000Z");
     let state = "Ready";
-    const service = new OrchestratorService(store, projectConfig, {
-      fetchImpl: vi.fn(async (_url, init) => {
-        const query = JSON.parse(String(init?.body)).query as string;
-        if (query.includes("query IssueStatesByIds")) {
-          return new Response(
-            JSON.stringify({
-              data: {
-                nodes: [makeTrackerIssueStateLookupNode(repository, state)],
-              },
-            }),
-            { headers: { "content-type": "application/json" } }
-          );
+    let updatedAt = now.toISOString();
+    const createService = () =>
+      new OrchestratorService(
+        new OrchestratorFsStore(tempRoot),
+        projectConfig,
+        {
+          fetchImpl: vi.fn(async (_url, init) => {
+            const query = JSON.parse(String(init?.body)).query as string;
+            if (query.includes("query IssueStatesByIds")) {
+              return new Response(
+                JSON.stringify({
+                  data: {
+                    nodes: [
+                      {
+                        ...makeTrackerIssueStateLookupNode(repository, state),
+                        updatedAt,
+                      },
+                    ],
+                  },
+                }),
+                { headers: { "content-type": "application/json" } }
+              );
+            }
+            return createTrackerResponseWithState(repository, state, {
+              updatedAt,
+            }) as Response;
+          }) as never,
+          spawnImpl: spawnImpl as never,
+          isProcessRunning,
+          now: () => now,
         }
-        return createTrackerResponseWithState(repository, state) as Response;
-      }) as never,
-      spawnImpl: spawnImpl as never,
-      isProcessRunning,
-      now: () => now,
-    });
+      );
 
+    let service = createService();
     await service.runOnce();
     expect(spawnImpl.mock.calls[0]?.[2]?.env).toMatchObject({
       SYMPHONY_RUNTIME_PROFILE: "plan",
@@ -9770,26 +9788,31 @@ agent:
       );
     }
     await expectDispatch(initial!.runId, snapshot);
-    state = "In progress";
-    await service["applyWorkerChannelEvent"](initial!.runId, {
-      type: "heartbeat",
-      issueId: initial!.issueId,
-      lastEventAt: now.toISOString(),
-      runPhase: "succeeded",
-      executionPhase: null,
-      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      rateLimits: null,
-      lastError: null,
-      sessionInfo: {
-        sessionId: "plan-session",
-        threadId: null,
-        turnId: null,
-        turnCount: 1,
-        exitClassification: "runtime_profile_changed",
-      },
-    });
-    workers[0]?.emit("close", 0, null);
-    await service.runOnce();
+    async function handoff(index: number, progress = false) {
+      state = index === 0 ? "In progress" : index % 2 ? "Check" : "Ready";
+      const runId = spawnImpl.mock.calls[index]![2].env.SYMPHONY_RUN_ID;
+      await service["applyWorkerChannelEvent"](runId, {
+        type: "heartbeat",
+        profileSwitchProgress: progress,
+        issueId: initial!.issueId,
+        lastEventAt: now.toISOString(),
+        runPhase: "succeeded",
+        executionPhase: null,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        rateLimits: null,
+        lastError: null,
+        sessionInfo: {
+          sessionId: "plan-session",
+          threadId: null,
+          turnId: null,
+          turnCount: 1,
+          exitClassification: "runtime_profile_changed",
+        },
+      });
+      workers[index]?.emit("close", 0, null);
+      await service.runOnce();
+    }
+    await handoff(0);
     expect(await store.loadRun(initial!.runId)).toMatchObject({
       retryKind: "continuation",
       runtimeSession: { exitClassification: "runtime_profile_changed" },
@@ -9835,6 +9858,41 @@ agent:
       "runtime=default/codex-app-server/implementation retry_attempt=1"
     );
     expect(isProcessRunning).toHaveBeenCalledWith(4310);
+
+    // Productive return clears the initial Ready visit. Four idle handoffs
+    // after it should stop before a third dispatch to Ready.
+    for (let index = 1; index <= 6; index++) {
+      await handoff(index, index === 2);
+      if (index === 2)
+        expect(
+          spawnImpl.mock.calls[index]![2].env.SYMPHONY_RUNTIME_PROFILE
+        ).toBe("verify");
+      if (index === 4) service = createService();
+      now = new Date(now.getTime() + 1000);
+      await service.runOnce();
+    }
+    expect(workers).toHaveLength(7);
+    const stoppedId = spawnImpl.mock.calls[6]![2].env.SYMPHONY_RUN_ID;
+    expect(await store.loadRun(stoppedId)).toMatchObject({
+      status: "suppressed",
+      nextRetryAt: null,
+      lastError: expect.stringContaining("Runtime profile loop"),
+    });
+    expect(
+      await readFile(
+        join(store.runDir(stoppedId, projectConfig.projectId), "events.ndjson"),
+        "utf8"
+      )
+    ).toContain("Runtime profile loop");
+    service = createService();
+    now = new Date(now.getTime() + 1000);
+    expect((await service.runOnce()).warnings).toContainEqual(
+      expect.stringContaining("Runtime profile loop")
+    );
+    expect(workers).toHaveLength(7);
+    updatedAt = now.toISOString();
+    await service.runOnce();
+    expect(workers).toHaveLength(8);
   });
 
   it("renders a queued failure retry attempt during ordinary dispatch", async () => {

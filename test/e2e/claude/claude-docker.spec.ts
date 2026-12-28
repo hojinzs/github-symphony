@@ -464,6 +464,7 @@ global.fetch = async (url, options) => {
     expect(claudeTokenEvents.at(-1)).toMatchObject({
       type: "heartbeat",
       gitSyncSucceeded: true,
+      profileSwitchProgress: false,
       sessionInfo: {
         exitClassification: "runtime_profile_changed",
         turnCount: 2,
@@ -647,6 +648,7 @@ lines.on("line", (line) => {
   } else if (message.method === "thread/start") {
     send({ jsonrpc: "2.0", id: message.id, result: { thread: { id: "thread-stub" } } });
   } else if (message.method === "turn/start") {
+    fs.writeFileSync("agent-work.txt", "implementation");
     send({ jsonrpc: "2.0", id: message.id, result: { turn: { id: "turn-stub" } } });
     setTimeout(() => {
       send({ jsonrpc: "2.0", method: "turn/completed", params: {} });
@@ -736,6 +738,7 @@ lines.on("line", (line) => {
     expect(successResult.stderr).toContain(
       '"exitClassification":"runtime_profile_changed"'
     );
+    expect(successResult.stderr).toContain('"profileSwitchProgress":true');
     expect(successResult.stderr.match(/"type":"turn_started"/g)).toHaveLength(
       1
     );
