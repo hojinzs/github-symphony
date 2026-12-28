@@ -524,6 +524,10 @@ for the service lifetime. Its SDK-free resource identity helper is shared by
 reload validation and production provider construction. Escaping startup errors
 terminate CLI foreground startup with code 1; continuous tick retries remain
 owned by the orchestrator run loop.
+The orchestrator and `doctor` check OTLP headers against the same profile
+ownership map that core uses for agent environment isolation
+(`packages/core/src/runtime/credentials.ts`). It includes implicit sign-in
+variables for the default runtime and every declared profile.
 Worker startup retains name-only credential validation without resolving OTLP
 values. An unresolved exporter auth reference on reload preserves dispatch through
 the last-known-good workflow and retains credential-name stripping.

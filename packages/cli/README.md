@@ -647,7 +647,10 @@ the audited CLI pipeline. Ambient `OTEL_*` settings alone do not activate export
 The orchestrator validates enabled transport settings before dispatch and excludes
 exporter credentials from workers and hooks. Exporter auth references must use
 separate names from tracker credentials and all runtime credentials, including
-unselected named profiles, even when OTLP is disabled.
+unselected named profiles, even when OTLP is disabled. This includes implicit
+sign-in variables such as `CLAUDE_CODE_OAUTH_TOKEN` for Claude. Run
+`gh-symphony doctor` to identify the conflicting header field and profile.
+`workflow validate` skips this ownership check.
 Durable local events and committed status remain authoritative; publication
 failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;
