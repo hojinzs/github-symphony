@@ -215,14 +215,14 @@ only and does not expose its entries to the coding-agent child.
 Each dispatch, including a retry or restart, selects a profile from the issue's
 current state using `agent.runtime_by_state`. The choice stays fixed for that
 run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
-`codex` settings. The example below runs `plan` for Ready and `default` for
-In progress.
+`codex` settings. In the example below, Ready selects Claude (`plan`) and In progress
+falls back to Codex (`default`).
 
 After each successful turn, the worker checks the confirmed, routable active
 state against the same workflow. States mapped to the same profile can share
 a session. Selecting a different profile, including a model-only change,
-ends the run successfully with `runtime_profile_changed` in
-`runtimeSession.exitClassification` and a matching event in `events.ndjson`.
+causes the worker to exit cleanly. Look for `runtime_profile_changed` in
+`runtimeSession.exitClassification` and the matching event in `events.ndjson`.
 The usual continuation retry selects the current profile and starts a fresh
 session. The branch and workpad carry context across the boundary.
 
@@ -251,18 +251,19 @@ runtime:
   model: main-model
 runtimes:
   plan:
-    kind: codex-app-server
+    kind: claude-print
     model: planning-model
 agent:
   runtime_by_state:
     Ready: plan
   max_concurrent_agents_by_runtime:
-    default: 3
+    default: 1
     plan: 1
 ```
 
-The example allows one running `plan` agent and three running `default` agents
-within the project. Global and per-state limits still apply. Omit a profile
+The example allows one agent per profile within the project. If another
+issue occupies the Codex slot when planning finishes, the continuation waits
+until that slot opens. Global and per-state limits still apply. Omit a profile
 to leave it without a separate cap. Declare `runtime` to enable the `default`
 profile limit.
 
@@ -272,6 +273,14 @@ state. When that profile is full, the issue record shows
 `holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
 time and failure budget. Candidates and retries wait for the selected
 profile without switching to another one.
+
+In `status.json` and `/api/v1/state`, `runtimeSlots` lists each profile's
+`running` count and `limit` (null for no separate cap). `heldIssues` pairs
+each waiting issue identifier with its gate reason. Active runs include
+`runtimeProfile`, `runtimeKind` and `model`. Older records without a profile
+count toward `default`. Missing kind and model values appear as null.
+`tokenTotalsByModel` groups input, output and total tokens from retained runs,
+using `unknown` for missing model names. The API still masks per-run `tokenUsage`.
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
@@ -311,13 +320,15 @@ named profiles, both `doctor` and `workflow validate` check every profile,
 including `default` and unused profiles. Look for `details.profile` in
 `doctor --json` checks or `workflow validate --json` under `checks.runtimes`.
 A missing prerequisite fails `doctor`. Workflow validation reports it as
-`warn` and exits successfully when the workflow itself is valid. Doctor uses
-the managed project environment. Validation reads `.env` beside the workflow.
+`warn` and exits successfully when the workflow itself is valid. Before registration, both
+commands read `.env` beside the workflow. After registration, `doctor` uses
+the managed project environment.
 Process variables take precedence except for `CODEX_HOME`, which uses the
 first nonblank value from the project file and then the shell. A key in the
 shell alone can pass diagnostics even if the worker never receives it.
-Relative executable paths resolve from
-the workflow directory. Single-runtime doctor output is unchanged.
+Relative executable paths resolve from the workflow directory. Even without
+named profiles, `doctor` checks a custom command and its credentials when
+`runtime.auth.env` is set. It lists withheld credentials by name only.
 
 Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`
 (default `~/.codex/auth.json`). Bare Claude requires `ANTHROPIC_API_KEY`. Non-bare
@@ -326,7 +337,7 @@ profiles also accept a local login in `~/.claude/.credentials.json`,
 When macOS Keychain or a configured cloud provider could supply credentials,
 doctor warns if it cannot verify them offline. Doctor probes each Claude
 binary with `--version` and checks the shared `.mcp.json` once. Custom
-commands need the variable named by `auth.env` when configured.
+commands need every variable named by `auth.env` when configured.
 These checks inspect credential presence without contacting providers or
 refreshing logins. They do not verify whether a token has expired.
 
@@ -582,6 +593,11 @@ Dispatch selects a runtime for the current issue state. A retry can select a
 different profile if the state changes. `workflow preview` uses the preview
 issue's state for the same selection.
 
+For the Ready issue in the [profile example](#runtime-profile-validation),
+`{{ runtime.profile }}/{{ runtime.kind }}/{{ runtime.model }}` renders
+`plan/claude-print/planning-model`. The In progress continuation renders
+`default/codex-app-server/main-model`.
+
 - `{{ runtime.profile }}` is the selected profile ID or `default` when no route matches.
 - `{{ runtime.kind }}` is the selected runtime's kind (`codex-app-server`, `claude-print`, or `custom`). Legacy `codex` workflows use `codex-app-server`.
 - `{{ runtime.model }}` is the configured model or an empty string when unset.
@@ -766,6 +782,12 @@ that returns complete credentials can shadow Symphony's tenant-scoped helper.
 Treat `GIT_CONFIG_*` values from the process or project `.env` as trusted host
 configuration.
 
+Workspace Git inspections use a separate environment. The daemon passes only
+`LANG`, `LC_ALL`, `LC_CTYPE`, `PATH`, `PATHEXT`, `SYSTEMROOT`, `TMPDIR` and
+`WINDIR` from its environment. It sets `HOME` to the temporary directory,
+disables global and system Git configuration and turns off terminal prompts.
+Indexed host Git settings and credentials stay out of these checks.
+
 ### Agent Runtime Authentication
 
 These variables are inputs to the selected built-in runtime's authentication
@@ -788,7 +810,7 @@ The worker applies these rules to the selected runtime on every turn.
 - Claude drops the four OpenAI variables and credentials declared by the
   default runtime or named profiles. Claude retains its own sign-in variables
   even when another profile declares them.
-- Custom commands receive only their declared `auth.env` credential by default.
+- Custom commands receive only their declared `auth.env` credentials by default.
   With environment inheritance enabled, they exclude other profiles' declared
   credentials, the four OpenAI variables when Codex is configured, and the
   Claude sign-in variables below when Claude is configured. A standalone
@@ -804,7 +826,13 @@ The following Claude sign-in variables are shared across Claude profiles.
 | Foundry   | `ANTHROPIC_FOUNDRY_API_KEY`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_FEDERATED_TOKEN_FILE`                      |
 
 Other provider settings such as `ANTHROPIC_BASE_URL` pass through unless
-another profile declares them. `auth.env` accepts one variable name.
+another profile declares them. `auth.env` accepts a single name or a list, for
+example `env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`. Each name is
+validated even when unset. An invalid second entry in the `ship` profile is
+reported at `runtimes.ship.auth.env[1]`. Both `doctor` and `workflow validate`
+check every declared custom credential. For each runtime, `doctor` also lists
+the names of configured profile and known provider variables that are set
+but withheld by credential isolation. It never prints their values.
 
 For every runtime kind, `runtime.auth.env` and `runtimes.<name>.auth.env` reject
 the following names. Declaring one as a credential could remove it from another
@@ -880,7 +908,7 @@ execution variables, a private workspace-contained `HOME` and `GH_CONFIG_DIR`,
 `GIT_TERMINAL_PROMPT=0`, the rendered prompt, and stdin. Unlike the built-in
 runtimes, they do not receive a runtime-managed `DOCKER_CONFIG`.
 
-Declare the one provider credential a custom command needs with `runtime.auth.env`:
+Declare the provider credentials a custom command needs with `runtime.auth.env`:
 
 ```yaml
 runtime:
@@ -1011,6 +1039,17 @@ non-secret run context. The allowlist is defined by
 | `TARGET_REPOSITORY_NAME`      | Repository name.                                               |
 | `TARGET_REPOSITORY_URL`       | Repository browser URL.                                        |
 
+The operator API reads `GH_SYMPHONY_HTTP_TOKEN` from the managed project’s
+`.env`. After upgrading, an existing value becomes the live API token on
+restart. The process environment takes precedence, even when blank (which
+generates a random token). Write the value without quotes in `.env` because
+the parser preserves quote characters. Workers and all agent profiles exclude
+this variable, including custom commands with environment inheritance.
+
+Claude binary lookup and `claude --version` receive `PATH`, `HOME`, `VOLTA_HOME`
+and `ASDF_DATA_DIR` for executable and shim resolution. Windows also passes
+`USERPROFILE`, `SystemRoot` and `PATHEXT`. They receive no profile credentials.
+
 Only the listed `SYMPHONY_*` names pass through to agent processes, including
 on resumed turns and with custom `inherit_environment: true`. This keeps
 `SYMPHONY_ORCHESTRATOR_TOKEN`, `SYMPHONY_ORCHESTRATOR_URL`, `SYMPHONY_RUN_ID`,
@@ -1107,7 +1146,7 @@ values from leaking into new runs.
 | Variable                              | Default                       | Read by        | Audience          | Notes                                                     |
 | ------------------------------------- | ----------------------------- | -------------- | ----------------- | --------------------------------------------------------- |
 | `SYMPHONY_RECOVERY_KIND`              | unset                         | Worker         | Internal/injected | Recovery mode metadata.                                   |
-| `SYMPHONY_RECOVERY_DIRTY_FILES`       | unset                         | Worker         | Internal/injected | Dirty file summary for recovery prompts.                  |
+| `SYMPHONY_RECOVERY_DIRTY_FILES`       | unset                         | Worker         | Internal/injected | One path per line, with control characters escaped.       |
 | `SYMPHONY_RECOVERY_SUGGESTED_COMMAND` | unset                         | Worker         | Internal/injected | Suggested recovery command.                               |
 | `SYMPHONY_SESSION_STARTED_AT`         | unset on fresh worker start   | Worker/runtime | Internal          | Reserved session metadata.                                |
 | `SYMPHONY_GLOBAL_MAX_TURNS`           | cleared on fresh worker start | Worker/runtime | Legacy internal   | Legacy budget context.                                    |
@@ -1272,8 +1311,16 @@ Exporter auth references must use distinct names from agent, tracker, and reserv
 child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
 every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
 and `doctor` reject a shared name before OTLP value resolution,
-even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
-need no exporter values for ownership checks or stripping. Existing agent and
+even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. The check covers
+implicit runtime credentials as well as explicit names. For example, declaring
+a Claude profile reserves `CLAUDE_CODE_OAUTH_TOKEN` and `AWS_SECRET_ACCESS_KEY`.
+A Codex-only workflow can still use those names for export if no other owner
+reserves them. Use a dedicated exporter variable to avoid conflicts when adding
+profiles. Diagnostics identify the header field (for example,
+`observability.otlp.logs.headers`) and the owning runtime profile without
+displaying credential values. `workflow validate` skips this ownership check.
+
+Disabled policies need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no
 credential broker and does not activate network export.
 

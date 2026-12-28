@@ -58,3 +58,8 @@ assert.deepEqual(states, [
   {state: "Land", profile: "ship", kind: "custom", model: "small", limit: 1},
 ]);
 JS
+
+# Exercise the production worker and both runtime adapters against local peers.
+docker run --rm --init -i --network none --entrypoint bash "$SYMPHONY_E2E_IMAGE" \
+  < "$ROOT_DIR/e2e/runtime-profile-switch.sh" |
+  awk '{ print } $0 == "TC-39 passed" { passed = 1 } END { exit !passed }'

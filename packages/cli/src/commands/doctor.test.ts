@@ -491,6 +491,8 @@ describe("runDoctorDiagnostics", () => {
     "OPENAI_API_KEY",
     "CUSTOM_AGENT_AUTH",
     "PROFILE_AUTH",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_PROJECT",
     "GITHUB_GRAPHQL_TOKEN",
   ];
   it.each(sharedCredentials)(
@@ -507,7 +509,7 @@ describe("runDoctorDiagnostics", () => {
 tracker:
   kind: github-project
 runtime:
-  kind: custom
+  kind: codex-app-server
   command: fake-agent
   auth:
     env: CUSTOM_AGENT_AUTH
@@ -517,6 +519,8 @@ runtimes:
     command: reviewer
     auth:
       env: PROFILE_AUTH
+  writer:
+    kind: claude-print
 observability:
   otlp:
     enabled: true
@@ -551,6 +555,14 @@ Work.
       expect(report.checks.find((check) => check.id === "otlp")?.status).toBe(
         "fail"
       );
+      if (name === "CLAUDE_CODE_OAUTH_TOKEN" || name === "OPENAI_PROJECT") {
+        const owner = name === "OPENAI_PROJECT" ? "default" : "writer";
+        expect(
+          report.checks.find((check) => check.id === "otlp")?.remediation
+        ).toContain(
+          `observability.otlp.headers conflicts with runtime profile "${owner}"`
+        );
+      }
       expect(request).not.toHaveBeenCalled();
       expect(JSON.stringify(report)).not.toContain("private-export-sentinel");
       vi.unstubAllEnvs();
@@ -1790,6 +1802,60 @@ Prompt body`
     }
   );
 
+  it.each([false, true])(
+    "reads credentials beside the workflow before registration (named=%s)",
+    async (named) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const command = join(pathEnv, "fake-agent");
+      const profiles = named
+        ? `runtimes:
+  ship:
+    kind: custom
+    command: ${command}
+    auth:
+      env: [DOCTOR_SHIP_ID, DOCTOR_SHIP_KEY]
+`
+        : "";
+      await writeFile(
+        join(repoDir, "WORKFLOW.md"),
+        `---
+tracker:
+  kind: github-project
+runtime:
+  kind: custom
+  command: ${command}
+  auth:
+    env: DOCTOR_DEFAULT_KEY
+${profiles}---
+Prompt`
+      );
+      const keys = ["DOCTOR_DEFAULT_KEY", "DOCTOR_SHIP_ID", "DOCTOR_SHIP_KEY"];
+      await writeFile(
+        join(repoDir, ".env"),
+        keys.map((key) => `${key}=sentinel-${key}`).join("\n")
+      );
+      for (const key of keys) vi.stubEnv(key, undefined);
+      try {
+        const report = await withCwd(repoDir, () =>
+          runDoctorDiagnostics(
+            baseOptions(join(repoDir, "missing")),
+            [],
+            authDependencies({ pathEnv })
+          )
+        );
+        expect(report.ok).toBe(true);
+        expect(
+          report.checks
+            .filter((check) => check.id === "runtime_auth")
+            .map((check) => check.details?.profile)
+        ).toEqual(named ? ["default", "ship"] : ["default"]);
+        expect(JSON.stringify(report)).not.toContain("sentinel-");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
   it("keeps missing authentication fatal before project registration", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
     const { repoDir, pathEnv } = await createWorkflowFixture();
@@ -1810,7 +1876,11 @@ Prompt body`
       status: "fail",
       remediation: expect.stringContaining("gh auth login"),
     });
-    expect(report.checks.map((check) => check.id)).toEqual([
+    expect(
+      report.checks
+        .filter((check) => !check.details?.withheld)
+        .map((check) => check.id)
+    ).toEqual([
       "node_runtime",
       "git_installation",
       "gh_installation",
@@ -4626,7 +4696,7 @@ Prompt
           checks
             .filter((c: DoctorCheckResult) => c.details?.profile)
             .map((c: DoctorCheckResult) => c.status)
-        ).toEqual(["pass", "pass", "pass", "pass"]);
+        ).toEqual(Array(checks === doctor.checks ? 6 : 4).fill("pass"));
         expect(JSON.stringify(checks)).not.toContain("dummy-managed");
       }
     } finally {
@@ -4801,6 +4871,66 @@ Prompt
       vi.unstubAllEnvs();
     }
   });
+
+  it.each([true, false])(
+    "reports withheld names without values and requires both custom keys (json=%s)",
+    async (json) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      await writeFile(
+        join(repoDir, "WORKFLOW.md"),
+        `---
+tracker:
+  kind: github-project
+runtime:
+  kind: custom
+  command: ${join(pathEnv, "fake-agent")}
+  auth:
+    env: DEFAULT_TOKEN
+runtimes:
+  ship:
+    kind: custom
+    command: ${join(pathEnv, "fake-agent")}
+    auth:
+      env: [SHIP_ID, SHIP_TOKEN]
+---
+Prompt`
+      );
+      vi.stubEnv("DEFAULT_TOKEN", "sentinel-default");
+      vi.stubEnv("SHIP_ID", "sentinel-id");
+      vi.stubEnv("SHIP_TOKEN", undefined);
+      const options = { ...baseOptions(join(repoDir, "missing")), json };
+      const stdout = captureWrites(process.stdout);
+      try {
+        await withCwd(repoDir, () =>
+          runDoctorCommand([], options, authDependencies({ pathEnv }))
+        );
+        const output = stdout.output();
+        expect(output).not.toContain("sentinel-");
+        expect(output).toMatch(
+          /\[default\] Withheld environment variables: [^.]*SHIP_ID/
+        );
+        expect(output).toMatch(
+          /\[ship\] Withheld environment variables: [^.]*DEFAULT_TOKEN/
+        );
+        expect(output).toContain("Set SHIP_TOKEN.");
+        vi.stubEnv("SHIP_TOKEN", "sentinel-token");
+        const ready = await withCwd(repoDir, () =>
+          runDoctorDiagnostics(options, [], authDependencies({ pathEnv }))
+        );
+        expect(ready.ok).toBe(true);
+        expect(JSON.stringify(ready)).not.toContain("sentinel-");
+        expect(
+          ready.checks.find(
+            (check) =>
+              check.details?.profile === "ship" && check.details.withheld
+          )?.details?.withheld
+        ).not.toContain("SHIP_ID");
+      } finally {
+        stdout.restore();
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 
   it("keeps the single runtime doctor check unchanged", async () => {
     const { repoDir, pathEnv } = await createWorkflowFixture();

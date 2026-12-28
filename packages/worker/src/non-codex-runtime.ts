@@ -15,6 +15,7 @@ import type {
 } from "@gh-symphony/core";
 import {
   buildCustomRuntimeChildEnvironment,
+  configuredAuthEnvironmentNames,
   prepareAgentChildHome,
   profileAuthEnvironmentNames,
   resolveAgentChildHome,
@@ -87,7 +88,7 @@ export class CustomCommandWorkerRuntimeAdapter implements AgentRuntimeAdapter<
       args: readonly string[];
       model?: string;
       env?: NodeJS.ProcessEnv;
-      authEnvKey?: string;
+      authEnvKeys?: readonly string[];
       profileAuthNames?: readonly string[];
       runtimeDirectory?: string;
       inheritEnvironment?: boolean;
@@ -117,7 +118,7 @@ export class CustomCommandWorkerRuntimeAdapter implements AgentRuntimeAdapter<
       childHome: this.resolveChildHome(),
       source: this.config.env,
       input: input.env,
-      authEnvKey: this.config.authEnvKey,
+      authEnvKeys: this.config.authEnvKeys,
       profileAuthNames: this.config.profileAuthNames,
       inheritEnvironment: this.config.inheritEnvironment,
     });
@@ -222,6 +223,7 @@ export function createWorkerNonCodexRuntimeAdapter(
     );
   }
 
+  const authEnvKeys = configuredAuthEnvironmentNames(runtime.auth.env);
   switch (runtime.kind) {
     case "claude-print":
       return createClaudePrintRuntimeAdapter(
@@ -234,7 +236,7 @@ export function createWorkerNonCodexRuntimeAdapter(
           args: runtime.args,
           model: runtime.model ?? undefined,
           env: context.env,
-          authEnvKey: runtime.auth.env ?? undefined,
+          authEnvKeys,
           profileAuthNames: profileAuthEnvironmentNames(workflow),
           isolation: {
             bare: runtime.isolation.bare,
@@ -257,7 +259,7 @@ export function createWorkerNonCodexRuntimeAdapter(
           args: runtime.args,
           model: runtime.model ?? undefined,
           env: context.env,
-          authEnvKey: runtime.auth.env ?? undefined,
+          authEnvKeys,
           profileAuthNames: profileAuthEnvironmentNames(workflow),
           runtimeDirectory: context.runtimeDirectory ?? context.runtimeRoot,
           inheritEnvironment: runtime.isolation.inheritEnvironment,

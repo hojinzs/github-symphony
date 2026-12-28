@@ -2,7 +2,7 @@
 
 ## Setup
 
-Run `pnpm e2e:claude`. The Claude Docker fixture supplies raw GitHub aliases,
+Run `pnpm e2e:claude`. The Claude Docker fixture supplies a dummy `GH_SYMPHONY_HTTP_TOKEN`, raw GitHub aliases,
 `GITHUB_TOKEN_BROKER_SECRET`, `LINEAR_API_KEY`, and `LINEAR_AUTHORIZATION` to
 the worker host. It seeds a real local bare Git remote and an assigned branch.
 
@@ -13,7 +13,8 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
    Codex and custom profiles, and synthetic credentials for all three runtimes.
    Check both child environments for the expected `ANTHROPIC_API_KEY` and the
    absence of `OPENAI_API_KEY` and the custom profile’s `TOOL_SECRET`.
-3. Spawn the real custom-child fixture twice in default mode and twice with the
+3. Load a named profile with two auth names from WORKFLOW.md. Spawn the real
+   custom child twice in default mode and twice with the
    documented compatibility escape hatch.
 4. Dump the Claude and Codex stub invocations' complete child environments,
    compare literal expected names and assignments with the exported core
@@ -29,7 +30,9 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
 
 ## Expected
 
-- No invocation receives `SYMPHONY_ORCHESTRATOR_TOKEN` or `SYMPHONY_RUN_ID`.
+- No invocation receives `GH_SYMPHONY_HTTP_TOKEN`, `SYMPHONY_ORCHESTRATOR_TOKEN`
+  or `SYMPHONY_RUN_ID`. The Claude version probe also excludes
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `TOOL_SECRET`.
   Claude and Codex exclude the orchestrator URL. Custom children exclude the
   tracker item ID and receive the current prompt on each turn.
 
@@ -39,9 +42,9 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
   against the exported contract, host-constructed paths and values are asserted
   independently, and no injected contract sentinel leaks under another name.
 - The default custom child has no supplied GitHub, Linear, tracker, or broker
-  secret, while its declared custom provider credential remains available.
-- The compatibility custom child receives raw worker credentials by design, but
-  both custom modes retain private `HOME`/`GH_CONFIG_DIR`, override
+  secret. Both modes receive `CUSTOM_AGENT_TOKEN` and `CUSTOM_AGENT_ID` and
+  exclude `OTHER_AGENT_TOKEN` and worker credentials.
+- Both custom modes retain private `HOME`/`GH_CONFIG_DIR`, override
   `USERPROFILE`, and remove Git credential-helper injection.
 - `HOME` and `GH_CONFIG_DIR` point below `WORKSPACE_RUNTIME_DIR/child-home`.
 - No `GIT_CONFIG_*` credential helper reaches the child.

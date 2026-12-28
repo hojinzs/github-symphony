@@ -2,11 +2,6 @@ import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import {
-  CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES,
-  readTrackerSecretEnvironmentNames,
-  stripCredentialEnvironmentForAgentChild,
-} from "@gh-symphony/core";
 
 export type ClaudePreflightStatus = "pass" | "warn" | "fail";
 
@@ -156,15 +151,19 @@ function checkClaudeBinary(
 ): ClaudePreflightCheck {
   const executable = resolveExecutableCommand(command, cwd);
   try {
-    const locatedPath = locateClaudeBinary(executable, cwd, deps);
-    const env = { ...process.env };
-    for (const name of [
-      ...CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES,
-      ...readTrackerSecretEnvironmentNames(env),
-    ]) {
-      delete env[name];
+    // Version-manager shims resolve the installed CLI relative to these paths.
+    const env: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      VOLTA_HOME: process.env.VOLTA_HOME,
+      ASDF_DATA_DIR: process.env.ASDF_DATA_DIR,
+    };
+    if (deps.platform === "win32") {
+      env.USERPROFILE = process.env.USERPROFILE;
+      env.SystemRoot = process.env.SystemRoot;
+      env.PATHEXT = process.env.PATHEXT;
     }
-    stripCredentialEnvironmentForAgentChild(env);
+    const locatedPath = locateClaudeBinary(executable, cwd, env, deps);
     const version = deps
       .execFileSync(executable, ["--version"], {
         env,
@@ -226,6 +225,7 @@ function resolveExecutableCommand(command: string, cwd: string): string {
 function locateClaudeBinary(
   command: string,
   cwd: string,
+  env: NodeJS.ProcessEnv,
   deps: Pick<ClaudePreflightDependencies, "execFileSync" | "platform">
 ): string | null {
   if (command.includes("/") || command.includes("\\")) {
@@ -236,6 +236,7 @@ function locateClaudeBinary(
     return (
       deps
         .execFileSync(locator, [command], {
+          env,
           encoding: "utf8",
           cwd,
           stdio: ["pipe", "pipe", "pipe"],

@@ -1,38 +1,64 @@
 import {
   isAgentChildCredentialEnvironmentName,
+  otlpReferenceName,
+  profileAuthEnvironmentOwners,
+  RESERVED_AGENT_API_KEYS,
+  type WorkflowDefinition,
   type WorkflowOtlpPolicy,
 } from "@gh-symphony/core";
 
 import { OtlpValidationError } from "./otlp-validation-error.js";
 
-type RuntimeCredential = { auth: { env?: string | null } };
+function headerField(
+  policy: WorkflowOtlpPolicy | null | undefined,
+  name: string
+): string {
+  for (const signal of ["logs", "metrics"] as const) {
+    const headers = policy?.[signal]?.headers;
+    if (!headers) continue;
+    const field = `observability.otlp.${signal}.headers`;
+    const references =
+      typeof headers === "string" ? [headers] : Object.values(headers);
+    if (references.some((ref) => otlpReferenceName(ref, field) === name))
+      return field;
+  }
+  return "observability.otlp.headers";
+}
 
 /** Validate name-only ownership, then return exporter references for stripping. */
 export function validateExporterCredentialNames(
-  workflow: {
-    observability?: { otlp?: WorkflowOtlpPolicy | null } | null;
-    runtime?: RuntimeCredential | null;
-    runtimeProfiles?: Record<string, RuntimeCredential>;
-  },
+  workflow: Partial<
+    Pick<
+      WorkflowDefinition,
+      | "observability"
+      | "runtime"
+      | "runtimeProfiles"
+      | "defaultRuntimeAuthNames"
+    >
+  >,
   trackerSecretNames: readonly string[],
   retainedNames: ReadonlySet<string> = new Set()
 ): ReadonlySet<string> {
-  const names = new Set([
-    ...(workflow.observability?.otlp?.authReferenceNames ?? []),
-    ...retainedNames,
-  ]);
+  const policy = workflow.observability?.otlp;
+  const references = policy?.authReferenceNames ?? [];
+  const owners = profileAuthEnvironmentOwners(workflow);
+  // Retained names can outlive the header that declared them on reload.
+  for (const name of references) {
+    const profile = owners.get(name);
+    if (profile) {
+      throw new OtlpValidationError("credential-ownership", {
+        field: headerField(policy, name),
+        profile,
+      });
+    }
+  }
+  const names = new Set([...references, ...retainedNames]);
   const required = new Set([
     ...trackerSecretNames,
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
+    ...RESERVED_AGENT_API_KEYS,
+    ...owners.keys(),
     "SYMPHONY_ORCHESTRATOR_TOKEN",
   ]);
-  for (const runtime of [
-    workflow.runtime,
-    ...Object.values(workflow.runtimeProfiles ?? {}),
-  ]) {
-    if (runtime?.auth.env) required.add(runtime.auth.env);
-  }
   for (const name of new Set([...required, ...names])) {
     if (
       (names.has(name) &&

@@ -22,15 +22,14 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 
 import {
   resolveWorkflowRuntimeCommand,
   type WorkflowDefinition,
 } from "@gh-symphony/core";
 
-const execFileAsync = promisify(execFile);
+import { execWorkspaceGit } from "./workspace-git.js";
+
 const GLOBAL_SKILLS_DIRECTORY = join(homedir(), ".gh-symphony", "skills");
 const PROJECT_SKILLS_DIRECTORY = join(".agent", "skills");
 const INJECTED_SKILLS_MANIFEST = ".gh-symphony-injected-skills.json";
@@ -80,19 +79,15 @@ async function isTrackedPath(
   repositoryDirectory: string,
   path: string
 ): Promise<boolean> {
-  const { stdout } = await execFileAsync(
-    "git",
-    [
-      "-C",
-      repositoryDirectory,
-      "--literal-pathspecs",
-      "ls-files",
-      "-z",
-      "--",
-      path,
-    ],
-    { encoding: "utf8" }
-  );
+  const { stdout } = await execWorkspaceGit([
+    "-C",
+    repositoryDirectory,
+    "--literal-pathspecs",
+    "ls-files",
+    "-z",
+    "--",
+    path,
+  ]);
   return stdout.length > 0;
 }
 
@@ -277,7 +272,7 @@ async function removeInjectedReferences(
   target: string,
   source: string
 ) {
-  const { stdout } = await execFileAsync("git", [
+  const { stdout } = await execWorkspaceGit([
     "-C",
     root,
     "--literal-pathspecs",
@@ -312,11 +307,13 @@ async function excludeRuntimeSkillsFromGit(
   repositoryDirectory: string,
   injections: ReadonlyMap<string, string[]>
 ): Promise<void> {
-  const { stdout } = await execFileAsync(
-    "git",
-    ["-C", repositoryDirectory, "rev-parse", "--git-path", "info/exclude"],
-    { encoding: "utf8" }
-  );
+  const { stdout } = await execWorkspaceGit([
+    "-C",
+    repositoryDirectory,
+    "rev-parse",
+    "--git-path",
+    "info/exclude",
+  ]);
   const gitPath = stdout.trim();
   const excludePath = isAbsolute(gitPath)
     ? gitPath
@@ -372,12 +369,12 @@ async function sharedInjections(
   let separator = "\0";
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("git", [...args, "-z"]));
+    ({ stdout } = await execWorkspaceGit([...args, "-z"]));
   } catch (error) {
     // Git before 2.36 reports a usage error for -z.
     if ((error as { code?: number }).code !== 129) throw error;
     separator = "\n";
-    ({ stdout } = await execFileAsync("git", args));
+    ({ stdout } = await execWorkspaceGit(args));
   }
   const preserve = new Set<string>();
   const shared = new Map(

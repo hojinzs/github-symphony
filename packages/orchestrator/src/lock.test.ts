@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import {
   access,
   mkdtemp,
@@ -13,13 +14,32 @@ import { describe, expect, it, vi } from "vitest";
 import {
   acquireProjectLock,
   getProcessCwd,
+  getLinuxProcessStartIdentity,
   getProcessStartIdentity,
   isProcessRunning,
   releaseProjectLock,
   renewProjectLock,
 } from "./lock.js";
 
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof fs>()),
+}));
+
 describe("project lock", () => {
+  it("reads Linux boot ID and start ticks past parentheses in comm", () => {
+    const read = vi
+      .spyOn(fs, "readFileSync")
+      .mockReturnValueOnce(
+        "4310 (a ) name) S 1 4310 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 999 21"
+      )
+      .mockReturnValueOnce("boot-id\n");
+    try {
+      expect(getLinuxProcessStartIdentity(4310)).toBe("linux:boot-id:999");
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("treats only ESRCH as a non-running process probe", () => {
     const kill = vi.spyOn(process, "kill");
     kill.mockImplementation(() => {

@@ -1,16 +1,20 @@
+import { ChildProcess, execFileSync } from "node:child_process";
+import { inspectGitWorkBeforeRemoval } from "@gh-symphony/worker/git-transport";
 import {
   access,
   mkdtemp,
   mkdir,
   readFile,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureIssueWorkspaceRepository,
+  inspectIssueWorkspaceDirtyStatus,
   loadWorkflowFile,
   renderIssueBranchName,
 } from "./git.js";
@@ -31,6 +35,159 @@ describe("issue workspaces", () => {
     name: "platform",
     cloneUrl: "https://github.com/acme/platform.git",
   };
+
+  it("keeps exact recovery paths across Git status changes", async () => {
+    const cwd = join(testDirectory, "repository");
+    await mkdir(cwd);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd });
+    const inspect = () =>
+      inspectIssueWorkspaceDirtyStatus({ issueWorkspacePath: testDirectory });
+
+    git("init", "-q");
+    await writeFile(join(cwd, "README.md"), "original");
+    git("add", "README.md");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.org",
+      "commit",
+      "-qm",
+      "initial",
+      "--no-gpg-sign"
+    );
+    expect(await inspect()).toMatchObject({
+      dirty: false,
+      dirtyFiles: [],
+      summary: null,
+    });
+
+    await writeFile(join(cwd, "README.md"), "edited");
+    expect(await inspect()).toMatchObject({
+      dirty: true,
+      dirtyFiles: ["README.md"],
+    });
+    git("add", "README.md");
+    expect((await inspect())?.dirtyFiles).toEqual(["README.md"]);
+
+    git("restore", "--staged", "--worktree", "README.md");
+    const extra = "new file.txt";
+    await writeFile(join(cwd, extra), "extra");
+    expect((await inspect())?.dirtyFiles).toEqual([extra]);
+
+    const destination = "한글 guide.md";
+    git("mv", "README.md", destination);
+    expect(await inspect()).toMatchObject({
+      dirtyFiles: [destination, extra],
+      summary: `R README.md -> ${destination}; ?? ${extra}`,
+    });
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { filter: "sleep 16; cat", stalled: true },
+    { filter: "sleep 16 >/dev/null & cat", stalled: false },
+  ])(
+    "does not wait for inherited stderr with $filter",
+    async ({ filter, stalled }) => {
+      const cwd = join(testDirectory, "repository");
+      execFileSync("git", ["init", "-q", cwd]);
+      await writeFile(
+        join(cwd, ".git", "info", "attributes"),
+        "tracked filter=probe\n"
+      );
+      await writeFile(join(cwd, "tracked"), "original");
+      execFileSync("git", ["add", "."], { cwd });
+      await writeFile(join(cwd, "tracked"), "modified");
+      await utimes(join(cwd, "tracked"), 1, 1);
+      execFileSync("git", ["config", "filter.probe.clean", filter], { cwd });
+      const inspection = inspectIssueWorkspaceDirtyStatus({
+        issueWorkspacePath: testDirectory,
+      });
+      if (stalled) {
+        await expect(inspection).rejects.toThrow("git timed out after 10000ms");
+      } else {
+        await expect(inspection).resolves.toMatchObject({
+          dirtyFiles: ["tracked"],
+        });
+      }
+    },
+    13000
+  );
+
+  it("keeps daemon credentials out of workspace clean filters during recovery", async () => {
+    const cwd = join(testDirectory, "repository");
+    execFileSync("git", ["init", "-q", cwd]);
+    await writeFile(join(cwd, ".gitattributes"), "tracked filter=probe\n");
+    await writeFile(join(cwd, "tracked"), "original\n");
+    execFileSync("git", ["add", "."], { cwd });
+    // A different size lets Git skip content comparison and the filter.
+    await writeFile(join(cwd, "tracked"), "modified\n");
+    await utimes(join(cwd, "tracked"), 1, 1);
+    execFileSync(
+      "git",
+      [
+        "config",
+        "filter.probe.clean",
+        'echo "${GH_TOKEN-unset} ${OPENAI_API_KEY-unset} ${OPERATOR_SECRET-unset}" > .git/probe && cat',
+      ],
+      { cwd }
+    );
+
+    vi.stubEnv("GH_TOKEN", "tracker");
+    vi.stubEnv("OPENAI_API_KEY", "provider");
+    vi.stubEnv("OPERATOR_SECRET", "operator");
+    try {
+      const status = await inspectIssueWorkspaceDirtyStatus({
+        issueWorkspacePath: testDirectory,
+      });
+      expect(status?.dirtyFiles).toContain("tracked");
+      expect((await readFile(join(cwd, ".git", "probe"), "utf8")).trim()).toBe(
+        "unset unset unset"
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "kills stalled recovery and cleanup checks without leaving index locks",
+    async () => {
+      const recovery = join(testDirectory, "repository");
+      const cleanup = join(testDirectory, "cleanup");
+      for (const cwd of [recovery, cleanup]) {
+        execFileSync("git", ["init", "-q", cwd]);
+        // Git reads ignore rules during untracked discovery, after taking
+        // the optional index lock. No writer opens this pipe.
+        execFileSync("mkfifo", [join(cwd, ".gitignore")]);
+      }
+
+      const kill = vi.spyOn(ChildProcess.prototype, "kill");
+      try {
+        await Promise.all([
+          expect(
+            inspectIssueWorkspaceDirtyStatus({
+              issueWorkspacePath: testDirectory,
+            })
+          ).rejects.toThrow("git timed out after 10000ms"),
+          expect(inspectGitWorkBeforeRemoval(cleanup)).resolves.toBe(
+            "git_inspection_failed"
+          ),
+        ]);
+        expect(kill.mock.calls).toEqual([
+          [constants.signals.SIGKILL],
+          [constants.signals.SIGKILL],
+        ]);
+      } finally {
+        kill.mockRestore();
+      }
+      for (const cwd of [recovery, cleanup]) {
+        await expect
+          .soft(access(join(cwd, ".git", "index.lock")))
+          .rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+    20_000
+  );
 
   it("creates only the repository directory for a new workspace", async () => {
     const issueWorkspacePath = join(testDirectory, "workspace");
