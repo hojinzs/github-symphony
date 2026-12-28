@@ -83,6 +83,37 @@ describe("issue workspaces", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32").each([
+    { filter: "sleep 16; cat", stalled: true },
+    { filter: "sleep 16 >/dev/null & cat", stalled: false },
+  ])(
+    "does not wait for inherited stderr with $filter",
+    async ({ filter, stalled }) => {
+      const cwd = join(testDirectory, "repository");
+      execFileSync("git", ["init", "-q", cwd]);
+      await writeFile(
+        join(cwd, ".git", "info", "attributes"),
+        "tracked filter=probe\n"
+      );
+      await writeFile(join(cwd, "tracked"), "original");
+      execFileSync("git", ["add", "."], { cwd });
+      await writeFile(join(cwd, "tracked"), "modified");
+      await utimes(join(cwd, "tracked"), 1, 1);
+      execFileSync("git", ["config", "filter.probe.clean", filter], { cwd });
+      const inspection = inspectIssueWorkspaceDirtyStatus({
+        issueWorkspacePath: testDirectory,
+      });
+      if (stalled) {
+        await expect(inspection).rejects.toThrow("git timed out after 10000ms");
+      } else {
+        await expect(inspection).resolves.toMatchObject({
+          dirtyFiles: ["tracked"],
+        });
+      }
+    },
+    13000
+  );
+
   it("keeps daemon credentials out of workspace clean filters during recovery", async () => {
     const cwd = join(testDirectory, "repository");
     execFileSync("git", ["init", "-q", cwd]);

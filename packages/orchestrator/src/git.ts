@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { constants as osConstants } from "node:os";
 import { spawn } from "node:child_process";
 import { access, mkdir } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -5,6 +7,7 @@ import { join } from "node:path";
 import {
   createInvalidWorkflowResolution,
   createDefaultWorkflowResolution,
+  formatRecoveryPath,
   formatWorkflowValidationError,
   WorkflowConfigStore,
   type OrchestratorTrackerAdapter,
@@ -210,8 +213,8 @@ function parseGitStatus(status: string): GitStatusEntry[] {
     const path = record.slice(3);
     // Porcelain v1 -z puts the destination first and the source in a separate field.
     const description = /[RC]/.test(code)
-      ? `${code} ${fields[++i]} -> ${path}`
-      : record;
+      ? `${code} ${formatRecoveryPath(fields[++i]!)} -> ${formatRecoveryPath(path)}`
+      : `${code} ${formatRecoveryPath(path)}`;
     entries.push({ path, description });
   }
   return entries;
@@ -267,42 +270,48 @@ function runCommandCapture(
   args: string[],
   timeout?: number
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, workspaceGitArgs(args), {
-      env: workspaceGitEnvironment(),
-      timeout,
-      killSignal: "SIGKILL",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr?.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (timeout && child.killed && signal === "SIGKILL") {
+  const child = spawn(command, workspaceGitArgs(args), {
+    env: workspaceGitEnvironment(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+
+  // A clean filter can inherit stderr and keep "close" pending after Git exits.
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<string>((resolve, reject) => {
+    if (timeout) {
+      timer = setTimeout(() => {
         reject(
           new GitInspectionTimeoutError(
             `${command} timed out after ${timeout}ms`
           )
         );
-        return;
-      }
-      if (code === 0) {
-        resolve(stdout);
-        return;
-      }
-
-      reject(
-        new Error(
+        child.kill(osConstants.signals.SIGKILL);
+      }, timeout);
+    }
+    child.stderr.once("error", reject);
+    const exited = once(child, "exit").then(([code]) => {
+      if (code !== 0) {
+        throw new Error(
           stderr.trim() || `${command} exited with code ${code ?? "unknown"}`
-        )
-      );
+        );
+      }
     });
+    Promise.all([exited, once(child.stdout, "end")]).then(
+      () => resolve(stdout),
+      reject
+    );
+  }).finally(() => {
+    clearTimeout(timer);
+    child.stdout.destroy();
+    child.stderr.destroy();
   });
 }
 
