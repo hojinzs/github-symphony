@@ -1,7 +1,11 @@
 import { access, lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { ParsedWorkflow, WorkflowRuntimeConfig } from "@gh-symphony/core";
+import {
+  configuredAuthEnvironmentNames,
+  type ParsedWorkflow,
+  type WorkflowRuntimeConfig,
+} from "@gh-symphony/core";
 import {
   isClaudeRuntimeCommand,
   resolveRuntimeCommandBinary,
@@ -82,13 +86,14 @@ async function checkAuthentication(
   const kind =
     runtime?.kind ??
     (isClaudeRuntimeCommand(command) ? "claude-print" : "codex-app-server");
-  const name =
+  const names =
     kind === "custom"
-      ? runtime?.auth.env
-      : kind === "claude-print"
-        ? "ANTHROPIC_API_KEY"
-        : "OPENAI_API_KEY";
-  if (!name) return null;
+      ? configuredAuthEnvironmentNames(runtime?.auth.env)
+      : [kind === "claude-print" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"];
+  if (!names.length) return null;
+  const missing = names.filter(
+    (name) => !Object.hasOwn(env, name) || !env[name]?.trim()
+  );
   const allowLogin =
     kind !== "custom" &&
     !(
@@ -97,7 +102,7 @@ async function checkAuthentication(
     );
   const nonBareClaude = allowLogin && kind === "claude-print";
   const available =
-    !!env[name]?.trim() ||
+    missing.length === 0 ||
     (nonBareClaude &&
       [
         "CLAUDE_CODE_OAUTH_TOKEN",
@@ -127,8 +132,8 @@ async function checkAuthentication(
       : unverified
         ? "Claude credentials could not be verified offline."
         : "Runtime credentials are missing.",
-    ...(!available && { remediation: `Set ${name}${login}.` }),
-    details: { env: name },
+    ...(!available && { remediation: `Set ${missing.join(", ")}${login}.` }),
+    details: { env: names.length === 1 ? names[0] : names },
   };
 }
 

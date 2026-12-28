@@ -88,7 +88,7 @@ runtimes:
     kind: custom
     command: tool
     auth:
-      env: TOOL_SECRET
+      env: [TOOL_SECRET, TOOL_ID]
     isolation:
       inherit_environment: true
   sibling:
@@ -100,6 +100,7 @@ runtimes:
       OPENAI_API_KEY: "codex",
       ANTHROPIC_API_KEY: "claude",
       TOOL_SECRET: "custom",
+      TOOL_ID: "tool-id",
       SIBLING_SECRET: "sibling",
     };
     const context = {
@@ -123,7 +124,7 @@ runtimes:
       .toEqual({ OPENAI_API_KEY: "codex" });
     for (const [profile, expected] of [
       ["writer", { ANTHROPIC_API_KEY: "claude" }],
-      ["tool", { TOOL_SECRET: "custom" }],
+      ["tool", { TOOL_SECRET: "custom", TOOL_ID: "tool-id" }],
       ["sibling", { ANTHROPIC_API_KEY: "claude", SIBLING_SECRET: "sibling" }],
     ] as const) {
       const { child, stdout, stderr } = createStubChild();
