@@ -465,14 +465,31 @@ A run can finish successfully while its workspace still holds unpublished work.
 The daemon keeps the workspace if the worker stops during its final push
 (`git_sync_pending`), the push fails (`git_transport_failed`), or uncommitted
 files remain (`unpublishedWorktree`). This protection survives a daemon restart.
+If the worker stops before its final push, the daemon also checks the checkout.
+It keeps local commits reachable from HEAD (`git_unpublished_commits`), tracked or untracked changes
+(`git_unpublished_worktree`), and checkouts it cannot inspect (`git_inspection_failed`).
 A later successful publish with a clean worktree allows terminal cleanup.
-Look for `workspace-cleanup-deferred` in the daemon log.
+Look for `workspace-cleanup-deferred` in the daemon log. An unreadable checkout
+does not prevent other issues from starting. Recovery and cleanup skip optional
+Git locks so a timed-out status check leaves the index available for new commits.
+
+Recovery and cleanup disable Git hooks and filesystem monitors. Repository
+clean filters can still run during status checks. They must work without
+daemon credentials or global and system Git configuration.
+
+Cleanup does not check stashes or commits reachable only from other local
+branches. Push or back up that work separately. After an upgrade, older runs
+may lack a recorded push SHA (`publishedHead`), so the daemon may keep a
+workspace even if the worker pushed its commits.
 
 A finished run rejects publish requests with `run_not_current`. Reopen the
 issue and move it to an active state so a new run can publish the work.
 For manual recovery, wait until no worker is using the workspace, inspect
 `git status`, commit any files you want to keep and push the branch. Verify
 the remote commit and back up any remaining files before removing the folder.
+After a restart, the workspace record can stay active even after manual
+removal. The daemon may continue logging `workspace-cleanup-deferred` on
+each poll until a new run confirms publication.
 
 A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
 

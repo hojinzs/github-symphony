@@ -1,6 +1,9 @@
 import { join } from "node:path";
 
-import { foreignRuntimeEnvironmentNames } from "./credentials.js";
+import {
+  configuredAuthEnvironmentNames,
+  foreignRuntimeEnvironmentNames,
+} from "./credentials.js";
 
 const PORTABLE_ENVIRONMENT_NAMES = [
   "COLORTERM",
@@ -153,10 +156,14 @@ export function buildCustomRuntimeChildEnvironment(options: {
   childHome: string;
   source?: NodeJS.ProcessEnv;
   input?: NodeJS.ProcessEnv;
+  authEnvKeys?: readonly string[];
+  /** Single-name input from the orchestrator runtime factory. */
   authEnvKey?: string;
   profileAuthNames?: readonly string[];
   inheritEnvironment?: boolean;
 }): NodeJS.ProcessEnv {
+  const authEnvKeys =
+    options.authEnvKeys ?? configuredAuthEnvironmentNames(options.authEnvKey);
   const source = options.source ?? {};
   const input = options.input ?? {};
   const decisionSources = options.inheritEnvironment
@@ -176,11 +183,9 @@ export function buildCustomRuntimeChildEnvironment(options: {
         env[name] = value;
       }
     }
-    const authValue = options.authEnvKey
-      ? (input[options.authEnvKey] ?? source[options.authEnvKey])
-      : undefined;
-    if (options.authEnvKey && authValue !== undefined) {
-      env[options.authEnvKey] = authValue;
+    for (const name of authEnvKeys) {
+      const value = input[name] ?? source[name];
+      if (value !== undefined) env[name] = value;
     }
   }
 
@@ -189,7 +194,7 @@ export function buildCustomRuntimeChildEnvironment(options: {
   for (const name of foreignRuntimeEnvironmentNames(
     "custom",
     options.profileAuthNames,
-    options.authEnvKey
+    authEnvKeys
   )) {
     delete env[name];
   }
@@ -198,7 +203,7 @@ export function buildCustomRuntimeChildEnvironment(options: {
   env.GH_CONFIG_DIR = join(options.childHome, "gh");
   for (const name of Object.keys(env)) {
     if (isCustomRuntimeReservedAuthEnvironmentName(name, decisionEnvironment)) {
-      if (name === options.authEnvKey) {
+      if (authEnvKeys.includes(name)) {
         throw new Error(
           `Custom runtime auth environment variable ${name} is reserved and cannot be exposed to the child.`
         );
