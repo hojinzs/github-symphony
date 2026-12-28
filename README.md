@@ -726,7 +726,7 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 ### Project Runtime
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
 
 Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 

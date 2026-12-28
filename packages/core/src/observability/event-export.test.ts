@@ -72,6 +72,12 @@ const fixtures = {
     outcome: "created",
     error: null,
   },
+  runtime_profile_changed: {
+    at,
+    event: "runtime_profile_changed",
+    projectId: "project-1",
+    ...flat,
+  },
   "run-dispatched": {
     at,
     event: "run-dispatched",

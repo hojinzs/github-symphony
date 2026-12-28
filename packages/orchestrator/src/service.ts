@@ -5276,6 +5276,19 @@ export class OrchestratorService {
         heartbeat,
         event.gitSyncSucceeded === true ? "worker-sync" : undefined
       );
+      if (
+        event.sessionInfo?.exitClassification === "runtime_profile_changed" &&
+        run.runtimeSession?.exitClassification !== "runtime_profile_changed"
+      ) {
+        await this.store.appendRunEvent(runId, {
+          at: nowIso,
+          event: "runtime_profile_changed",
+          projectId: run.projectId,
+          issueIdentifier: run.issueIdentifier,
+          issueId: run.issueId,
+          runtimeProfile: run.runtimeProfile,
+        });
+      }
       return;
     }
 

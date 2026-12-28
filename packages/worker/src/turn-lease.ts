@@ -19,6 +19,7 @@ export type TrackerRefreshDiagnostic = {
 
 export type TrackerRefreshResult = {
   state: TrackerRefreshState;
+  stateName?: string;
   diagnostic: TrackerRefreshDiagnostic | null;
 };
 
@@ -204,6 +205,7 @@ export async function refreshTrackerState(
     }
     return {
       state: active && result.routable ? "active" : "non-actionable",
+      stateName: result.state,
       diagnostic: null,
     };
   } catch (error) {

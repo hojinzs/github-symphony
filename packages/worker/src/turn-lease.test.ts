@@ -338,7 +338,11 @@ describe("tracker refresh fail-closed threshold", () => {
         ["Ready", "Land"],
         fetchImpl
       )
-    ).resolves.toEqual({ state: "active", diagnostic: null });
+    ).resolves.toEqual({
+      state: "active",
+      stateName: "LAND",
+      diagnostic: null,
+    });
     expect(fetchImpl).toHaveBeenCalledWith(
       "http://localhost:4680/api/v1/tracker-state",
       expect.objectContaining({
@@ -374,7 +378,11 @@ describe("tracker refresh fail-closed threshold", () => {
         ["Ready", "In progress", "Land"],
         fetchImpl
       )
-    ).resolves.toEqual({ state: "non-actionable", diagnostic: null });
+    ).resolves.toEqual({
+      state: "non-actionable",
+      stateName: "Done",
+      diagnostic: null,
+    });
   });
 
   it("fails closed when the canonical tracker response is unconfirmed", async () => {
@@ -427,7 +435,11 @@ describe("tracker refresh fail-closed threshold", () => {
         ["Ready", "In progress", "Land"],
         fetchImpl
       )
-    ).resolves.toEqual({ state: "non-actionable", diagnostic: null });
+    ).resolves.toEqual({
+      state: "non-actionable",
+      stateName: "In progress",
+      diagnostic: null,
+    });
     expect(errorSpy).toHaveBeenCalledWith(
       '[worker] issue no longer routable: Issue is missing required labels ("agent").'
     );
