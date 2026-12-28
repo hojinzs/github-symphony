@@ -98,6 +98,7 @@ import {
 } from "@gh-symphony/worker/git-transport";
 import {
   ensureIssueWorkspaceRepository,
+  GitInspectionTimeoutError,
   inspectIssueWorkspaceDirtyStatus,
   loadWorkflowFile,
   loadRepositoryWorkflow,
@@ -2126,6 +2127,8 @@ export class OrchestratorService {
           issue,
           previousRun
         );
+        // Keep the suppressed run and its recovery data until Git can verify it.
+        if (recoveryContext === "unknown") continue;
         const expiredConvergenceRun = expiredConvergenceLocks.get(issue.id);
         if (expiredConvergenceRun) {
           const recentEvents = await this.store.loadRecentRunEvents(
@@ -2801,10 +2804,11 @@ export class OrchestratorService {
       if (resolve(workspace.workspacePath) === configuredWorkspacePath) {
         continue;
       }
-      const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
-        issueWorkspacePath: configuredWorkspacePath,
-      });
-      if (!dirtyStatus?.dirty) {
+      const dirtyStatus = await this.inspectRecoveryWorkspace(
+        workspace.issueIdentifier,
+        configuredWorkspacePath
+      );
+      if (dirtyStatus === "unknown" || !dirtyStatus?.dirty) {
         continue;
       }
       const branch = await readGitCurrentBranch(
@@ -5791,6 +5795,24 @@ export class OrchestratorService {
     );
   }
 
+  private async inspectRecoveryWorkspace(
+    issueIdentifier: string,
+    issueWorkspacePath: string
+  ) {
+    try {
+      return await inspectIssueWorkspaceDirtyStatus({ issueWorkspacePath });
+    } catch (error) {
+      const reason =
+        error instanceof GitInspectionTimeoutError
+          ? "git_inspection_timeout"
+          : "git_inspection_failed";
+      this.writeStderr(
+        `[incomplete-turn] ${issueIdentifier} dirty-status=unknown reason=${reason}`
+      );
+      return "unknown" as const;
+    }
+  }
+
   private async classifyIncompleteTurnDirtyWorkspace(
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
@@ -5804,18 +5826,11 @@ export class OrchestratorService {
       tenant,
       run
     );
-    // Cleanup independently retains unreadable checkouts. A failed status
-    // cannot supply recovery files, but must not abort the project poll.
-    const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
-      issueWorkspacePath,
-    }).catch(() => {
-      this.writeStderr(
-        `[incomplete-turn] ${run.issueIdentifier} dirty-status=unknown reason=git_inspection_failed`
-      );
-      return null;
-    });
-
-    if (!dirtyStatus?.dirty) {
+    const dirtyStatus = await this.inspectRecoveryWorkspace(
+      run.issueIdentifier,
+      issueWorkspacePath
+    );
+    if (dirtyStatus === "unknown" || !dirtyStatus?.dirty) {
       return null;
     }
 
@@ -5839,7 +5854,7 @@ export class OrchestratorService {
     tenant: OrchestratorProjectConfig,
     issue: TrackedIssue,
     latestRun: OrchestratorRunRecord | null
-  ): Promise<IncompleteTurnRecoveryContext | null> {
+  ): Promise<IncompleteTurnRecoveryContext | null | "unknown"> {
     const recovery = latestRun?.recovery;
     if (
       latestRun?.status !== "suppressed" ||
@@ -5850,12 +5865,11 @@ export class OrchestratorService {
       return null;
     }
 
-    const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
-      issueWorkspacePath: await this.resolveRunIssueWorkspacePath(
-        tenant,
-        latestRun
-      ),
-    });
+    const dirtyStatus = await this.inspectRecoveryWorkspace(
+      issue.identifier,
+      await this.resolveRunIssueWorkspacePath(tenant, latestRun)
+    );
+    if (dirtyStatus === "unknown") return dirtyStatus;
 
     if (!dirtyStatus?.dirty) {
       return null;

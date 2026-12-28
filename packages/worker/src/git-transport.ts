@@ -447,6 +447,7 @@ async function runGit(
       cwd,
       env,
       timeout,
+      killSignal: timeout ? "SIGKILL" : "SIGTERM",
       maxBuffer: 4 * 1024 * 1024,
     });
     return stdout;

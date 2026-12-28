@@ -3255,7 +3255,7 @@ Retry hook validation.
     );
   });
 
-  it("classifies incomplete dirty turns and redispatches with recovery context", async () => {
+  async function createIncompleteDirtyTurn() {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-incomplete-dirty-recovery-")
@@ -3373,19 +3373,105 @@ Retry hook validation.
       unref: vi.fn(),
     });
     let currentTime = new Date("2026-03-08T00:05:00.000Z");
+    const writeStderr = vi.fn();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        createTrackerResponseWithState(repository, "In Review")
+      )
+      .mockResolvedValue(createTrackerResponseWithState(repository, "Todo"));
     const service = new OrchestratorService(store, projectConfig, {
-      fetchImpl: vi
-        .fn()
-        .mockResolvedValueOnce(
-          createTrackerResponseWithState(repository, "In Review")
-        )
-        .mockResolvedValue(createTrackerResponseWithState(repository, "Todo")),
+      fetchImpl,
+      stderr: { write: writeStderr },
       spawnImpl: spawnImpl as never,
       isProcessRunning: (pid) => pid === 4410,
       sendSignal: vi.fn(),
       now: () => currentTime,
     });
 
+    return {
+      service,
+      store,
+      repository,
+      repositoryDirectory,
+      workspaceKey,
+      projectConfig,
+      expectedDirtyFiles,
+      spawnImpl,
+      fetchImpl,
+      writeStderr,
+      advance: () => {
+        currentTime = new Date("2026-03-08T00:06:00.000Z");
+      },
+    };
+  }
+
+  it("dispatches another issue despite an unreadable suppressed recovery checkout", async () => {
+    const {
+      service,
+      store,
+      repository,
+      repositoryDirectory,
+      fetchImpl,
+      writeStderr,
+      advance,
+    } = await createIncompleteDirtyTurn();
+    await service.runOnce();
+    const suppressed = await store.loadRun("run-incomplete", "tenant-1");
+    expect(suppressed?.recovery?.dirtyFiles).toContain("partial.txt");
+    await writeFile(join(repositoryDirectory, ".git", "HEAD"), "broken");
+    fetchImpl.mockResolvedValue(
+      createTrackerResponseWithItems(repository, [
+        { id: "issue-1", identifier: "acme/platform#1", state: "Todo" },
+        { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+      ])
+    );
+    advance();
+    expect((await service.runOnce()).lastError).toBeNull();
+    expect(writeStderr).toHaveBeenCalledWith(
+      expect.stringContaining("acme/platform#1 dirty-status=unknown")
+    );
+    expect(
+      (await store.loadAllRuns())
+        .filter((run) => run.status === "running")
+        .map((run) => run.issueId)
+    ).toEqual(["issue-2"]);
+    await access(join(repositoryDirectory, "partial.txt"));
+  });
+
+  it("skips an unreadable retained checkout when collecting warnings", async () => {
+    const {
+      service,
+      store,
+      repositoryDirectory,
+      workspaceKey,
+      projectConfig,
+      writeStderr,
+    } = await createIncompleteDirtyTurn();
+    const workspace = (await store.loadIssueWorkspace(
+      "tenant-1",
+      workspaceKey
+    ))!;
+    await writeFile(join(repositoryDirectory, ".git", "HEAD"), "broken");
+    await expect(
+      service["resolveRetainedWorkspaceWarnings"](projectConfig, [
+        { ...workspace, workspacePath: workspace.workspacePath + "-recovery" },
+      ])
+    ).resolves.toEqual([]);
+    expect(writeStderr).toHaveBeenCalledWith(
+      expect.stringContaining("acme/platform#1 dirty-status=unknown")
+    );
+  });
+
+  it("classifies incomplete dirty turns and redispatches with recovery context", async () => {
+    const {
+      service,
+      store,
+      repositoryDirectory,
+      expectedDirtyFiles,
+      spawnImpl,
+      advance,
+    } = await createIncompleteDirtyTurn();
     const suppressed = await service.runOnce();
     const suppressedRun = await store.loadRun("run-incomplete", "tenant-1");
     expect(suppressed.summary.suppressed).toBe(1);
@@ -3411,7 +3497,7 @@ Retry hook validation.
       suggestedCommand: `cd '${repositoryDirectory}' && git status --short && git diff`,
     });
 
-    currentTime = new Date("2026-03-08T00:06:00.000Z");
+    advance();
     const redispatched = await service.runOnce();
     const runs = await store.loadAllRuns();
     const recoveryRun = runs.find((run) => run.runId !== "run-incomplete");

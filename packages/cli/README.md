@@ -458,8 +458,9 @@ issue and move it to an active state so a new run can publish the work.
 For manual recovery, wait until no worker is using the workspace, inspect
 `git status`, commit any files you want to keep and push the branch. Verify
 the remote commit and back up any remaining files before removing the folder.
-If only the pre-push inspection kept the workspace, the next terminal cleanup
-poll marks the missing workspace as removed.
+After a restart, the workspace record can stay active even after manual
+removal. The daemon may continue logging `workspace-cleanup-deferred` on
+each poll until a new run confirms publication.
 
 A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
 

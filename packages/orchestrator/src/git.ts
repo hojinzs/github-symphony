@@ -246,6 +246,8 @@ export function runGitCommandCapture(args: string[]): Promise<string> {
   return runCommandCapture("git", args);
 }
 
+export class GitInspectionTimeoutError extends Error {}
+
 function runCommandCapture(
   command: string,
   args: string[],
@@ -254,6 +256,7 @@ function runCommandCapture(
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       timeout,
+      killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -265,7 +268,15 @@ function runCommandCapture(
       stderr += String(chunk);
     });
     child.once("error", reject);
-    child.once("exit", (code) => {
+    child.once("exit", (code, signal) => {
+      if (timeout && child.killed && signal === "SIGKILL") {
+        reject(
+          new GitInspectionTimeoutError(
+            `${command} timed out after ${timeout}ms`
+          )
+        );
+        return;
+      }
       if (code === 0) {
         resolve(stdout.trim());
         return;
