@@ -248,6 +248,18 @@ agent:
     plan: 1
 ```
 
+The example allows one running `plan` agent and three running `default` agents
+within the project. Global and per-state limits still apply. Omit a profile
+to leave it without a separate cap. Declare `runtime` to enable the `default`
+profile limit.
+
+Each running agent counts against its recorded profile until it stops, even
+if its issue changes state. A due retry checks the profile for the current
+state. When that profile is full, the issue record shows
+`holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
+time and failure budget. Candidates and retries wait for the selected
+profile without switching to another one.
+
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
 Profiles use the same schema as `runtime`. A missing or null
