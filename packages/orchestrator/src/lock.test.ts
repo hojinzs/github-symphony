@@ -1,3 +1,4 @@
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import {
   access,
@@ -14,6 +15,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   acquireProjectLock,
   getProcessCwd,
+  getWorkerGroupMembers,
+  isZombieOnlyWorkerGroup,
   getLinuxProcessStartIdentity,
   getProcessStartIdentity,
   isProcessRunning,
@@ -24,6 +27,80 @@ import {
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof fs>()),
 }));
+
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof childProcess>()),
+}));
+
+describe("worker group state", () => {
+  it("retains Linux Z leaders with surviving threads and rechecks a zombie-only scan", () => {
+    const platform = process.platform;
+    const read = vi.spyOn(fs, "readFileSync");
+    const list = vi.spyOn(fs, "readdirSync");
+    const stat = (threads: number) =>
+      `4312 (old ) agent) Z 1 4310 ${"0 ".repeat(14)}${threads} 0 100`;
+    try {
+      Object.defineProperty(process, "platform", { value: "linux" });
+      list.mockReturnValue(["4312"] as never);
+      let threads = 2;
+      read.mockImplementation((path) => {
+        if (path === "/proc/sys/kernel/random/boot_id") return "boot";
+        if (path === "/proc/4312/stat") return stat(threads);
+        throw new Error("missing leader");
+      });
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(false);
+      expect(getWorkerGroupMembers(4310)).toEqual([
+        { pid: 4312, identity: "linux:boot:100" },
+      ]);
+      threads = 1;
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(true);
+      list
+        .mockImplementationOnce(() => ["4312"] as never)
+        .mockImplementationOnce(() => {
+          threads = 2;
+          return ["4312"] as never;
+        });
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+      read.mockRestore();
+      list.mockRestore();
+    }
+  });
+
+  it("ignores BSD ps zombies but retains a stopped sibling and its start time", () => {
+    const platform = process.platform;
+    const ps = vi.spyOn(childProcess, "spawnSync");
+    const zombie = "4312 4310 Z+ Wed Dec 23 18:22:51 2026";
+    const stopped = "4313 4310 T Wed Dec 23 18:22:52 2026";
+    const result = (stdout: string) => ({
+      pid: 1,
+      output: [],
+      stdout,
+      stderr: "",
+      status: 0,
+      signal: null,
+    });
+    try {
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      ps.mockReturnValue(result(zombie));
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(true);
+      expect(ps).toHaveBeenCalledWith(
+        "ps",
+        ["-axo", "pid=,pgid=,stat=,lstart="],
+        { encoding: "utf8" }
+      );
+      ps.mockReturnValue(result([zombie, stopped].join("\n")));
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(false);
+      expect(getWorkerGroupMembers(4310)).toEqual([
+        { pid: 4313, identity: "Wed Dec 23 18:22:52 2026" },
+      ]);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+      ps.mockRestore();
+    }
+  });
+});
 
 describe("project lock", () => {
   it("reads Linux boot ID and start ticks past parentheses in comm", () => {

@@ -102,7 +102,9 @@ again as described in the [CLI migration note](packages/cli/README.md#repository
 
 On restart, the daemon releases stale claims left during first-run preparation
 or cancellation, including claims from 3.0.3. Eligible issues can start again
-without manual queue edits. A surviving worker keeps its slot.
+without manual queue edits. After a crash, the restarted daemon stops
+any verified worker still running from the previous daemon and starts the issue
+again if it remains eligible. Unreaped zombies do not block recovery.
 
 If the daemon stops during a queued retry, the next start resumes eligible
 retries. Time offline before worker launch does not count toward execution
