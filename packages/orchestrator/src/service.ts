@@ -2973,10 +2973,13 @@ export class OrchestratorService {
                   stoppingWorkers.some((old) => old.runId === run.runId)) &&
                 run.processId
             )
-            .map(
-              (run) =>
-                `${run.issueIdentifier} is waiting for the old worker process group ${run.processId} to exit. Workspace: ${run.workingDirectory}. To stop the group, run kill -- -${run.processId}`
-            ),
+            .map((run) => {
+              const group = run.processId!;
+              const warning = this.matchesWorker(run, group)
+                ? ""
+                : " The daemon could not verify this group.";
+              return `${run.issueIdentifier} is waiting for the old worker process group ${group} to exit. Workspace: ${run.workingDirectory}.${warning} Inspect it with pgrep -l -g ${group}. Only if all processes belong to this issue, run kill -- -${group}. If they ignore SIGTERM, verify again before using kill -KILL -- -${group}.`;
+            }),
           ...((await pause?.warning(now.getTime())) ?? []),
           ...Array.from(this.retiredPayloads.values())
             .filter((entry) => entry.paused)

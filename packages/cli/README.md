@@ -535,7 +535,8 @@ Independent worker failures still count. A forced stop skips graceful shutdown.
 
 When an issue becomes active again or the daemon restarts, `project status`
 shows the issue, workspace and old worker process group in both text and JSON.
-After verifying the group, use the displayed `kill -- -N` command to signal the
+If the daemon cannot verify the group, it says so. Inspect the group with
+`pgrep -l -g N`. Only if every member belongs to this issue, use the displayed `kill -- -N` command to signal the
 whole group even if its leader has exited. The workspace and
 concurrency slots stay reserved, including during stall recovery. After ten
 seconds, the next poll sends SIGKILL to the group if the leader still matches

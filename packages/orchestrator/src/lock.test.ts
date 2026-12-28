@@ -33,6 +33,41 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 
 describe("worker group state", () => {
+  it("retains Linux Z leaders with surviving threads and rechecks a zombie-only scan", () => {
+    const platform = process.platform;
+    const read = vi.spyOn(fs, "readFileSync");
+    const list = vi.spyOn(fs, "readdirSync");
+    const stat = (threads: number) =>
+      `4312 (old ) agent) Z 1 4310 ${"0 ".repeat(14)}${threads} 0 100`;
+    try {
+      Object.defineProperty(process, "platform", { value: "linux" });
+      list.mockReturnValue(["4312"] as never);
+      let threads = 2;
+      read.mockImplementation((path) => {
+        if (path === "/proc/sys/kernel/random/boot_id") return "boot";
+        if (path === "/proc/4312/stat") return stat(threads);
+        throw new Error("missing leader");
+      });
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(false);
+      expect(getWorkerGroupMembers(4310)).toEqual([
+        { pid: 4312, identity: "linux:boot:100" },
+      ]);
+      threads = 1;
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(true);
+      list
+        .mockImplementationOnce(() => ["4312"] as never)
+        .mockImplementationOnce(() => {
+          threads = 2;
+          return ["4312"] as never;
+        });
+      expect(isZombieOnlyWorkerGroup(4310)).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+      read.mockRestore();
+      list.mockRestore();
+    }
+  });
+
   it("ignores BSD ps zombies but retains a stopped sibling and its start time", () => {
     const platform = process.platform;
     const ps = vi.spyOn(childProcess, "spawnSync");

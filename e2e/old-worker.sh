@@ -89,7 +89,7 @@ kill -0 "$pid"
 echo "reached: old worker still alive after reactivation"
 test "$(find /tmp/config -name run.json | wc -l)" -eq 1
 workspace=$(jq -er .workingDirectory "$run")
-hint="test-owner/test-repo#1 is waiting for the old worker process group ${leader:-$pid} to exit. Workspace: $workspace. To stop the group, run kill -- -${leader:-$pid}"
+hint="test-owner/test-repo#1 is waiting for the old worker process group ${leader:-$pid} to exit. Workspace: $workspace. Inspect it with pgrep -l -g ${leader:-$pid}. Only if all processes belong to this issue, run kill -- -${leader:-$pid}. If they ignore SIGTERM, verify again before using kill -KILL -- -${leader:-$pid}."
 echo "reached: checking group and workspace in text and JSON"
 "${cli[@]}" status | grep -F -- "$hint"
 "${cli[@]}" status --json | jq -e --arg hint "$hint" '.warnings | index($hint) != null'

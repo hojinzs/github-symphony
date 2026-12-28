@@ -428,7 +428,12 @@ function linuxProcessStat(pid: number) {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   // comm (field 2) may contain spaces and parentheses.
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  return { state: fields[0], group: Number(fields[2]), ticks: fields[19] };
+  return {
+    state: fields[0],
+    group: Number(fields[2]),
+    threads: Number(fields[17]),
+    ticks: fields[19],
+  };
 }
 
 function linuxIdentity(ticks: string | undefined): string | null {
@@ -456,6 +461,9 @@ export function isZombieOnlyWorkerGroup(group: number): boolean {
     } catch {
       // A child can outlive its group leader.
     }
+    // A child may fork and exit between enumeration and stat. Confirm a
+    // zombie-only result with a fresh listing before releasing the workspace.
+    if (!inspectWorkerGroup(group).zombieOnly) return false;
   }
   return inspectWorkerGroup(group).zombieOnly;
 }
@@ -482,7 +490,8 @@ function inspectWorkerGroup(group: number) {
       try {
         const stat = linuxProcessStat(pid);
         if (stat.group !== group) continue;
-        if (stat.state === "Z") {
+        // A thread-group leader can exit while its other threads still run.
+        if (stat.state === "Z" && stat.threads <= 1) {
           zombie = true;
           continue;
         }

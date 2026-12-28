@@ -310,7 +310,9 @@ the tracker adapter:
   start identity. Linux uses boot ID and start ticks from procfs when available.
   A group signal probe includes unreaped children. Linux procfs and BSD
   `ps` state checks exclude zombies from child identities and release a group
-  only when all observed members are zombies and the scan succeeded.
+  only when all observed members are zombies and the scan succeeded. Linux
+  requires two zombie-only scans and treats a Z leader with surviving threads
+  as live. The scans reduce the chance of missing a newly forked child.
   Existing ps records retain their format. While the leader matches, polls
   persist changes to child PIDs and start identities in the detached group.
   The daemon saves the stop time and children before SIGTERM, then merges
