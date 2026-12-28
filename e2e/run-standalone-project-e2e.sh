@@ -705,6 +705,11 @@ echo "reached: check retention of pre-push commit on Done"
 test -d "$beta_repo/.git"
 test "$(git -C "$beta_repo" rev-parse HEAD)" = "$beta_head"
 grep -q "workspace-cleanup-deferred.*reason=git_unpublished_commits" /tmp/restart.log
+node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" project status \
+  --project-dir "$PROJECT_ROOT/project-beta" > /tmp/deferred-status.txt
+echo "reached: deferred cleanup status assertion"
+cat /tmp/deferred-status.txt
+grep -q "test-owner/test-repo#102.*cleanup deferred.*git_unpublished_commits" /tmp/deferred-status.txt
 # Exercise the real worker exit push without a lease server. The turn fails,
 # but the final heartbeat must identify the commit that reached the remote.
 probe=$(mktemp -d)

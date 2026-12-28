@@ -1239,8 +1239,10 @@ If the worker stops before its final push, the daemon also checks the checkout.
 It keeps local commits reachable from HEAD (`git_unpublished_commits`), tracked or untracked changes
 (`git_unpublished_worktree`), and checkouts it cannot inspect (`git_inspection_failed`).
 A later successful publish with a clean worktree allows terminal cleanup.
-Look for `workspace-cleanup-deferred` in the daemon log. An unreadable checkout
-does not prevent other issues from starting. Recovery and cleanup skip optional
+`gh-symphony project status` shows the issue and reason when Git defers cleanup
+or recovery. The daemon waits 60 seconds after a failed inspection before
+checking that checkout again. Other issues can still start. Restarting the
+daemon clears the delay. Recovery and cleanup skip optional
 Git locks so a timed-out status check leaves the index available for new commits.
 
 Recovery and cleanup disable Git hooks and filesystem monitors. Repository
