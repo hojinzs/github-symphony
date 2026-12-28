@@ -155,7 +155,12 @@ function shimDiagnostic(
   projectDir?: string
 ): string {
   if (typeof output !== "string" && !Buffer.isBuffer(output)) return "";
-  let text = normalizeDiagnostic(output.toString());
+  // mise may quote malformed input from any dotenv file, including values
+  // that our parser never sees. Hide the payload even if stderr ends early.
+  let text = normalizeDiagnostic(output.toString()).replace(
+    /Error parsing line: '.*?(?=', error at line index|$)/gis,
+    "Error parsing line: '[REDACTED]"
+  );
   const secrets = new Set<string>();
   function remember(raw: string) {
     const value = normalizeDiagnostic(raw.trim());

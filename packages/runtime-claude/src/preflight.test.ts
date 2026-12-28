@@ -118,6 +118,51 @@ echo "claude 1.2.3"
 
   it.each([
     [
+      "inline comment",
+      "DATABASE_URL=postgres://u:private@db/x y # primary",
+      "postgres://u:private@db/x y",
+    ],
+    ["duplicate key", "KEY=private value\nKEY=other", "private value"],
+    [
+      "multiline quote",
+      'KEY="first\nprivate" trailing',
+      'first\nprivate" trailing',
+    ],
+    ["missing suffix", "pasted-private", "pasted-private"],
+    ["external file", "", "private" + "x".repeat(600)],
+  ])("masks mise parse input with %s", async (scenario, dotenv, payload) => {
+    const suffix =
+      scenario === "missing suffix" ? "" : "', error at line index: 7";
+    const cwd = await mkdtemp(join(tmpdir(), "claude-dotenv-"));
+    try {
+      await writeFile(join(cwd, ".env"), dotenv);
+      const report = await runClaudePreflight(
+        {
+          cwd,
+          projectDir: cwd,
+          executable: "/bin/claude",
+          includeMcpConfig: false,
+        },
+        {
+          execFileSync: (() => {
+            throw {
+              status: 1,
+              stderr: `mise ERROR Error parsing line: '${payload}${suffix}`,
+            };
+          }) as never,
+        }
+      );
+      expect(JSON.stringify(report)).not.toContain("private");
+      expect(report.checks[0]?.summary).toContain(
+        "Error parsing line: '[REDACTED]" + suffix
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
       "sensitive process names",
       {
         DATABASE_URL: "db-private",

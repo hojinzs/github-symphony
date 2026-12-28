@@ -1056,7 +1056,8 @@ Set custom version manager directories and `ASDF_CLAUDE_VERSION` in the project
 Windows also passes `USERPROFILE`, `SystemRoot` and `PATHEXT`. Profile
 credentials are excluded. If a shim exits unsuccessfully, preflight reports
 the exit status and a redacted excerpt of its standard error (or standard output
-if standard error is empty).
+if standard error is empty). When mise reports a dotenv parse error, preflight
+hides the quoted input and keeps the line index when available.
 
 For wrappers that need other variables, set `runtime.command` to the absolute
 path of the real Claude executable (for example, `/opt/claude/bin/claude`).
