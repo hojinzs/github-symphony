@@ -16,6 +16,7 @@ import type {
 import {
   buildCustomRuntimeChildEnvironment,
   prepareAgentChildHome,
+  profileAuthEnvironmentNames,
   resolveAgentChildHome,
   stageGitUserIdentity,
 } from "@gh-symphony/core";
@@ -87,6 +88,7 @@ export class CustomCommandWorkerRuntimeAdapter implements AgentRuntimeAdapter<
       model?: string;
       env?: NodeJS.ProcessEnv;
       authEnvKey?: string;
+      profileAuthNames?: readonly string[];
       runtimeDirectory?: string;
       inheritEnvironment?: boolean;
       onSpawned?: (child: ChildProcess) => void;
@@ -116,6 +118,7 @@ export class CustomCommandWorkerRuntimeAdapter implements AgentRuntimeAdapter<
       source: this.config.env,
       input: input.env,
       authEnvKey: this.config.authEnvKey,
+      profileAuthNames: this.config.profileAuthNames,
       inheritEnvironment: this.config.inheritEnvironment,
     });
     env.SYMPHONY_RENDERED_PROMPT = input.prompt;
@@ -232,6 +235,7 @@ export function createWorkerNonCodexRuntimeAdapter(
           model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
+          profileAuthNames: profileAuthEnvironmentNames(workflow),
           isolation: {
             bare: runtime.isolation.bare,
             strictMcpConfig: runtime.isolation.strictMcpConfig,
@@ -254,6 +258,7 @@ export function createWorkerNonCodexRuntimeAdapter(
           model: runtime.model ?? undefined,
           env: context.env,
           authEnvKey: runtime.auth.env ?? undefined,
+          profileAuthNames: profileAuthEnvironmentNames(workflow),
           runtimeDirectory: context.runtimeDirectory ?? context.runtimeRoot,
           inheritEnvironment: runtime.isolation.inheritEnvironment,
           onSpawned: context.onSpawned,

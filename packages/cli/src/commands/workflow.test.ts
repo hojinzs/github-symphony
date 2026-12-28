@@ -1,7 +1,7 @@
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import workflowCommand, {
   resetWorkflowCommandDependenciesForTest,
   setWorkflowCommandDependenciesForTest,
@@ -68,7 +68,18 @@ runtime:
 {{ issue.identifier }}: {{ issue.title }}
 `;
 
+// Validation checks host readiness. Keep the existing validation fixtures
+// independent of the developer's Codex installation and login.
+beforeEach(async () => {
+  const bin = await mkdtemp(join(tmpdir(), "workflow-bin-"));
+  await writeFile(join(bin, "codex"), "", { mode: 0o755 });
+  vi.stubEnv("PATH", bin);
+  vi.stubEnv("OPENAI_API_KEY", "fixture");
+  return () => rm(bin, { recursive: true, force: true });
+});
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   resetWorkflowCommandDependenciesForTest();
   process.exitCode = undefined;

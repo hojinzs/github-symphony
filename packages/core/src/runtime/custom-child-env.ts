@@ -1,5 +1,7 @@
 import { join } from "node:path";
 
+import { foreignRuntimeEnvironmentNames } from "./credentials.js";
+
 const PORTABLE_ENVIRONMENT_NAMES = [
   "COLORTERM",
   "LANG",
@@ -25,6 +27,15 @@ export const AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES = [
   "TARGET_REPOSITORY_OWNER",
   "TARGET_REPOSITORY_URL",
 ] as const;
+
+// These names must remain available even when another profile is selected.
+export const RUNTIME_RESERVED_AUTH_NAMES: readonly string[] = [
+  ...PORTABLE_ENVIRONMENT_NAMES,
+  ...AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES,
+  "HOME",
+  "USERPROFILE",
+  "GH_CONFIG_DIR",
+];
 
 export function readAgentVisibleSymphonyContext(
   ...sources: ReadonlyArray<NodeJS.ProcessEnv | undefined>
@@ -132,6 +143,7 @@ export function buildCustomRuntimeChildEnvironment(options: {
   source?: NodeJS.ProcessEnv;
   input?: NodeJS.ProcessEnv;
   authEnvKey?: string;
+  profileAuthNames?: readonly string[];
   inheritEnvironment?: boolean;
 }): NodeJS.ProcessEnv {
   const source = options.source ?? {};
@@ -163,6 +175,13 @@ export function buildCustomRuntimeChildEnvironment(options: {
 
   Object.assign(env, readAgentVisibleSymphonyContext(...decisionSources));
 
+  for (const name of foreignRuntimeEnvironmentNames(
+    "custom",
+    options.profileAuthNames,
+    options.authEnvKey
+  )) {
+    delete env[name];
+  }
   env.HOME = options.childHome;
   env.USERPROFILE = options.childHome;
   env.GH_CONFIG_DIR = join(options.childHome, "gh");
