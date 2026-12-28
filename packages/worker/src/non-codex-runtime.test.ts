@@ -15,6 +15,38 @@ import {
 } from "./non-codex-runtime.js";
 
 describe("CustomCommandWorkerRuntimeAdapter", () => {
+  it.each([false, true])(
+    "isolates two selected credentials with inherit_environment=%s",
+    async (inheritEnvironment) => {
+      const fake = createFakeChild();
+      const spawnImpl = vi.fn(() => fake.child);
+      const adapter = new CustomCommandWorkerRuntimeAdapter(
+        {
+          workingDirectory: "/repo",
+          command: "agent",
+          args: [],
+          inheritEnvironment,
+          authEnvKeys: ["AGENT_ID", "AGENT_TOKEN"],
+          profileAuthNames: ["AGENT_ID", "AGENT_TOKEN", "OTHER_TOKEN"],
+          env: { AGENT_ID: "id", AGENT_TOKEN: "old", EXTRA_SETTING: "extra" },
+        },
+        { spawnImpl }
+      );
+      const turn = adapter.spawnTurn({
+        prompt: "test",
+        env: { AGENT_TOKEN: "turn", OTHER_TOKEN: "foreign" },
+      });
+      fake.stdout.end();
+      fake.stderr.end();
+      fake.emitExit(0, null);
+      await turn;
+      const env = spawnImpl.mock.calls[0][2].env;
+      expect(env).toMatchObject({ AGENT_ID: "id", AGENT_TOKEN: "turn" });
+      expect(env).not.toHaveProperty("OTHER_TOKEN");
+      expect(env.EXTRA_SETTING).toBe(inheritEnvironment ? "extra" : undefined);
+    }
+  );
+
   it("spawns a custom command without the Codex JSON-RPC protocol", async () => {
     const fake = createFakeChild();
     const spawnImpl = vi.fn(() => fake.child);

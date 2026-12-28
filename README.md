@@ -334,7 +334,10 @@ the audited CLI pipeline. Ambient `OTEL_*` settings alone do not activate export
 The orchestrator validates enabled transport settings before dispatch and excludes
 exporter credentials from workers and hooks. Exporter auth references must use
 separate names from tracker credentials and all runtime credentials, including
-unselected named profiles, even when OTLP is disabled.
+unselected named profiles, even when OTLP is disabled. This includes implicit
+sign-in variables such as `CLAUDE_CODE_OAUTH_TOKEN` for Claude. Run
+`gh-symphony doctor` to identify the conflicting header field and profile.
+`workflow validate` skips this ownership check.
 Durable local events and committed status remain authoritative; publication
 failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;
@@ -1211,14 +1214,27 @@ A run can finish successfully while its workspace still holds unpublished work.
 The daemon keeps the workspace if the worker stops during its final push
 (`git_sync_pending`), the push fails (`git_transport_failed`), or uncommitted
 files remain (`unpublishedWorktree`). This protection survives a daemon restart.
+If the worker stops before its final push, the daemon also checks the checkout.
+It keeps local commits reachable from HEAD (`git_unpublished_commits`), tracked or untracked changes
+(`git_unpublished_worktree`), and checkouts it cannot inspect (`git_inspection_failed`).
 A later successful publish with a clean worktree allows terminal cleanup.
-Look for `workspace-cleanup-deferred` in the daemon log.
+Look for `workspace-cleanup-deferred` in the daemon log. An unreadable checkout
+does not prevent other issues from starting. Recovery and cleanup skip optional
+Git locks so a timed-out status check leaves the index available for new commits.
+
+Cleanup does not check stashes or commits reachable only from other local
+branches. Push or back up that work separately. After an upgrade, older runs
+may lack a recorded push SHA (`publishedHead`), so the daemon may keep a
+workspace even if the worker pushed its commits.
 
 A finished run rejects publish requests with `run_not_current`. Reopen the
 issue and move it to an active state so a new run can publish the work.
 For manual recovery, wait until no worker is using the workspace, inspect
 `git status`, commit any files you want to keep and push the branch. Verify
 the remote commit and back up any remaining files before removing the folder.
+After a restart, the workspace record can stay active even after manual
+removal. The daemon may continue logging `workspace-cleanup-deferred` on
+each poll until a new run confirms publication.
 
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes
@@ -1288,6 +1304,9 @@ commands retain inherited provider settings. Tracker and broker filters still ap
 
 Codex, Claude and custom agents receive only the documented Symphony context
 and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Set `GH_SYMPHONY_HTTP_TOKEN` in the managed project’s `.env` or override it
+in the process environment. The operator API uses this token. Agent processes
+never inherit it, even with custom environment inheritance enabled.
 Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
 `SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
 headers using the [worker socket example](docs/configuration.md#agent-visible-symphony-context).

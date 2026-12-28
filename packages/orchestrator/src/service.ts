@@ -92,11 +92,13 @@ import {
 } from "@gh-symphony/core";
 import {
   buildHostGitEnvironment,
+  inspectGitWorkBeforeRemoval,
   trySynchronizeAssignedBranch,
   type GitTransportAttempt,
 } from "@gh-symphony/worker/git-transport";
 import {
   ensureIssueWorkspaceRepository,
+  GitInspectionTimeoutError,
   inspectIssueWorkspaceDirtyStatus,
   loadWorkflowFile,
   loadRepositoryWorkflow,
@@ -744,10 +746,14 @@ export class OrchestratorService {
           ...unpublished,
         }
       : null;
-    await this.persistAssignedBranchPublishResult(run, {
-      lastEvent: "assigned-branch-published",
-      unpublishedWorktree,
-    });
+    await this.persistAssignedBranchPublishResult(
+      run,
+      {
+        lastEvent: "assigned-branch-published",
+        unpublishedWorktree,
+      },
+      attempt.result.head
+    );
     return {
       ok: true,
       outcome: "published",
@@ -761,7 +767,8 @@ export class OrchestratorService {
   private async persistAssignedBranchPublishResult(
     run: OrchestratorRunRecord,
     result: Pick<OrchestratorRunRecord, "lastEvent"> &
-      Pick<Partial<OrchestratorRunRecord>, "lastError" | "unpublishedWorktree">
+      Pick<Partial<OrchestratorRunRecord>, "lastError" | "unpublishedWorktree">,
+    publishedHead?: string
   ): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
       const latest =
@@ -784,7 +791,8 @@ export class OrchestratorService {
         now,
         result.lastEvent === "assigned-branch-published"
           ? "confirmed"
-          : "unconfirmed"
+          : "unconfirmed",
+        publishedHead
       );
     });
   }
@@ -2186,6 +2194,8 @@ export class OrchestratorService {
           issue,
           previousRun
         );
+        // Keep the suppressed run and its recovery data until Git can verify it.
+        if (recoveryContext === "unknown") continue;
         const expiredConvergenceRun = expiredConvergenceLocks.get(issue.id);
         if (expiredConvergenceRun) {
           const recentEvents = await this.store.loadRecentRunEvents(
@@ -2890,10 +2900,11 @@ export class OrchestratorService {
       if (resolve(workspace.workspacePath) === configuredWorkspacePath) {
         continue;
       }
-      const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
-        issueWorkspacePath: configuredWorkspacePath,
-      });
-      if (!dirtyStatus?.dirty) {
+      const dirtyStatus = await this.inspectRecoveryWorkspace(
+        workspace.issueIdentifier,
+        configuredWorkspacePath
+      );
+      if (dirtyStatus === "unknown" || !dirtyStatus?.dirty) {
         continue;
       }
       const branch = await readGitCurrentBranch(
@@ -3146,7 +3157,8 @@ export class OrchestratorService {
 
   private async saveLifecycleRun(
     run: OrchestratorRunRecord,
-    publication?: "completion" | "worker-sync" | "sync-pending"
+    publication?: "completion" | "worker-sync" | "sync-pending",
+    publishedHead?: string
   ): Promise<void> {
     const save = async (record: OrchestratorRunRecord) => {
       if (publication === "sync-pending") {
@@ -3168,7 +3180,8 @@ export class OrchestratorService {
           this.projectConfig,
           record,
           this.now(),
-          publication === "worker-sync" ? "confirmed" : "unconfirmed"
+          publication === "worker-sync" ? "confirmed" : "unconfirmed",
+          publishedHead
         );
       }
     };
@@ -4167,6 +4180,7 @@ export class OrchestratorService {
       projectEnvironment,
       workflow.workflow
     );
+    delete workerEnvironment.GH_SYMPHONY_HTTP_TOKEN;
     const environmentDigest = digestEnvironment(projectEnvironment);
     const buildRunRecord = (
       processId: number | null,
@@ -5463,7 +5477,8 @@ export class OrchestratorService {
           : event.gitSyncSucceeded === false &&
               (event.runPhase === "finishing" || event.runPhase === "succeeded")
             ? "sync-pending"
-            : undefined
+            : undefined,
+        event.gitSyncHead
       );
       if (
         event.sessionInfo?.exitClassification === "runtime_profile_changed" &&
@@ -5961,6 +5976,24 @@ export class OrchestratorService {
     );
   }
 
+  private async inspectRecoveryWorkspace(
+    issueIdentifier: string,
+    issueWorkspacePath: string
+  ) {
+    try {
+      return await inspectIssueWorkspaceDirtyStatus({ issueWorkspacePath });
+    } catch (error) {
+      const reason =
+        error instanceof GitInspectionTimeoutError
+          ? "git_inspection_timeout"
+          : "git_inspection_failed";
+      this.writeStderr(
+        `[incomplete-turn] ${issueIdentifier} dirty-status=unknown reason=${reason}`
+      );
+      return "unknown" as const;
+    }
+  }
+
   private async classifyIncompleteTurnDirtyWorkspace(
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
@@ -5974,11 +6007,11 @@ export class OrchestratorService {
       tenant,
       run
     );
-    const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
-      issueWorkspacePath,
-    });
-
-    if (!dirtyStatus?.dirty) {
+    const dirtyStatus = await this.inspectRecoveryWorkspace(
+      run.issueIdentifier,
+      issueWorkspacePath
+    );
+    if (dirtyStatus === "unknown" || !dirtyStatus?.dirty) {
       return null;
     }
 
@@ -6002,7 +6035,7 @@ export class OrchestratorService {
     tenant: OrchestratorProjectConfig,
     issue: TrackedIssue,
     latestRun: OrchestratorRunRecord | null
-  ): Promise<IncompleteTurnRecoveryContext | null> {
+  ): Promise<IncompleteTurnRecoveryContext | null | "unknown"> {
     const recovery = latestRun?.recovery;
     if (
       latestRun?.status !== "suppressed" ||
@@ -6013,12 +6046,11 @@ export class OrchestratorService {
       return null;
     }
 
-    const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
-      issueWorkspacePath: await this.resolveRunIssueWorkspacePath(
-        tenant,
-        latestRun
-      ),
-    });
+    const dirtyStatus = await this.inspectRecoveryWorkspace(
+      issue.identifier,
+      await this.resolveRunIssueWorkspacePath(tenant, latestRun)
+    );
+    if (dirtyStatus === "unknown") return dirtyStatus;
 
     if (!dirtyStatus?.dirty) {
       return null;
@@ -7489,6 +7521,18 @@ export class OrchestratorService {
       return;
     }
 
+    // A dead worker may never have reached its final sync heartbeat.
+    const reason = await inspectGitWorkBeforeRemoval(
+      workspaceRecord.repositoryPath,
+      workspaceRecord.publishedHead
+    );
+    if (reason) {
+      this.writeStderr(
+        `[workspace-cleanup-deferred] ${issue.identifier} reason=${reason}`
+      );
+      return;
+    }
+
     // Transition to cleanup_pending
     const pendingRecord: IssueWorkspaceRecord = {
       ...workspaceRecord,
@@ -7574,7 +7618,8 @@ export class OrchestratorService {
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
     now: Date,
-    sync: "confirmed" | "unconfirmed" | "pending"
+    sync: "confirmed" | "unconfirmed" | "pending",
+    publishedHead?: string
   ): Promise<void> {
     const workspace = await this.loadWorkspaceForIssue(
       tenant.projectId,
@@ -7602,6 +7647,7 @@ export class OrchestratorService {
     const unpublishedWorktree = run.unpublishedWorktree ?? null;
     if (
       !workspace.gitSyncPending &&
+      (!publishedHead || publishedHead === workspace.publishedHead) &&
       workspace.lastError === lastError &&
       isDeepStrictEqual(
         workspace.unpublishedWorktree ?? null,
@@ -7615,6 +7661,7 @@ export class OrchestratorService {
       updatedAt: now.toISOString(),
       lastError,
       gitSyncPending: false,
+      publishedHead: publishedHead ?? workspace.publishedHead,
       unpublishedWorktree,
     });
   }

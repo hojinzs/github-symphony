@@ -15,6 +15,8 @@ describe("extractEnvForCodex", () => {
         OPENAI_BASE_URL: "https://openai.example.test/v1",
         OPENAI_PROJECT: "project-123",
         ANTHROPIC_API_KEY: "sk-anthropic",
+        CUSTOM_ID: "id",
+        CUSTOM_TOKEN: "token",
       })
     ).toEqual({
       OPENAI_API_KEY: "sk-openai",
@@ -85,4 +87,15 @@ it("keeps inherited provider settings for a standalone custom runtime", () => {
   });
   for (const [name, value] of Object.entries(source))
     expect(child[name]).toBe(value);
+});
+
+it("excludes both credentials from an unrelated inherited custom child", () => {
+  const child = buildCustomRuntimeChildEnvironment({
+    childHome: "/runtime/child-home",
+    source: { CUSTOM_ID: "id", CUSTOM_TOKEN: "token" },
+    inheritEnvironment: true,
+    profileAuthNames: ["CUSTOM_ID", "CUSTOM_TOKEN"],
+  });
+  expect(child).not.toHaveProperty("CUSTOM_ID");
+  expect(child).not.toHaveProperty("CUSTOM_TOKEN");
 });
