@@ -9770,10 +9770,49 @@ agent:
       );
     }
     await expectDispatch(initial!.runId, snapshot);
+    state = "In progress";
+    await service["applyWorkerChannelEvent"](initial!.runId, {
+      type: "heartbeat",
+      issueId: initial!.issueId,
+      lastEventAt: now.toISOString(),
+      runPhase: "succeeded",
+      executionPhase: null,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      rateLimits: null,
+      lastError: null,
+      sessionInfo: {
+        sessionId: "plan-session",
+        threadId: null,
+        turnId: null,
+        turnCount: 1,
+        exitClassification: "runtime_profile_changed",
+      },
+    });
     workers[0]?.emit("close", 0, null);
     await service.runOnce();
+    expect(await store.loadRun(initial!.runId)).toMatchObject({
+      retryKind: "continuation",
+      runtimeSession: { exitClassification: "runtime_profile_changed" },
+    });
+    const events = await readFile(
+      join(
+        store.runDir(initial!.runId, projectConfig.projectId),
+        "events.ndjson"
+      ),
+      "utf8"
+    );
+    expect(
+      events
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toContainEqual(
+      expect.objectContaining({
+        event: "runtime_profile_changed",
+        runtimeProfile: "plan",
+      })
+    );
 
-    state = "In progress";
     now = new Date("2026-03-08T00:00:01.000Z");
     await service.runOnce();
 

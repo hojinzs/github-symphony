@@ -732,7 +732,7 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 ### Project Runtime
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
 
 Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 

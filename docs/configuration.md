@@ -218,6 +218,14 @@ run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 `codex` settings. The example below runs `plan` for Ready and `default` for
 In progress.
 
+After each successful turn, the worker checks the confirmed, routable active
+state against the same workflow. States mapped to the same profile can share
+a session. Selecting a different profile, including a model-only change,
+ends the run successfully with `runtime_profile_changed` in
+`runtimeSession.exitClassification` and a matching event in `events.ndjson`.
+The usual continuation retry selects the current profile and starts a fresh
+session. The branch and workpad carry context across the boundary.
+
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so
 event counts include repeat attempts for the same issue. A Codex usage pause
