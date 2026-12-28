@@ -144,3 +144,4 @@ jq -es 'map(select(.issueId == "switch")) | length == 2 and
   config/projects/*/runs/*/run.json
 test "$(cat plan.repo)" = "$(cat switch.codex)"
 clean_workspace "$(cat switch.codex)"
+echo "TC-39 passed"
