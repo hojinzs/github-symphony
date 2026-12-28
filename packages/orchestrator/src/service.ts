@@ -1646,14 +1646,25 @@ export class OrchestratorService {
         );
       }
     }
-    // A crash can separate cancellation, retry retirement or a failed
-    // restart from the corresponding queue update.
+    // A crash can separate a run outcome from its queue update.
     const owners = new Map(
       issueRecords.map((record) => [record.currentRunId, record])
     );
     for (const run of allRuns) {
       const owner = owners.get(run.runId);
       if (owner?.issueId !== run.issueId || activeIssues.has(run.issueId)) {
+        continue;
+      }
+      if (
+        run.status === "succeeded" &&
+        (owner.state === "running" || owner.state === "retry_queued")
+      ) {
+        issueRecords = await this.releaseRunIssueOrchestration(
+          issueRecords,
+          run,
+          now,
+          { resetFailureRetryBudget: true }
+        );
         continue;
       }
       // Suppression commits before queue release. Recover the budget saved

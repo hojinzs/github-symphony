@@ -275,7 +275,9 @@ the tracker adapter:
   conforms to the upstream retry-safety model; its restart-persistent storage
   follows the repository-local persistence divergence documented below.
 - Before counting slots, reconciliation releases legacy `claimed` entries
-  without a run ID and finishes queue release for a matching suppressed run
+  without a run ID. If a saved `succeeded` run still owns a running or queued
+  entry, reconciliation releases it and resets the failure budget just as normal
+  completion does. It also finishes queue release for a matching suppressed run
   marked `canceled_by_reconciliation`. A canceled retry after a failed push
   retains phase `failed` and the `git_transport_failed` diagnostic. In either
   phase, an exhausted failure budget takes precedence over cancellation.

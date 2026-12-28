@@ -62,6 +62,7 @@ gh-symphony project start --project-dir <path>
 Each start that acquires the project locks records its cause and process ID in
 `lifecycle/start.json` under the project runtime. If workflow validation fails,
 check `lifecycle/last-exit.json` for the diagnostic code.
+If a crash leaves a completed run in the queue, the next start releases its slot before dispatching eligible issues.
 After an interrupted turn, `gh-symphony project status` and the recovery prompt show renamed files under their new paths. They quote names containing control characters so each name stays on one line.
 
 Run `gh-symphony project status` to see the start cause and last recorded exit

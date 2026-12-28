@@ -807,7 +807,9 @@ again as described in the [CLI migration note](#repository-command-migration).
 
 On restart, the daemon releases stale claims left during first-run preparation
 or cancellation, including claims from 3.0.3. Eligible issues can start again
-without manual queue edits. A surviving worker keeps its slot.
+without manual queue edits. If a crash interrupts the queue update after a
+successful run, the next start frees its slot and resets its failure count.
+A surviving worker keeps its slot.
 
 If the daemon stops during a queued retry, the next start resumes eligible
 retries. Time offline before worker launch does not count toward execution

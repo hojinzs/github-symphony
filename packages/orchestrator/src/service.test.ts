@@ -13596,6 +13596,58 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     return { ...fixture, killImpl, queued, retryIssue };
   }
 
+  it("releases a split completion once across repeated single-slot restarts", async () => {
+    const { store, service, projectConfig, fetchImpl, spawnImpl } =
+      await createSuccessfulFinalizationFixture("Done", {
+        maxConcurrentAgents: 1,
+      });
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    await store.saveProjectIssueOrchestrations("tenant-1", [
+      { ...owner!, failureRetryCount: 2 },
+    ]);
+    vi.spyOn(store, "saveProjectIssueOrchestrations").mockRejectedValueOnce(
+      new Error("interrupted queue save")
+    );
+    await expect(service.runOnce()).rejects.toThrow("interrupted queue save");
+    const completed = (await store.loadRun("run-1"))!;
+    expect(completed.status).toBe("succeeded");
+    expect(
+      await store.loadProjectIssueOrchestrations("tenant-1")
+    ).toMatchObject([
+      { state: "running", currentRunId: "run-1", failureRetryCount: 2 },
+    ]);
+
+    fetchImpl.mockResolvedValue(
+      createTrackerResponseWithItems(completed.repository, [
+        { id: "issue-1", identifier: "acme/platform#1", state: "Done" },
+        { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+      ])
+    );
+    for (const dispatched of [1, 0]) {
+      const restarted = new OrchestratorService(store, projectConfig, {
+        fetchImpl,
+        spawnImpl: spawnImpl as never,
+        isProcessRunning: (pid) => pid === 4105,
+        now: () => new Date(Date.parse(completed.updatedAt) + 1000),
+      });
+      expect((await restarted.recover()).summary.dispatched).toBe(dispatched);
+      expect(await store.loadProjectIssueOrchestrations("tenant-1")).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            issueId: "issue-1",
+            state: "released",
+            currentRunId: null,
+            retryEntry: null,
+            failureRetryCount: 0,
+          }),
+          expect.objectContaining({ issueId: "issue-2", state: "running" }),
+        ])
+      );
+      expect(await store.loadRun("run-1")).toEqual(completed);
+      expect(spawnImpl).toHaveBeenCalledOnce();
+    }
+  });
+
   it.each([
     ["running", "canceled_by_reconciliation"],
     ["retry_queued", "canceled_by_reconciliation"],
