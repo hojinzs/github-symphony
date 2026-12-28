@@ -10,7 +10,12 @@ export function shouldFailOnCodexChildExit({
   terminationRequested: boolean;
   runPhase: RunAttemptPhase | null;
 }): boolean {
-  return !terminationRequested && !isTerminalRunPhase(runPhase);
+  // The last turn has already settled while the host is pushing.
+  return (
+    !terminationRequested &&
+    runPhase !== "finishing" &&
+    !isTerminalRunPhase(runPhase)
+  );
 }
 
 export function createCodexProtocolExitError(

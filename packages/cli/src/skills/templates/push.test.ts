@@ -28,8 +28,8 @@ describe("generatePushSkill", () => {
   it("publishes through the authenticated host action", () => {
     const result = generatePushSkill(mockCtx);
     expect(result).toContain("/api/v1/assigned-branch/publish");
-    expect(result).toContain("X-Symphony-Run-Id");
-    expect(result).toContain("X-Symphony-Orchestrator-Token");
+    expect(result).toContain('--unix-socket "$SYMPHONY_WORKER_SOCKET"');
+    expect(result).not.toContain("X-Symphony-");
     expect(result).toContain("Never run `git push`");
     expect(result).toContain("A missing remote ref alone is not a blocker");
   });

@@ -1,3 +1,8 @@
+import { resolveWorkflowEnvironment } from "../managed-project-environment.js";
+import {
+  checkRuntimeProfiles,
+  type RuntimeCheck,
+} from "../runtime-readiness.js";
 import { trackerPayloadDiagnostics } from "../tracker-payload-diagnostics.js";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -36,6 +41,7 @@ import type { GlobalOptions } from "../index.js";
 import { writeCliError } from "../cli-error.js";
 import {
   buildPriorityConfigDiagnostics,
+  buildRuntimeDiagnostics,
   buildStateConcurrencyDiagnostics,
   type PriorityDiagnostic,
 } from "../priority-diagnostics.js";
@@ -84,6 +90,10 @@ type WorkflowValidationReport = {
   workflowPath: string;
   format: string;
   checks: {
+    runtimes: (Omit<RuntimeCheck, "required" | "status"> & {
+      required: false;
+      status: "pass" | "warn";
+    })[];
     promptFresh: "pass";
     promptRetry: "pass";
     continuationGuidance: "pass" | "skip";
@@ -831,7 +841,9 @@ async function validateWorkflow(
   workflowPath: string,
   markdown: string
 ): Promise<WorkflowValidationReport> {
-  const workflow = parseWorkflowMarkdown(markdown, process.env, {
+  const directory = dirname(workflowPath);
+  const env = resolveWorkflowEnvironment(directory);
+  const workflow = parseWorkflowMarkdown(markdown, env, {
     supportedTrackerKinds: getSupportedTrackerKinds(),
     resolveTrackerAdapter: resolveWorkflowConfigTrackerAdapter,
     workflowPath,
@@ -876,11 +888,17 @@ async function validateWorkflow(
     );
   }
 
+  const readiness = await checkRuntimeProfiles(workflow, env, directory);
   return {
     ok: true,
     workflowPath,
     format: workflow.format,
     checks: {
+      runtimes: readiness.map((check) => ({
+        ...check,
+        required: false,
+        status: check.status === "pass" ? "pass" : "warn",
+      })),
       promptFresh: "pass",
       promptRetry: "pass",
       continuationGuidance: continuationGuidanceStatus,
@@ -893,6 +911,7 @@ async function validateWorkflow(
       ...(await trackerPayloadDiagnostics(workflowPath, markdown)),
       ...buildPriorityConfigDiagnostics(workflow),
       ...buildStateConcurrencyDiagnostics(workflow),
+      ...buildRuntimeDiagnostics(workflow),
     ],
     summary: {
       trackerKind: workflow.tracker.kind,
@@ -938,7 +957,8 @@ async function validateWorkflow(
 }
 
 function printValidationReport(report: WorkflowValidationReport): void {
-  process.stdout.write(`WORKFLOW.md validation passed
+  process.stdout
+    .write(`WORKFLOW.md validation ${report.ok ? "passed" : "failed"}
 Path: ${report.workflowPath}
 Format: ${report.format}
 Prompt checks: fresh=pass, retry=pass, continuation_guidance=${report.checks.continuationGuidance}
@@ -984,6 +1004,12 @@ Hooks
     process.stdout.write(
       `  ${formatDeferredWorkflowHookPaths(report.checks.hookPaths.deferred)}\n`
     );
+  }
+  process.stdout.write("\nRuntime readiness\n");
+  for (const check of report.checks.runtimes) {
+    process.stdout.write(`  ${check.status.toUpperCase()} ${check.summary}\n`);
+    if (check.remediation)
+      process.stdout.write(`    Fix: ${check.remediation}\n`);
   }
   if (report.warnings.length > 0) {
     process.stdout.write("\nWarnings\n");
