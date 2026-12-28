@@ -44,6 +44,49 @@ function createTrackedIssue(
 }
 
 describe("buildPromptVariables", () => {
+  const runtimeTemplate =
+    '{{ runtime.profile }}/{{ runtime.kind }}/{{ runtime.model }}{% if runtime.kind == "claude-print" %}:Claude{% endif %}';
+
+  it("branches on the resolved runtime and exposes only prompt fields", () => {
+    const runtime = {
+      kind: "claude-print",
+      model: "sonnet",
+      command: "private",
+    } as const;
+    const variables = buildPromptVariables(createTrackedIssue(), {
+      attempt: null,
+      profile: { profileId: "plan", runtime },
+    });
+
+    expect(renderPrompt(runtimeTemplate, variables)).toBe(
+      "plan/claude-print/sonnet:Claude"
+    );
+    expect(() => renderPrompt("{{ runtime.command }}", variables)).toThrow(
+      /template_render_error/
+    );
+  });
+
+  it("uses the configured runtime without named profiles and renders an unset model as empty", () => {
+    const variables = buildPromptVariables(createTrackedIssue(), {
+      attempt: null,
+      profile: {
+        profileId: "default",
+        runtime: { kind: "custom", model: null },
+      },
+    });
+
+    expect(renderPrompt(runtimeTemplate, variables)).toBe("default/custom/");
+  });
+
+  it("defaults legacy workflows to the Codex runtime", () => {
+    const variables = buildPromptVariables(createTrackedIssue(), {
+      attempt: null,
+    });
+    expect(renderPrompt(runtimeTemplate, variables)).toBe(
+      "default/codex-app-server/"
+    );
+  });
+
   it("exposes a positive retry attempt to Liquid templates", () => {
     const variables = buildPromptVariables(createTrackedIssue(), {
       attempt: 2,
