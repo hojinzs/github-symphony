@@ -140,6 +140,44 @@ describe("Project overview helpers", () => {
     expect(markup).toContain("Tracker binding-1");
   });
 
+  it("shows profile, model, slots and runtime holds", () => {
+    const markup = renderToStaticMarkup(
+      <Theme>
+        <ActiveRunsTable
+          projectState={{
+            activeRuns: [
+              {
+                runId: "one",
+                issueIdentifier: "#1",
+                issueUrl: "https://example.com/1",
+                issueState: "Ready",
+                status: "running",
+                issueWorkspaceKey: null,
+                retryKind: null,
+                port: null,
+                runtimeProfile: "review",
+                runtimeKind: "claude-print",
+                model: "beta",
+              },
+            ],
+            runtimeSlots: {
+              review: { running: 1, limit: 2 },
+              default: { running: 0, limit: null },
+            },
+            heldIssues: [
+              { issueIdentifier: "#2", reason: "runtime_concurrency_limit" },
+            ],
+          }}
+        />
+      </Theme>
+    );
+    expect(markup).toContain("review / beta");
+    expect(markup).toContain("claude-print");
+    expect(markup).toContain("review 1/2");
+    expect(markup).toContain("default 0/∞");
+    expect(markup).toContain("#2 · runtime_concurrency_limit");
+  });
+
   it("renders tracker issue URLs for active and retrying rows", () => {
     const markup = renderToStaticMarkup(
       <Theme appearance="dark">

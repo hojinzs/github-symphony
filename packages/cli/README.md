@@ -562,6 +562,11 @@ gh-symphony project status --project-dir <path>                  # Show current 
 gh-symphony project status --project-dir <path> --watch          # Live dashboard
 ```
 
+Use `gh-symphony project start --project-dir <path> --web` to see runtime slots
+and each active run's profile, model and runtime kind. The overview lists issues
+waiting for a full profile under `runtime_concurrency_limit`. For model usage,
+read `tokenTotalsByModel` in `status.json` or the authenticated `/api/v1/state` response.
+
 Active-run rows with a recorded digest include the opaque `sha256:...`
 project-environment digest.
 Operators can compare the digest across runs to detect project `.env` changes;

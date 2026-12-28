@@ -9527,6 +9527,15 @@ Prefer focused changes.
         holdReason: "runtime_concurrency_limit",
       })
     );
+    expect(await store.loadProjectStatus(config.projectId)).toMatchObject({
+      runtimeSlots: { plan: { running: 1, limit: 1 } },
+      heldIssues: [
+        {
+          issueIdentifier: "acme/platform#2",
+          reason: "runtime_concurrency_limit",
+        },
+      ],
+    });
     // A tracker state change cannot move the live worker to a different pool.
     items[0]!.state = "In progress";
     expect((await service.runOnce()).summary.dispatched).toBe(0);

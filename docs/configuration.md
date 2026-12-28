@@ -273,6 +273,14 @@ state. When that profile is full, the issue record shows
 time and failure budget. Candidates and retries wait for the selected
 profile without switching to another one.
 
+In `status.json` and `/api/v1/state`, `runtimeSlots` lists each profile's
+`running` count and `limit` (null for no separate cap). `heldIssues` pairs
+each waiting issue identifier with its gate reason. Active runs include
+`runtimeProfile`, `runtimeKind` and `model`. Older records without a profile
+count toward `default`. Missing kind and model values appear as null.
+`tokenTotalsByModel` groups input, output and total tokens from retained runs,
+using `unknown` for missing model names. The API still masks per-run `tokenUsage`.
+
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
 Profiles use the same schema as `runtime`. A missing or null
