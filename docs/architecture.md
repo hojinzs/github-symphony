@@ -134,7 +134,7 @@ the tracker adapter:
 - Shared lifecycle state normalization and execution-phase classification: `packages/core/src/workflow/lifecycle.ts`
 - MCP declarations are resolved at the host boundary. Codex advertises adapter tools through dynamic-tool schemas without `config.mcp_servers`; Claude's worker starts a loopback HTTP MCP service and generates an `mcp.json` containing only its URL and ephemeral session capability. Repository/project subprocess entries are not exposed to either coding-agent child.
 - Agent-child launchers share the core `AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES` allowlist for non-secret run and repository identity. Codex, Claude, and custom runtimes compose that context consistently, then remove adapter-declared tracker secrets and generic host credential plumbing at the final child boundary. Adapter declarations are authoritative for identifying the active tracker's credentials. As a deliberate defense-in-depth divergence from strict tracker-name ownership, core also retains the legacy GitHub and Linear names as an unconditional custom-child backstop: removing them would make previously unreachable credentials reachable when a declaration is absent or belongs to another tracker. New tracker integrations remain declaration-driven and do not require extending that compatibility backstop.
-- State-based runtime selection is a repository extension. Core resolves normalized state mappings. The orchestrator pins a profile ID per dispatch, including retries, and records its kind and model. The worker resolves that ID from its own workflow parse and compares kind and model with the dispatch values before reporting a runtime kind or starting runtime preflight. A mismatch fails startup and preserves the dispatch record. The tracker adapter supplies only the issue state. The orchestrator counts running agents by recorded profile for candidate and retry dispatch. A runtime hold appears in the issue record without claiming a new slot. As a repository exception to §7.1's same-thread recommendation, a confirmed active state selecting a different profile ends either worker loop cleanly. The orchestrator records `runtime_profile_changed` from the heartbeat and uses the standard continuation retry to start a new session.
+- State-based runtime selection is a repository extension. The core workflow parser validates `runtimes`, models, `agent.runtime_by_state` and `agent.max_concurrent_agents_by_runtime`. The resolver matches normalized active states and falls back to the top-level runtime (`default`). See [runtime profile configuration](configuration.md#runtime-profile-validation).
 - The workflow parser preserves the default runtime’s credential names across profile selection. Worker and orchestrator factories pass those names, named profile declarations and configured provider variables to Claude and custom adapters. Claude keeps its provider sign-in names across collisions. The worker converts the single workflow `auth.env` name to a one-element list. After merging turn inputs, custom and Claude adapters preserve each selected name subject to host and tracker restrictions. Codex selects its OpenAI variables through the core allowlist.
 - The orchestrator removes the operator API token from the worker environment at dispatch. Core filters the same token and worker-only `SYMPHONY_*` names before agent launch. Claude preflight restricts executable lookup and version checks to search, version manager and system paths. As a repository extension to §11.5, `packages/worker/src/worker-socket.ts` accepts tracker-state and assigned-branch publication requests on a per-run Unix socket. It supplies the worker identity and token upstream. Tracker decisions and Git publication remain orchestrator-owned.
 - Both the worker and orchestrator pass the selected runtime model to Claude argv construction or set `SYMPHONY_AGENT_MODEL` after filtering the custom command environment. They remove any inherited value when the model is unset.
@@ -160,6 +160,8 @@ the tracker adapter:
 
 ### 3. Coordination — the orchestrator
 
+- For candidates and due retries, the orchestrator resolves the current tracker state to a profile and checks its cap alongside global and per-state limits. Running agents count against their recorded profile. A full profile leaves the issue waiting with `runtime_concurrency_limit`. Dispatch pins the profile ID, kind and model in the run record.
+- When the worker reports `runtime_profile_changed`, the orchestrator records the event and schedules the standard continuation retry on clean exit. The tracker adapter supplies the state and owns no routing rules.
 - The supervised lifecycle extension uses `packages/management-protocol/src/lifecycle.ts`
   to classify local exits from start, stop and exit records at a supplied observation
   time. This shared function owns no I/O and leaves upstream scheduling unchanged.
@@ -329,6 +331,14 @@ the tracker adapter:
 - Workflow source resolution (declared external/repo sources): `service.ts` + core workflow config. The file is defensively re-read on every reconciliation tick; no filesystem watcher is installed (an explicit upstream divergence documented in [ADR 2026-08-26](adr/2026-08-26-workflow-reload-divergence.md)).
 
 ### 4. Execution — worker and agent subprocess
+
+The worker looks up the pinned profile in its own workflow parse. A kind or
+model mismatch stops startup before the worker reports a runtime kind or
+starts preflight. The dispatch record stays intact. After a successful turn, both worker loops check the
+confirmed active state against that workflow. A different profile ends the
+run cleanly with `runtime_profile_changed`, even for a model-only switch.
+Starting a fresh session on continuation is a repository exception to the
+same-thread recommendation in §7.1.
 
 The local `packages/management-agent` registry holds a process-identity heartbeat
 lock for its canonical data directory, reusing the orchestrator lock contract.
