@@ -181,6 +181,8 @@ export type WorkflowDefinition = {
   hooks: WorkflowHooksConfig;
   agent: WorkflowAgentConfig;
   runtime: WorkflowRuntimeConfig | null;
+  /** Keep default ownership when a selected profile replaces runtime. */
+  defaultRuntimeAuthNames?: readonly string[];
   runtimeProfiles: Record<string, WorkflowRuntimeConfig>;
   codex: WorkflowCodexConfig;
   lifecycle: WorkflowLifecycleConfig;
@@ -324,6 +326,23 @@ export function resolveRuntimeForState(
         ? workflow.runtime
         : workflow.runtimeProfiles[profileId]!,
   };
+}
+
+/** Look up a pinned dispatch choice without consulting the current issue state. */
+export function resolveRuntimeByProfile(
+  workflow: Pick<WorkflowDefinition, "runtime" | "runtimeProfiles">,
+  profileId: string | undefined
+): WorkflowRuntimeConfig | null {
+  if (!profileId?.trim()) {
+    throw new Error("Missing SYMPHONY_RUNTIME_PROFILE for worker launch.");
+  }
+  if (profileId === "default") return workflow.runtime;
+  if (!Object.hasOwn(workflow.runtimeProfiles, profileId)) {
+    throw new Error(
+      `Unknown runtime profile "${profileId}". WORKFLOW.md may have changed since dispatch.`
+    );
+  }
+  return workflow.runtimeProfiles[profileId]!;
 }
 
 export function resolveWorkflowRuntimeCommand(

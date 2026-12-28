@@ -76,6 +76,13 @@ the tracker adapter:
   dirty-workspace attribution; `packages/orchestrator/src/service.ts` consumes
   that evidence. Core and orchestrator unit suites are the authoritative
   coverage for this attribution boundary.
+- **Configuration, execution and observability** — `packages/cli/src/runtime-readiness.ts`
+  checks local commands and credentials for workflow validation and multi-profile
+  doctor reports. Validation treats missing prerequisites as warnings.
+  Doctor uses `packages/runtime-claude/src/preflight.ts` for bounded Claude
+  version probes and the shared MCP configuration check. `packages/cli/src/commands/repo-explain.ts` uses the core
+  `resolveRuntimeForState` resolver to display local policy without probing
+  runtimes. These checks leave parsing and dispatch unchanged.
 - **Configuration and execution** — CLI `doctor --fix` reuses the managed project
   check’s recovery choice. A lost local cache with valid policy goes through
   `project start --once`. Doctor leaves invalid policy for manual repair. Setup requires
@@ -124,6 +131,8 @@ the tracker adapter:
 - Shared lifecycle state normalization and execution-phase classification: `packages/core/src/workflow/lifecycle.ts`
 - MCP declarations are resolved at the host boundary. Codex advertises adapter tools through dynamic-tool schemas without `config.mcp_servers`; Claude's worker starts a loopback HTTP MCP service and generates an `mcp.json` containing only its URL and ephemeral session capability. Repository/project subprocess entries are not exposed to either coding-agent child.
 - Agent-child launchers share the core `AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES` allowlist for non-secret run and repository identity. Codex, Claude, and custom runtimes compose that context consistently, then remove adapter-declared tracker secrets and generic host credential plumbing at the final child boundary. Adapter declarations are authoritative for identifying the active tracker's credentials. As a deliberate defense-in-depth divergence from strict tracker-name ownership, core also retains the legacy GitHub and Linear names as an unconditional custom-child backstop: removing them would make previously unreachable credentials reachable when a declaration is absent or belongs to another tracker. New tracker integrations remain declaration-driven and do not require extending that compatibility backstop.
+- State-based runtime selection is a repository extension. Core resolves normalized state mappings. The orchestrator pins a profile ID per dispatch, including retries, and records its kind and model. The worker selects that ID from its own workflow parse before preflight and launch. The tracker adapter supplies only the issue state.
+- The workflow parser preserves the default runtime’s credential names across profile selection. Worker and orchestrator factories pass those names, named profile declarations and configured provider variables to Claude and custom adapters. Claude keeps its provider sign-in names across collisions. Adapters apply them after merging turn inputs, preserving the selected profile’s explicit key subject to host and tracker restrictions. Codex selects its OpenAI variables through the core allowlist.
 - Both the worker and orchestrator pass the selected runtime model to Claude argv construction or set `SYMPHONY_AGENT_MODEL` after filtering the custom command environment. They remove any inherited value when the model is unset.
 - Runtime launchers share the core child-home resolver and credential-strip contract, then prepare a private workspace-contained `HOME`/`GH_CONFIG_DIR`. Codex and Claude both apply that contract at their agent-child boundary; boundary tests verify every declared name is removed, while an injection-sourced test detects newly introduced Git-helper credentials without a stripping rule. GitHub polling, the host-owned `github_graphql` tool, and host Git publication consume the adapter-resolved direct `GITHUB_GRAPHQL_TOKEN`; legacy GitHub broker-only configuration does not enable publication. Provider authentication is direct: Codex accepts OpenAI variables or stages local `auth.json` with an empty refresh token. The orchestrator inherits the daemon’s `CODEX_HOME` unless the project overrides it. The Codex adapter serializes near-expiry host refreshes with an OS-backed lock and atomically replaces the host file, while Claude requires `ANTHROPIC_API_KEY` in bare mode and otherwise may stage local `claudeAiOauth`. Runtime launchers also link host Docker CLI plugins into a runtime-owned `DOCKER_CONFIG` without copying Docker credential configuration. Default custom commands receive only their declared `runtime.auth.env`. Host agent configuration, Claude MCP OAuth, tracker credentials, Docker registry credentials, and `gh auth` remain outside the child boundary.
 - CLI global/project config, folder-addressed project runtime commands,
@@ -202,6 +211,20 @@ the tracker adapter:
   retry that just ran; it still consumes neither failure budget nor retry
   backoff. Due reservations are excluded from retry-fire capacity accounting
   and count as running immediately after restart.
+- The original retry remains active through `before_run`. Coordination retires
+  it before saving the replacement, which stays retryable until the worker
+  PID is saved. If a stop separates those writes, reconciliation restores
+  the failed run named by the queued reservation. A failed launch can also
+  leave the issue pointing to a prepared replacement as running. Recovery
+  requeues that replacement if launch failed before acquiring a PID. This
+  includes later retries that use normal dispatch after a previous failure
+  cleared the current run ID. Both paths require no active successor and
+  retain normal tracker and capacity checks.
+- If the current run already records retry exhaustion, reconciliation
+  releases its stale reservation and restores the recorded failure count
+  and tracker state. It leaves the suppressed run terminal. Prepared runs
+  have no start time until launch. Recovery ignores legacy start times on
+  PID-less preparation records and retains accumulated execution time.
 - The repository intentionally diverges from the upstream `on_retry_timer`
   pseudocode for rate limits only. Instead of incrementing the attempt on
   every failed refresh, Coordination treats a typed

@@ -3,7 +3,8 @@
 > **CLI migration:** `The 'repo' command has been removed. Use 'gh-symphony
 project start --project-dir <path>'.` See the
 > [CLI migration note](packages/cli/README.md#repository-command-migration),
-> including the required daemon restart after upgrading.
+> including how to stop daemons before upgrading. The local
+> `repo explain` command remains available for inspecting workflow profiles.
 
 [![CI](https://github.com/hojinzs/github-symphony/actions/workflows/ci.yml/badge.svg)](https://github.com/hojinzs/github-symphony/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@gh-symphony/cli?logo=npm)](https://www.npmjs.com/package/@gh-symphony/cli)
@@ -83,8 +84,15 @@ gh-symphony agent setup --help
 
 Help is available on each command group and leaf. `--version` and `version`
 report the installed package version; source-built features may precede the
-published npm release. After upgrading, check that version and restart existing
-daemons as described in the [CLI migration note](packages/cli/README.md#repository-command-migration).
+published npm release. **Stop project daemons before installing the upgrade.**
+Older daemons omit `SYMPHONY_RUNTIME_PROFILE`, so new workers fail to start even
+for workflows without profiles. Check the installed version and start the daemons
+again as described in the [CLI migration note](packages/cli/README.md#repository-command-migration).
+
+If the daemon stops during a queued retry, the next start resumes eligible
+retries. Time offline before worker launch does not count toward execution
+time. An exhausted retry releases its slot and stays stopped until a
+qualifying tracker state change resets the failure budget.
 
 ```text
 gh-symphony
@@ -524,6 +532,10 @@ Flat tracker keys such as `tracker.priority_field` are rejected in this major re
 
 Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
 
+Use `gh-symphony repo explain [--file <path>] [--json]` to inspect the profile, kind, model and concurrency limit for each active state in `WORKFLOW.md`. This local command works before installing the runtimes. The old issue argument and other retired `repo` commands still show the migration message.
+
+`workflow validate` checks local runtime binaries and credentials. With named profiles, `doctor` and `workflow validate` check the default and every profile, even unused ones. A missing binary or required credential fails `doctor`. It produces a warning in `workflow validate`, so CI can validate a workflow without installing or signing in to an agent. Ignored mappings and limits only produce warnings.
+
 `gh-symphony workflow validate` reports local configuration errors, including `workflow_deprecated_key` for removed flat tracker keys, plus warnings for ignored per-state concurrency entries. Each concurrency warning names the ignored `agent.max_concurrent_agents_by_state` path and reason, while valid entries in the same map remain active. With `--json`, `workflow validate` includes both `error.code` and `error.path`. `gh-symphony doctor` additionally checks live Project/repository drift and prints a provider migration block for removed flat keys.
 
 ### Token-Only Setup
@@ -713,11 +725,13 @@ instead of failing the export.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
-If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
+If `gh-symphony project status` reports a Codex usage limit, Codex dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 
 ### Project Runtime
+
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
 
 Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
@@ -1247,12 +1261,16 @@ skipped when the orchestrator can determine the credential is missing, and
 When no direct provider API key is configured, a non-bare runtime stages only
 the provider login into this private home. It stages sanitized Codex `auth.json` or Claude's
 `claudeAiOauth` entry without `mcpOAuth`. Host agent configuration and GitHub
-CLI credentials remain outside the child boundary. A custom command can receive
-only the provider key named by `runtime.auth.env`. The documented
-`runtime.isolation.inherit_environment: true` migration escape hatch instead
-forwards the full worker environment (including raw credentials), so it is an
-intentional repository-local divergence from the upstream child-isolation
-requirements and should be removed after compatibility work.
+CLI credentials remain outside the child boundary.
+
+Claude excludes OpenAI variables and credentials declared by the default
+runtime or named profiles, except for Claude provider sign-in variables.
+Custom commands receive only their declared provider key by default. To share
+one key explicitly, set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
+on the Claude or custom profile. Custom `runtime.isolation.inherit_environment: true`
+can expose undeclared secrets. It filters declared credentials from other
+profiles and built-in credentials for configured providers. Standalone custom
+commands retain inherited provider settings. Tracker and broker filters still apply.
 
 Codex supports only `approval_policy: never` and uses the
 `danger-full-access` thread sandbox; Claude uses `bypassPermissions`.

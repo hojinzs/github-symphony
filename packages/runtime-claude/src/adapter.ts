@@ -15,6 +15,7 @@ import {
   buildAgentChildEnvironmentAssignments,
   collectMcpSecretEnvironmentNames,
   CUSTOM_RUNTIME_RESERVED_AUTH_ENVIRONMENT_NAMES,
+  foreignRuntimeEnvironmentNames,
   prepareAgentChildHome,
   stripCredentialEnvironmentForAgentChild,
   resolveAgentChildHome,
@@ -55,6 +56,7 @@ export type ClaudeRuntimeConfig = {
   extraArgs?: readonly string[];
   isolation?: ClaudeRuntimeIsolationOptions;
   authEnvKey?: string;
+  profileAuthNames?: readonly string[];
   inheritProcessEnv?: boolean;
   runtimeRoot?: string;
   readTimeoutMs?: number;
@@ -411,6 +413,11 @@ export class ClaudePrintRuntimeAdapter implements AgentRuntimeAdapter<
           inheritProcessEnv: this.config.inheritProcessEnv === true,
           configEnv: this.config.env,
           inputEnv: input.env,
+          foreignNames: foreignRuntimeEnvironmentNames(
+            "claude-print",
+            this.config.profileAuthNames,
+            this.config.authEnvKey
+          ),
           childHome,
         }),
         stdinMessages: input.messages,
@@ -640,43 +647,23 @@ function buildClaudeSpawnEnv(options: {
   configEnv?: NodeJS.ProcessEnv;
   inputEnv?: NodeJS.ProcessEnv;
   childHome: string;
+  foreignNames: ReadonlySet<string>;
 }): NodeJS.ProcessEnv {
-  if (options.inheritProcessEnv) {
-    const env = {
-      ...process.env,
-      ...options.configEnv,
-      ...options.inputEnv,
-    };
-    const removedEnvironmentNames = stripTrackerSecrets(
-      env,
-      options.workingDirectory,
-      options.configEnv
-    );
-    stripCredentialEnvironmentForAgentChild(env);
-    Object.assign(
-      env,
-      buildAgentChildEnvironmentAssignments({
-        childHome: options.childHome,
-        sources: [process.env, options.configEnv, options.inputEnv],
-        excludeNames: removedEnvironmentNames,
-      })
-    );
-    return env;
-  }
-
-  const env: NodeJS.ProcessEnv = {};
-
-  for (const key of DEFAULT_INHERITED_ENV_KEYS) {
-    const value = process.env[key];
-    if (value !== undefined) {
-      env[key] = value;
+  const env: NodeJS.ProcessEnv = options.inheritProcessEnv
+    ? { ...process.env }
+    : {};
+  if (!options.inheritProcessEnv) {
+    for (const key of DEFAULT_INHERITED_ENV_KEYS) {
+      const value = process.env[key];
+      if (value !== undefined) env[key] = value;
     }
   }
 
   Object.assign(env, options.configEnv, options.inputEnv);
-  const removedEnvironmentNames = stripTrackerSecrets(
+  const removedEnvironmentNames = stripChildSecrets(
     env,
     options.workingDirectory,
+    options.foreignNames,
     options.configEnv
   );
   stripCredentialEnvironmentForAgentChild(env);
@@ -692,13 +679,15 @@ function buildClaudeSpawnEnv(options: {
   return env;
 }
 
-function stripTrackerSecrets(
+function stripChildSecrets(
   env: NodeJS.ProcessEnv,
   workingDirectory: string,
+  foreignNames: ReadonlySet<string>,
   configEnv?: NodeJS.ProcessEnv
 ): ReadonlySet<string> {
   const declaredNames = readTrackerSecretEnvironmentNames(env);
   const removedEnvironmentNames = new Set([
+    ...foreignNames,
     ...declaredNames,
     ...collectMcpSecretEnvironmentNames({
       repositoryDir: workingDirectory,

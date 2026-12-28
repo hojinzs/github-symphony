@@ -298,9 +298,17 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
 tracker:
   kind: github-project
 runtime:
-  kind: claude-print
-  command: claude
-  model: worker-model
+  kind: codex-app-server
+runtimes:
+  plan:
+    kind: claude-print
+    command: claude
+    model: worker-model
+  tool:
+    kind: custom
+    command: tool
+    auth:
+      env: TOOL_SECRET
 ---
 Worker prompt.
 `,
@@ -373,6 +381,8 @@ global.fetch = async (url, options) => {
       CLAUDE_STUB_CALL_HOST_MCP: "true",
       NODE_OPTIONS: `--require ${fetchMockPath}`,
       ANTHROPIC_API_KEY: "stub-anthropic-key",
+      OPENAI_API_KEY: "stub-openai-key",
+      TOOL_SECRET: "stub-tool-secret",
       GITHUB_GRAPHQL_TOKEN: "stub-token",
       GITHUB_TOKEN: "stub-github-token",
       GH_TOKEN: "stub-gh-token",
@@ -396,6 +406,7 @@ global.fetch = async (url, options) => {
       SYMPHONY_ASSIGNED_BRANCH: "feat/assigned",
       TARGET_REPOSITORY_CLONE_URL: authenticatedRemoteUrl,
       WORKSPACE_RUNTIME_DIR: runtimeRoot,
+      SYMPHONY_RUNTIME_PROFILE: "plan",
       SYMPHONY_WORKFLOW_PATH: workflowPath,
       SYMPHONY_RENDERED_PROMPT: "Handle worker runtime adapter issue.",
       SYMPHONY_RUN_ID: "run-worker-claude",
@@ -457,7 +468,10 @@ global.fetch = async (url, options) => {
     // produce exactly two worker turns and no third continuation turn.
     expect(invocations.length).toBe(3);
     const workerInvocations = invocations.slice(-2);
-    for (const { argv } of workerInvocations) {
+    for (const { argv, environment } of workerInvocations) {
+      expect(environment.ANTHROPIC_API_KEY).toBe("stub-anthropic-key");
+      expect(environment).not.toHaveProperty("OPENAI_API_KEY");
+      expect(environment).not.toHaveProperty("TOOL_SECRET");
       const index = argv.indexOf("--model");
       expect(argv.slice(index, index + 2)).toEqual(["--model", "worker-model"]);
     }
@@ -573,9 +587,12 @@ global.fetch = async (url, options) => {
 tracker:
   kind: github-project
 runtime:
-  kind: codex-app-server
-  command: codex app-server
-  model: 'team "a"\\fast'
+  kind: claude-print
+runtimes:
+  implement:
+    kind: codex-app-server
+    command: codex app-server
+    model: 'team "a"\\fast'
 agent:
   max_turns: 1
 ---
@@ -670,6 +687,7 @@ lines.on("line", (line) => {
           WORKING_DIRECTORY: workspace,
           ...expectedCodexVisibleContext,
           WORKSPACE_RUNTIME_DIR: runtimeRoot,
+          SYMPHONY_RUNTIME_PROFILE: "implement",
           SYMPHONY_WORKFLOW_PATH: workflowPath,
           SYMPHONY_RENDERED_PROMPT: "Handle worker Codex issue.",
           SYMPHONY_RUN_ID: "run-worker-codex-transport-success",
@@ -732,6 +750,7 @@ lines.on("line", (line) => {
           WORKING_DIRECTORY: workspace,
           ...expectedCodexVisibleContext,
           WORKSPACE_RUNTIME_DIR: runtimeRoot,
+          SYMPHONY_RUNTIME_PROFILE: "implement",
           SYMPHONY_WORKFLOW_PATH: workflowPath,
           SYMPHONY_RENDERED_PROMPT: "Handle worker Codex issue.",
           SYMPHONY_RUN_ID: "run-worker-codex-transport-failure",
@@ -1520,7 +1539,7 @@ function runWorkerProcess(options: {
   return new Promise((resolveResult, reject) => {
     const child = spawn("node", ["packages/worker/dist/index.js"], {
       cwd: options.cwd,
-      env: options.env,
+      env: { SYMPHONY_RUNTIME_PROFILE: "default", ...options.env },
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";
