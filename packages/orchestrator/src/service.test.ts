@@ -12793,27 +12793,26 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     await service.runOnce();
     advanceToRetryDue();
     const queued = (await store.loadRun("run-1"))!;
-    fetchIssueStatesByIds.mockResolvedValue([
-      {
-        id: queued.issueSubjectId,
-        identifier: queued.issueIdentifier,
-        number: 1,
-        title: "Retry",
-        description: null,
-        state: "Todo",
-        labels: [],
-        blockedBy: [],
-        dispatchable: true,
-        repository: queued.repository,
-        tracker: {
-          adapter: "github-project",
-          itemId: "item-1",
-          bindingId: "project-123",
-        },
-        metadata: {},
+    const retryIssue = {
+      id: queued.issueSubjectId,
+      identifier: queued.issueIdentifier,
+      number: 1,
+      title: "Retry",
+      description: null,
+      state: "Todo",
+      labels: [],
+      blockedBy: [],
+      dispatchable: true,
+      repository: queued.repository,
+      tracker: {
+        adapter: "github-project",
+        itemId: "item-1",
+        bindingId: "project-123",
       },
-    ]);
-    return { ...fixture, killImpl, queued };
+      metadata: {},
+    };
+    fetchIssueStatesByIds.mockResolvedValue([retryIssue]);
+    return { ...fixture, killImpl, queued, retryIssue };
   }
 
   it.each([
@@ -12873,6 +12872,66 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         attempt: 1,
         status: "running",
         recovery: { runId: run.runId, dirtyFiles: ["partial.txt"] },
+      });
+    }
+  );
+
+  it.each(["Done", "Review"])(
+    "publishes a stopped retry before releasing it in %s",
+    async (state) => {
+      const {
+        service,
+        store,
+        projectConfig,
+        retryIssue,
+        fetchIssueStatesByIds,
+        spawnImpl,
+      } = await createDueRetryFixture(() => false);
+      await service.runOnce();
+      await service.shutdown();
+      spawnImpl.mockClear();
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      const run = (await store.loadRun(owner!.currentRunId!))!;
+      const workspace = (await store.loadIssueWorkspace(
+        run.projectId,
+        owner!.workspaceKey
+      ))!;
+      // Final sync can start after shutdown's own publication.
+      await store.saveIssueWorkspace({ ...workspace, gitSyncPending: true });
+      await store.saveRun({
+        ...run,
+        lastError: "git_transport_failed: rejected",
+      });
+      fetchIssueStatesByIds.mockResolvedValue([
+        { ...retryIssue, state, dispatchable: false },
+      ]);
+      const publishAssignedBranch = vi.fn(async () => {
+        expect((await store.loadRun(run.runId))?.processId).toBe(4105);
+        return {
+          ok: true as const,
+          result: {
+            branch: run.assignedBranch!,
+            pushed: true,
+            head: "abc123",
+            unpublishedWorktreeChanges: null,
+          },
+        };
+      });
+      const restarted = new OrchestratorService(store, projectConfig, {
+        fetchImpl: vi.fn().mockResolvedValue(createEmptyTrackerResponse()),
+        spawnImpl: spawnImpl as never,
+        publishAssignedBranch,
+        isProcessRunning: () => false,
+        now: () => new Date(Date.parse(run.updatedAt) + 1000),
+      });
+      await restarted.recover();
+      expect(publishAssignedBranch).toHaveBeenCalledOnce();
+      expect(spawnImpl).not.toHaveBeenCalled();
+      expect(
+        await store.loadIssueWorkspace(run.projectId, owner!.workspaceKey)
+      ).toMatchObject({
+        gitSyncPending: false,
+        status: state === "Done" ? "removed" : "active",
       });
     }
   );
