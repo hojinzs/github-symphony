@@ -9,6 +9,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { access, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
+  profileAuthEnvironmentNames,
+  withheldRuntimeEnvironmentNames,
   formatDeferredWorkflowHookPaths,
   normalizeLabels,
   formatWorkflowHookPathProblems,
@@ -66,7 +68,10 @@ import {
 } from "../github/gh-auth.js";
 import type { GlobalOptions } from "../index.js";
 import { resolveRuntimeRoot } from "../orchestrator-runtime.js";
-import { resolveManagedProjectEnvironment } from "../managed-project-environment.js";
+import {
+  resolveManagedProjectEnvironment,
+  resolveWorkflowEnvironment,
+} from "../managed-project-environment.js";
 import {
   buildProviderDeprecationDiagnostics,
   buildPriorityConfigDiagnostics,
@@ -2050,7 +2055,7 @@ export async function runDoctorDiagnostics(
           resolvedProjectConfig.projectConfig,
           runtimeRoot
         )
-      : process.env;
+      : resolveWorkflowEnvironment(parsedArgs.projectDir ?? process.cwd());
   const workflow = await checkWorkflow(
     process.cwd(),
     deps,
@@ -2167,11 +2172,13 @@ export async function runDoctorDiagnostics(
     );
   }
 
-  const hasProfiles =
+  const checkAllRuntimes =
     workflow.status === "pass" &&
-    Object.keys(workflow.workflow.runtimeProfiles).length > 0;
+    (Object.keys(workflow.workflow.runtimeProfiles).length > 0 ||
+      (workflow.workflow.runtime?.kind === "custom" &&
+        !!workflow.workflow.runtime.auth.env));
   if (workflow.status === "pass") {
-    if (hasProfiles) {
+    if (checkAllRuntimes) {
       const cwd = dirname(workflow.workflowPath);
       const parsed = workflow.workflow;
       checks.push(
@@ -2218,6 +2225,27 @@ export async function runDoctorDiagnostics(
             )
           );
         }
+      }
+    }
+    const profileNames = profileAuthEnvironmentNames(workflow.workflow);
+    for (const [profile, runtime] of Object.entries({
+      default: workflow.workflow.runtime,
+      ...workflow.workflow.runtimeProfiles,
+    })) {
+      const withheld = withheldRuntimeEnvironmentNames(
+        runtime,
+        profileNames,
+        workflowEnv
+      );
+      if (withheld.length) {
+        checks.push(
+          passCheck(
+            "runtime_profile",
+            "Runtime credential isolation",
+            `[${profile}] Withheld environment variables: ${withheld.join(", ")}.`,
+            { profile, withheld }
+          )
+        );
       }
     }
     for (const diagnostic of buildRuntimeDiagnostics(workflow.workflow)) {
@@ -2267,7 +2295,7 @@ export async function runDoctorDiagnostics(
           workflow.workflow,
           deps
         )),
-        ...(hasProfiles
+        ...(checkAllRuntimes
           ? []
           : [await checkRuntimeCommand(workflow.command, deps)]),
       ];
@@ -2279,7 +2307,7 @@ export async function runDoctorDiagnostics(
         return buildReport();
       }
       const report = buildReport();
-      if (hasProfiles && !report.ok) return report;
+      if (checkAllRuntimes && !report.ok) return report;
       return { ...report, nextStep: "project start --once" };
     }
 
@@ -2712,11 +2740,11 @@ export async function runDoctorDiagnostics(
   }
 
   if (workflow.status === "pass") {
-    if (!hasProfiles) {
+    if (!checkAllRuntimes) {
       checks.push(await checkRuntimeCommand(workflow.command, deps));
     }
 
-    if (!hasProfiles && isClaudeRuntimeCommand(workflow.command)) {
+    if (!checkAllRuntimes && isClaudeRuntimeCommand(workflow.command)) {
       const claudePreflight = await runClaudePreflight(
         {
           cwd: process.cwd(),
