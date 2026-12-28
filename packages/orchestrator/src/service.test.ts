@@ -242,8 +242,9 @@ describe("OrchestratorService", () => {
   it("guards worker signals by owner and process identity", async () => {
     const appendRunEvent = vi.fn().mockResolvedValue(undefined);
     const killImpl = vi.fn();
+    const saveRun = vi.fn().mockResolvedValue(undefined);
     const service = new OrchestratorService(
-      { appendRunEvent } as unknown as OrchestratorFsStore,
+      { appendRunEvent, saveRun } as unknown as OrchestratorFsStore,
       {} as OrchestratorProjectConfig,
       {
         ownerToken: "4102:instance-b",
@@ -261,7 +262,7 @@ describe("OrchestratorService", () => {
         signalRunProcess(
           run: OrchestratorRunRecord,
           signal: NodeJS.Signals
-        ): Promise<"signaled" | "not-running" | "protected">;
+        ): Promise<"signaled" | "not-running" | "protected" | "unsignaled">;
       }
     ).signalRunProcess.bind(service);
     const run = {
@@ -325,6 +326,7 @@ describe("OrchestratorService", () => {
 
     run.processIdentity = "worker-current";
     await expect(signalRunProcess(run, "SIGTERM")).resolves.toBe("signaled");
+    expect(saveRun).toHaveBeenCalledBefore(killImpl);
     expect(killImpl).toHaveBeenCalledWith(4101, "SIGTERM");
   });
 
@@ -406,8 +408,10 @@ describe("OrchestratorService", () => {
 
   it("recovers dead-owner and legacy runs without signalling a live foreign owner", async () => {
     const killImpl = vi.fn();
+    const saveRun = vi.fn().mockResolvedValue(undefined);
     const service = new OrchestratorService(
       {
+        saveRun,
         appendRunEvent: vi.fn().mockResolvedValue(undefined),
       } as unknown as OrchestratorFsStore,
       {} as OrchestratorProjectConfig,
@@ -424,7 +428,7 @@ describe("OrchestratorService", () => {
         signalRunProcess(
           run: OrchestratorRunRecord,
           signal: NodeJS.Signals
-        ): Promise<"signaled" | "not-running" | "protected">;
+        ): Promise<"signaled" | "not-running" | "protected" | "unsignaled">;
       }
     ).signalRunProcess.bind(service);
     const run = {
@@ -440,6 +444,7 @@ describe("OrchestratorService", () => {
     await expect(signalRunProcess(run, "SIGTERM")).resolves.toBe("signaled");
     run.ownerInstanceId = null;
     await expect(signalRunProcess(run, "SIGTERM")).resolves.toBe("signaled");
+    expect(saveRun).toHaveBeenCalledBefore(killImpl);
     expect(killImpl).toHaveBeenCalledTimes(2);
   });
 
@@ -7293,6 +7298,71 @@ Prefer focused changes.
       reserveShutdownRetry,
     };
   }
+
+  it("recovers a child after leader exit during daemon downtime", async () => {
+    const { service, restart, identity, clock, killImpl, store, members } =
+      await oldWorkerFixture();
+    await service.runOnce();
+    expect((await store.loadAllRuns())[0]?.workerGroupMembers).toEqual(
+      members()
+    );
+    const save = vi.spyOn(store, "saveRun");
+    await service.runOnce();
+    expect(save).not.toHaveBeenCalled();
+    identity.mockReturnValue(null);
+    await restart("1001:new").recover();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGTERM");
+    clock.now += 10000;
+    await restart("1002:new").recover();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
+  });
+
+  it("shows an unverified group after daemon downtime without signaling", async () => {
+    const { restart, identity, clock, killImpl, spawnImpl } =
+      await oldWorkerFixture();
+    identity.mockReturnValue(null);
+    clock.now += 310000;
+    const waiting = await restart("1001:new").runOnce();
+    expect(waiting.warnings).toContainEqual(
+      expect.stringContaining("waiting for the old worker")
+    );
+    expect(killImpl).not.toHaveBeenCalled();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it("persists the stop and children before delivering TERM", async () => {
+    const { service, issue, store, killImpl, members } =
+      await oldWorkerFixture();
+    const save = store.saveRun.bind(store);
+    let persisted = false;
+    vi.spyOn(store, "saveRun").mockImplementation(async (record) => {
+      await save(record);
+      if (
+        record.workerStop &&
+        record.workerGroupMembers?.[0]?.pid === members()[0]?.pid
+      )
+        persisted = true;
+    });
+    const observed: boolean[] = [];
+    killImpl.mockImplementation(() => observed.push(persisted));
+    issue.state = "Review";
+    await service.runOnce();
+    expect(observed).toEqual([true]);
+  });
+
+  it("retains a late child observed at leader exit after TERM", async () => {
+    const { service, restart, worker, identity, clock, killImpl, members } =
+      await oldWorkerFixture();
+    clock.now += 310000;
+    await service.runOnce();
+    identity.mockReturnValue(null);
+    members.mockReturnValue([{ pid: 4313, identity: "linux:boot:101" }]);
+    worker.emit("exit", null, "SIGTERM");
+    await service.runOnce();
+    clock.now += 10000;
+    await restart().recover();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
+  });
 
   it("holds a stalled worker through escalation before retrying", async () => {
     const { service, restart, clock, spawnImpl, killImpl, store } =

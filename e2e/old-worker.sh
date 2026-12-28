@@ -14,7 +14,7 @@ mkdir /tmp/bin
 printf '#!/bin/sh\nexit 1\n' >/tmp/bin/ps
 chmod +x /tmp/bin/ps
 export PATH="/tmp/bin:$PATH"
-if [[ ${ORPHAN_AGENT:-0} == 1 ]]; then
+if [[ ${ORPHAN_AGENT:-0} != 0 ]]; then
   cat >/tmp/worker.sh <<'WORKER'
 #!/bin/bash
 (
@@ -38,7 +38,7 @@ done
 [[ "$pid" =~ ^[1-9][0-9]*$ ]]
 echo "reached: checking Linux worker identity without ps"
 jq -e '.processIdentity | startswith("linux:")' "$run"
-if [[ ${ORPHAN_AGENT:-0} == 1 ]]; then
+if [[ ${ORPHAN_AGENT:-0} != 0 ]]; then
   for _ in {1..40}; do
     [[ -s /tmp/agent.pid ]] && break
     sleep 0.1
@@ -48,15 +48,40 @@ if [[ ${ORPHAN_AGENT:-0} == 1 ]]; then
 else
   kill -STOP "$pid"
 fi
-sed -i 's/"Ready"/"Review"/' /tmp/issues.json
-for _ in {1..40}; do
-  if jq -e '.status == "suppressed"' "$run" >/dev/null; then break; fi
-  sleep 0.2
-done
-jq -e '.status == "suppressed"' "$run"
-sed -i 's/"Review"/"Ready"/' /tmp/issues.json
+if [[ ${ORPHAN_AGENT:-0} == downtime ]]; then
+  for _ in {1..60}; do
+    if jq -e --argjson pid "$pid" 'any(.workerGroupMembers[]?; .pid == $pid)' "$run" >/dev/null; then break; fi
+    sleep 0.2
+  done
+  echo "reached: checking child identity before daemon loss"
+  jq -e --argjson pid "$pid" 'any(.workerGroupMembers[]?; .pid == $pid)' "$run"
+  kill -KILL "$daemon"
+  wait "$daemon" || true
+  kill -KILL "$leader"
+  for _ in {1..40}; do
+    if ! kill -0 "$leader" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  if kill -0 "$leader" 2>/dev/null; then exit 1; fi
+  "${cli[@]}" start >> /tmp/daemon.log 2>&1 &
+  daemon=$!
+  for _ in {1..60}; do
+    if jq -e '.workerStop.requestedAt' "$run" >/dev/null; then break; fi
+    sleep 0.2
+  done
+  echo "reached: checking stop after daemon restart"
+  jq -e '.workerStop.requestedAt' "$run"
+else
+  sed -i 's/"Ready"/"Review"/' /tmp/issues.json
+  for _ in {1..40}; do
+    if jq -e '.status == "suppressed"' "$run" >/dev/null; then break; fi
+    sleep 0.2
+  done
+  jq -e '.status == "suppressed"' "$run"
+  sed -i 's/"Review"/"Ready"/' /tmp/issues.json
+fi
 sleep 2
-if [[ ${ORPHAN_AGENT:-0} == 1 ]]; then
+if [[ ${ORPHAN_AGENT:-0} != 0 ]]; then
   echo "reached: checking leader exit before group escalation"
   if kill -0 "$leader" 2>/dev/null; then exit 1; fi
 fi

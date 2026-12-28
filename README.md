@@ -72,7 +72,8 @@ If a worker is still exiting, `project status` names the waiting issue. The
 worker keeps its workspace and concurrency slots until its process group exits,
 even after a stall timeout or when only the agent remains. After ten seconds,
 the daemon can force the group to stop if the original worker or a recorded
-child still matches its process identity.
+child still matches its process identity. If the daemon missed the worker’s
+exit and cannot verify a surviving child, it shows the wait without signaling.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree

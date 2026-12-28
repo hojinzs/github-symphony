@@ -534,7 +534,7 @@ shows the issue and PID of any old worker still exiting. Its workspace and
 concurrency slots stay reserved, including during stall recovery. After ten
 seconds, the next poll sends SIGKILL to the group if the leader still matches
 its recorded identity. If the leader died before or after SIGTERM, a child
-recorded at leader exit or stop time must still match both its process ID and
+recorded during polling, at leader exit or at stop time must still match both its process ID and
 start identity in that group. A live foreign owner or an unverifiable live
 leader prevents escalation.
 

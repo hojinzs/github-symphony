@@ -293,8 +293,11 @@ the tracker adapter:
   to shutdown retry or completion time for older records. Before SIGKILL,
   reconciliation checks group liveness, owner protection and the leader’s
   start identity. Linux uses boot ID and start ticks from procfs when available.
-  Existing ps records retain their format. At leader exit or before SIGTERM,
-  the daemon saves child PIDs and start identities from the detached group.
+  Existing ps records retain their format. While the leader matches, polls
+  persist changes to child PIDs and start identities in the detached group.
+  The daemon saves the stop time and children before SIGTERM, then merges
+  children observed at leader exit. An unverifiable group after daemon loss
+  stays visible as waiting without receiving a signal.
   After leader exit, escalation requires a direct probe confirming its absence
   and a matching saved member in the same group. A prior stop flag alone
   cannot authorize a signal after a restart.

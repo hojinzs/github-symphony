@@ -1516,7 +1516,7 @@ export class OrchestratorService {
           if (
             !this.activeWorkerPids.has(pid) ||
             !(run
-              ? this.requestWorkerStop(run)
+              ? await this.requestWorkerStop(run)
               : this.sendSignal(pid, "SIGTERM"))
           )
             continue;
@@ -1528,7 +1528,6 @@ export class OrchestratorService {
             run.workerExitCode != null ||
             run.workerExitSignal != null
           ) {
-            if (run?.workerStop) await this.saveLifecycleRun(run);
             continue;
           }
           const now = this.now().toISOString();
@@ -1562,7 +1561,7 @@ export class OrchestratorService {
         }
 
         const run = stopping.get(pid);
-        if (run) this.signalVerifiedWorker(run, "SIGKILL");
+        if (run) this.killVerifiedWorker(run);
         this.retireWorkerPid(pid);
       }
     })().finally(() => telemetryShutdown);
@@ -2895,7 +2894,10 @@ export class OrchestratorService {
           ...allTenantRuns
             .filter(
               (run) =>
-                (run.status !== "running" || run.workerStop) && run.processId
+                (run.status !== "running" ||
+                  run.workerStop ||
+                  stoppingWorkers.some((old) => old.runId === run.runId)) &&
+                run.processId
             )
             .map(
               (run) =>
@@ -4391,9 +4393,8 @@ export class OrchestratorService {
       code: number | null,
       signal: NodeJS.Signals | null
     ) => {
-      if (child.pid && !this.isProcessRunning(child.pid)) {
-        this.retireWorkerPid(child.pid);
-      }
+      const groupAlive = child.pid && this.isProcessRunning(child.pid);
+      if (child.pid && !groupAlive) this.retireWorkerPid(child.pid);
       if (exitRecorded) return;
       exitRecorded = true;
       this.logVerbose(
@@ -4403,9 +4404,7 @@ export class OrchestratorService {
       // A polling tick may already own the serialization slot; it must still
       // classify this completed process as abnormal rather than hot-retrying it.
       const members =
-        child.pid && this.activeWorkerPids.has(child.pid)
-          ? this.groupMembers(child.pid)
-          : undefined;
+        child.pid && groupAlive ? this.groupMembers(child.pid) : undefined;
       this.workerExitResults.set(runId, { code, signal, members });
       void this.runSerialized(() =>
         this.recordWorkerExit(runId, code, signal)
@@ -4599,7 +4598,7 @@ export class OrchestratorService {
           );
         } else {
           this.writeStderr(
-            `[orchestrator] stuck worker detected for ${run.runId} (elapsed ${elapsedSeconds}s > ${timeoutSeconds}s) — sending SIGTERM`
+            `[orchestrator] stuck worker detected for ${run.runId} (elapsed ${elapsedSeconds}s > ${timeoutSeconds}s)`
           );
         }
         if (this.isRunProtectedByLiveOwner(run)) {
@@ -4617,12 +4616,40 @@ export class OrchestratorService {
           return { issueRecords, recovered: false };
         }
       } else {
-        const runningRecord: OrchestratorRunRecord = {
-          ...run,
-          status: "running",
-          updatedAt: now.toISOString(),
-        };
-        await this.saveLifecycleRun(runningRecord);
+        const previousMembers = run.workerGroupMembers;
+        // A replacement daemon may never see the leader exit. Snapshot
+        // children only while the original leader can vouch for the group.
+        if (
+          run.processId &&
+          run.processIdentity &&
+          !this.isRunProtectedByLiveOwner(run) &&
+          this.resolveProcessIdentity(run.processId, run.processIdentity) ===
+            run.processIdentity
+        ) {
+          const members = this.groupMembers(run.processId).sort(
+            (a, b) => a.pid - b.pid
+          );
+          const saved = run.workerGroupMembers ?? [];
+          if (
+            members.length !== saved.length ||
+            members.some(
+              (member, i) =>
+                member.pid !== saved[i]?.pid ||
+                member.identity !== saved[i]?.identity
+            )
+          ) {
+            run.workerGroupMembers = members;
+          }
+        }
+        // Stderr can report fresh activity between polls.
+        if (
+          previousMembers !== run.workerGroupMembers ||
+          (parseTimestampMs(run.lastEventAt) ?? 0) >
+            (parseTimestampMs(run.updatedAt) ?? 0)
+        ) {
+          run.updatedAt = now.toISOString();
+          await this.saveLifecycleRun(run);
+        }
         issueRecords = upsertIssueOrchestration(issueRecords, {
           issueId: run.issueId,
           identifier: run.issueIdentifier,
@@ -6222,7 +6249,7 @@ export class OrchestratorService {
     workerExitSignal: NodeJS.Signals | null
   ): Promise<void> {
     const run = await this.store.loadRun(runId, this.projectConfig.projectId);
-    if (!run || run.status !== "running") {
+    if (!run || (run.status !== "running" && !run.workerStop)) {
       this.workerExitResults.delete(runId);
       return;
     }
@@ -6230,8 +6257,7 @@ export class OrchestratorService {
       ...run,
       workerExitCode,
       workerExitSignal,
-      workerGroupMembers:
-        run.workerGroupMembers ?? this.workerExitResults.get(runId)?.members,
+      workerGroupMembers: this.observedMembers(run),
       updatedAt: this.now().toISOString(),
     });
     this.workerExitResults.delete(runId);
@@ -7483,16 +7509,27 @@ export class OrchestratorService {
           !run.ownerInstanceId ||
           run.ownerInstanceId === this.ownerToken ||
           parseOwnerProcessId(run.ownerInstanceId) === null ||
+          !run.processIdentity ||
+          this.isRunProtectedByLiveOwner(run) ||
+          !this.isRunProcessRunning(run)
+        )
+          continue;
+        const finished =
           run.workerExitCode != null ||
           run.workerExitSignal != null ||
           run.runPhase === "failed" ||
-          run.runPhase === "succeeded" ||
-          !this.signalVerifiedWorker(run, "SIGTERM")
+          run.runPhase === "succeeded";
+        if (
+          finished &&
+          this.resolveProcessIdentity(run.processId, run.processIdentity) !==
+            null
         )
           continue;
-        run.status = "retrying";
-        run.nextRetryAt = run.updatedAt = now.toISOString();
-        await this.saveLifecycleRun(run);
+        if ((await this.requestWorkerStop(run)) && !finished) {
+          run.status = "retrying";
+          run.nextRetryAt = run.updatedAt = now.toISOString();
+          await this.saveLifecycleRun(run);
+        }
       }
       if (!this.isRunProcessRunning(run)) {
         // Stopped retries need the normal hook/publication path below.
@@ -7513,7 +7550,7 @@ export class OrchestratorService {
         stoppedAt !== null &&
         now.getTime() - stoppedAt >= WORKER_STOP_GRACE_MS
       ) {
-        this.signalVerifiedWorker(run, "SIGKILL");
+        this.killVerifiedWorker(run);
       }
     }
     return stoppingWorkers;
@@ -7525,9 +7562,18 @@ export class OrchestratorService {
     );
   }
 
+  private observedMembers(run: OrchestratorRunRecord) {
+    const exited = this.workerExitResults.get(run.runId)?.members;
+    if (!exited?.length) return run.workerGroupMembers;
+    const members = new Map(
+      run.workerGroupMembers?.map((member) => [member.pid, member])
+    );
+    for (const member of exited) members.set(member.pid, member);
+    return [...members.values()];
+  }
+
   private hasSurvivingMember(run: OrchestratorRunRecord, pid: number): boolean {
-    const saved =
-      run.workerGroupMembers ?? this.workerExitResults.get(run.runId)?.members;
+    const saved = this.observedMembers(run);
     if (
       !saved?.length ||
       (this.dependencies.isDirectProcessRunning ?? isDirectProcessRunning)(pid)
@@ -7541,61 +7587,52 @@ export class OrchestratorService {
     );
   }
 
-  private requestWorkerStop(
-    run: OrchestratorRunRecord,
-    requireIdentity = false
-  ): boolean {
-    const pid = run.processId;
-    if (!pid) return false;
-    const identity =
-      run.processIdentity &&
-      this.resolveProcessIdentity(pid, run.processIdentity);
-    if (identity && identity !== run.processIdentity) return false;
-    if (
-      !identity &&
-      (requireIdentity || run.processIdentity) &&
-      !this.hasSurvivingMember(run, pid)
-    )
-      return false;
-    // Capture children before TERM can remove the leader. Never adopt a
-    // fresh group based solely on a previously verified stop or numeric PID.
-    if (identity) run.workerGroupMembers = this.groupMembers(pid);
-    else
-      run.workerGroupMembers ??= this.workerExitResults.get(run.runId)?.members;
-    if (!this.sendSignal(pid, "SIGTERM")) return false;
-    run.workerStop ??= {
-      requestedAt: this.now().toISOString(),
-    };
-    return true;
+  private matchesWorker(run: OrchestratorRunRecord, pid: number): boolean {
+    if (!run.processIdentity) return false;
+    const identity = this.resolveProcessIdentity(pid, run.processIdentity);
+    return identity === null
+      ? this.hasSurvivingMember(run, pid)
+      : identity === run.processIdentity;
   }
 
-  private signalVerifiedWorker(
-    run: OrchestratorRunRecord,
-    signal: "SIGTERM" | "SIGKILL"
-  ): boolean {
+  private async requestWorkerStop(
+    run: OrchestratorRunRecord
+  ): Promise<boolean> {
+    const pid = run.processId;
+    if (!pid) return false;
+    if (run.processIdentity) {
+      const current = this.groupMembers(pid);
+      const identity = this.resolveProcessIdentity(pid, run.processIdentity);
+      if (identity === run.processIdentity) {
+        if (current.length) run.workerGroupMembers = current;
+      } else if (identity !== null || !this.hasSurvivingMember(run, pid)) {
+        return false;
+      }
+      run.workerGroupMembers = this.observedMembers(run);
+    }
+    // Make the grace deadline durable before TERM can remove the leader.
+    run.workerStop ??= { requestedAt: this.now().toISOString() };
+    await this.saveLifecycleRun(run);
+    if (run.processIdentity && !this.matchesWorker(run, pid)) return false;
+    return this.sendSignal(pid, "SIGTERM");
+  }
+
+  private killVerifiedWorker(run: OrchestratorRunRecord): boolean {
     const pid = run.processId;
     if (
       !pid ||
-      !run.processIdentity ||
       this.isRunProtectedByLiveOwner(run) ||
-      !this.isProcessRunning(pid)
+      !this.isProcessRunning(pid) ||
+      !this.matchesWorker(run, pid)
     )
       return false;
-    if (signal === "SIGTERM") return this.requestWorkerStop(run, true);
-    const identity = this.resolveProcessIdentity(pid, run.processIdentity);
-    if (
-      identity === null
-        ? !this.hasSurvivingMember(run, pid)
-        : identity !== run.processIdentity
-    )
-      return false;
-    return this.sendSignal(pid, signal);
+    return this.sendSignal(pid, "SIGKILL");
   }
 
   private async signalRunProcess(
     run: OrchestratorRunRecord,
     signal: NodeJS.Signals
-  ): Promise<"signaled" | "not-running" | "protected"> {
+  ): Promise<"signaled" | "not-running" | "protected" | "unsignaled"> {
     if (this.isRunProtectedByLiveOwner(run)) {
       await this.recordOwnershipSkip(run, "signal");
       return "protected";
@@ -7603,8 +7640,11 @@ export class OrchestratorService {
     if (!this.isRunProcessRunning(run)) {
       return "not-running";
     }
-    if (signal === "SIGTERM") this.requestWorkerStop(run);
-    else this.sendSignal(run.processId!, signal);
+    const sent =
+      signal === "SIGTERM"
+        ? await this.requestWorkerStop(run)
+        : this.sendSignal(run.processId!, signal);
+    if (!sent) return "unsignaled";
     this.retireWorkerPid(run.processId);
     return "signaled";
   }
