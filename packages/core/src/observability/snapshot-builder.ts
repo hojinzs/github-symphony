@@ -19,6 +19,7 @@ import type { IssueWorkspaceRecord } from "../domain/issue.js";
 export type SnapshotInput = {
   project: OrchestratorProjectConfig;
   activeRuns: OrchestratorRunRecord[];
+  heldIssues?: ProjectStatusSnapshot["heldIssues"];
   allRuns?: OrchestratorRunRecord[];
   summary: {
     dispatched: number;
@@ -63,9 +64,30 @@ export function buildProjectSnapshot(
     workflowResolution,
     workflowSourceIdentity,
   } = input;
-  const cumulativeTokenUsageByIssue = aggregateTokenUsageByIssue(
-    allRuns ?? activeRuns
+  const runs = allRuns ?? activeRuns;
+  const cumulativeTokenUsageByIssue = aggregateTokenUsageBy(
+    runs,
+    (run) => run.issueId
   );
+  const workflow = workflowResolution?.workflow;
+  const limits = new Map(
+    Object.entries(workflow?.agent.maxConcurrentAgentsByRuntime ?? {})
+  );
+  const counts = new Map<string, number>();
+  for (const profile of [
+    "default",
+    ...Object.keys(workflow?.runtimeProfiles ?? {}),
+    ...limits.keys(),
+  ]) {
+    counts.set(profile, 0);
+  }
+  for (const run of activeRuns) {
+    const profile = run.runtimeProfile ?? "default";
+    counts.set(
+      profile,
+      (counts.get(profile) ?? 0) + (run.status === "running" ? 1 : 0)
+    );
+  }
 
   return {
     repository: project.repository,
@@ -97,8 +119,21 @@ export function buildProjectSnapshot(
       skipped: summary.skipped ?? 0,
       activeRuns: activeRuns.length,
     },
+    runtimeSlots: Object.fromEntries(
+      Array.from(counts, ([profile, running]) => [
+        profile,
+        { running, limit: limits.get(profile) ?? null },
+      ])
+    ),
+    heldIssues: input.heldIssues ?? [],
+    tokenTotalsByModel: Object.fromEntries(
+      aggregateTokenUsageBy(runs, (run) => run.model ?? "unknown")
+    ),
     activeRuns: activeRuns.map((run) => ({
       runId: run.runId,
+      runtimeProfile: run.runtimeProfile ?? "default",
+      runtimeKind: run.runtimeKind ?? null,
+      model: run.model ?? null,
       issueIdentifier: run.issueIdentifier,
       issueUrl: run.issueUrl ?? null,
       issueWorkspaceKey: run.issueWorkspaceKey ?? null,
@@ -151,7 +186,7 @@ export function buildProjectSnapshot(
       issueWorkspaces ?? []
     ),
     lastError,
-    codexTotals: aggregateTokenUsage(allRuns ?? activeRuns, lastTickAt),
+    codexTotals: aggregateTokenUsage(runs, lastTickAt),
     rateLimits: rateLimits ?? null,
     ...(effectivePollIntervalMs === undefined
       ? {}
@@ -267,8 +302,9 @@ function findRecoveryWorkspaceRecord(
   );
 }
 
-function aggregateTokenUsageByIssue(
-  runs: OrchestratorRunRecord[]
+function aggregateTokenUsageBy(
+  runs: OrchestratorRunRecord[],
+  keyFor: (run: OrchestratorRunRecord) => string
 ): Map<string, NonNullable<OrchestratorRunRecord["tokenUsage"]>> {
   const totals = new Map<
     string,
@@ -280,7 +316,8 @@ function aggregateTokenUsageByIssue(
       continue;
     }
 
-    const current = totals.get(run.issueId) ?? {
+    const key = keyFor(run);
+    const current = totals.get(key) ?? {
       inputTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
@@ -288,7 +325,7 @@ function aggregateTokenUsageByIssue(
     current.inputTokens += run.tokenUsage.inputTokens;
     current.outputTokens += run.tokenUsage.outputTokens;
     current.totalTokens += run.tokenUsage.totalTokens;
-    totals.set(run.issueId, current);
+    totals.set(key, current);
   }
 
   return totals;

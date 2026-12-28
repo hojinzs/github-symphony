@@ -1473,23 +1473,49 @@ export class OrchestratorService {
       this.cancelPendingSleep();
 
       const workerPids = [...this.activeWorkerPids];
-      const runsByPid = new Map(
-        (await this.store.loadRuns({ projectId: this.projectConfig.projectId }))
-          .filter(
-            (run) =>
-              run.processId !== null && workerPids.includes(run.processId)
-          )
-          .map((run) => [run.processId!, run])
-      );
-      for (const pid of workerPids) {
-        const run = runsByPid.get(pid);
-        if (run) await this.publishAssignedBranchForRun(run);
-        this.sendSignal(pid, "SIGTERM");
-      }
-
       if (workerPids.length === 0) {
+        // An independent exit may already have retired its PID.
+        if (this.workerExitResults.size) await this.reconcilePromise;
         return;
       }
+
+      await this.runSerialized(async () => {
+        const runs = await this.store.loadRuns({
+          projectId: this.projectConfig.projectId,
+        });
+        for (const pid of workerPids) {
+          const run = runs.find(
+            (candidate) =>
+              candidate.processId === pid && candidate.status === "running"
+          );
+          if (run) await this.publishAssignedBranchForRun(run);
+          const exitedBeforeStop = run && this.workerExitResults.has(run.runId);
+          // Publication can outlive the worker. Only reserve a retry for
+          // a process we actually signalled, never an earlier failure.
+          if (
+            !this.activeWorkerPids.has(pid) ||
+            !this.sendSignal(pid, "SIGTERM")
+          )
+            continue;
+          if (
+            !run ||
+            run.runPhase === "failed" ||
+            run.runPhase === "succeeded" ||
+            exitedBeforeStop ||
+            run.workerExitCode != null ||
+            run.workerExitSignal != null
+          )
+            continue;
+          const now = this.now().toISOString();
+          await this.saveLifecycleRun({
+            ...run,
+            status: "retrying",
+            nextRetryAt: now,
+            updatedAt: now,
+          });
+        }
+      });
+      if (this.workerExitResults.size) await this.reconcilePromise;
 
       let waitedMs = 0;
       while (this.activeWorkerPids.size > 0 && waitedMs < 10_000) {
@@ -2191,11 +2217,13 @@ export class OrchestratorService {
         ) {
           continue;
         }
-        const failureRetryRearmed = this.isFailureRetryRearmedIssue(
-          issue,
-          existingIssueRecord ?? null,
-          latestRun
-        );
+        const failureRetryRearmed =
+          !existingIssueRecord?.retryEntry &&
+          this.isFailureRetryRearmedIssue(
+            issue,
+            existingIssueRecord ?? null,
+            latestRun
+          );
         issueRecords = upsertIssueOrchestration(issueRecords, {
           issueId: issue.id,
           identifier: issue.identifier,
@@ -2211,13 +2239,11 @@ export class OrchestratorService {
             ? null
             : (existingIssueRecord?.failureRetrySuppressedState ?? null),
           currentRunId: null,
-          retryEntry: null,
+          retryEntry: existingIssueRecord?.retryEntry ?? null,
           updatedAt: now.toISOString(),
         });
-        await this.store.saveProjectIssueOrchestrations(
-          tenant.projectId,
-          issueRecords
-        );
+        // Keep the previous durable state until preparation succeeds. A
+        // daemon stopped in before_run must not leave an ownerless claim.
         let run: OrchestratorRunRecord;
         let preparedRun: OrchestratorRunRecord | null = null;
         try {
@@ -2233,6 +2259,8 @@ export class OrchestratorService {
                 : undefined,
             recovery: recoveryContext,
             onPrepared: async (candidate) => {
+              if (this.shuttingDown)
+                throw new Error("Dispatch interrupted by shutdown");
               preparedRun = candidate;
               issueRecords = upsertIssueOrchestration(issueRecords, {
                 issueId: candidate.issueId,
@@ -2244,7 +2272,16 @@ export class OrchestratorService {
                 retryEntry: null,
                 updatedAt: now.toISOString(),
               });
-              await this.saveLifecycleRun(candidate);
+              const reservation = existingIssueRecord?.retryEntry;
+              await this.saveLifecycleRun({
+                ...candidate,
+                status: "retrying",
+                startedAt: null,
+                nextRetryAt: reservation?.dueAt ?? now.toISOString(),
+                retryKind:
+                  candidate.retryKind ??
+                  (reservation?.error ? "failure" : "continuation"),
+              });
               await this.store.saveProjectIssueOrchestrations(
                 tenant.projectId,
                 issueRecords
@@ -2252,6 +2289,16 @@ export class OrchestratorService {
             },
           });
         } catch (error) {
+          if (this.shuttingDown) {
+            if (!preparedRun && !existingIssueRecord?.retryEntry) {
+              issueRecords = releaseIssueOrchestration(
+                issueRecords,
+                issue.id,
+                now
+              );
+            }
+            break;
+          }
           if (error instanceof WorkerCredentialMissingError) {
             dispatchWarnings.push(error.warning);
             skipped += 1;
@@ -2760,6 +2807,16 @@ export class OrchestratorService {
       buildProjectSnapshot({
         project: tenant,
         activeRuns: latestRuns,
+        heldIssues: issueRecords.flatMap((record) =>
+          record.holdReason
+            ? [
+                {
+                  issueIdentifier: record.identifier,
+                  reason: record.holdReason,
+                },
+              ]
+            : []
+        ),
         allRuns: allTenantRuns,
         summary: { dispatched, suppressed, recovered, skipped },
         lastTickAt: now.toISOString(),
@@ -3869,8 +3926,12 @@ export class OrchestratorService {
       workflowForPopulate.workflow,
       issue.state
     );
-    const runtimeProfile = profile?.profileId ?? "default";
     const runtime = profile?.runtime ?? null;
+    const dispatchRuntime = {
+      runtimeProfile: profile?.profileId ?? "default",
+      runtimeKind: runtime?.kind ?? "codex-app-server",
+      model: runtime?.model ?? null,
+    } as const;
     const agentCommand = resolveWorkflowRuntimeCommand(
       runtime,
       workflowForPopulate.workflow.codex
@@ -4071,7 +4132,9 @@ export class OrchestratorService {
         ...workerCredentials,
         SYMPHONY_RENDERED_PROMPT: renderedPrompt,
         SYMPHONY_WORKFLOW_PATH: workflow.workflowPath ?? "",
-        SYMPHONY_RUNTIME_PROFILE: runtimeProfile,
+        SYMPHONY_RUNTIME_PROFILE: dispatchRuntime.runtimeProfile,
+        SYMPHONY_RUNTIME_KIND: dispatchRuntime.runtimeKind,
+        SYMPHONY_RUNTIME_MODEL: dispatchRuntime.model ?? "",
         SYMPHONY_AGENT_COMMAND: agentCommand,
         SYMPHONY_APPROVAL_POLICY: workflow.workflow.codex.approvalPolicy ?? "",
         SYMPHONY_THREAD_SANDBOX: workflow.workflow.codex.threadSandbox ?? "",
@@ -4122,9 +4185,7 @@ export class OrchestratorService {
       issueState: issue.state,
       issueUpdatedAt: issue.updatedAt,
       repository: issue.repository,
-      runtimeProfile,
-      runtimeKind: runtime?.kind ?? "codex-app-server",
-      model: runtime?.model ?? null,
+      ...dispatchRuntime,
       status: "running",
       attempt: options.attempt ?? 1,
       processId,
@@ -4185,6 +4246,7 @@ export class OrchestratorService {
     // lease. This also leaves a recoverable preparing record if the daemon
     // exits between preparation and process spawn.
     await options.onPrepared?.(buildRunRecord(null));
+    if (this.shuttingDown) throw new Error("Dispatch interrupted by shutdown");
     mkdirSync(runDir, { recursive: true });
     const workerLogStream = (
       this.dependencies.createWriteStreamImpl ?? createWriteStream
@@ -4251,21 +4313,18 @@ export class OrchestratorService {
         handleWorkerStderrChunk(chunk);
       }
     };
-    const completeWorkerStderrFinalization = (
+    // A child can exit while its descendants still hold stderr open.
+    // Record the leader result immediately but keep live groups signalable.
+    let exitRecorded = false;
+    const observeExit = (
       code: number | null,
       signal: NodeJS.Signals | null
     ) => {
-      if (workerExited) {
-        return;
-      }
-      workerExited = true;
-      workerStderrFinalizing = false;
-      child.stderr?.removeListener("data", handleWorkerStderrChunk);
-      this.flushWorkerStderrBuffer(runId);
-      workerLogStream.end();
-      if (child.pid) {
+      if (child.pid && !this.isProcessRunning(child.pid)) {
         this.retireWorkerPid(child.pid);
       }
+      if (exitRecorded) return;
+      exitRecorded = true;
       this.logVerbose(
         `[worker-exited] ${runId} (code=${code ?? "null"}, signal=${signal ?? "null"})`
       );
@@ -4282,6 +4341,21 @@ export class OrchestratorService {
           `[orchestrator] failed to record worker exit for ${runId}: ${message}`
         );
       });
+    };
+    child.on?.("exit", observeExit);
+    const completeWorkerStderrFinalization = (
+      code: number | null,
+      signal: NodeJS.Signals | null
+    ) => {
+      if (workerExited) {
+        return;
+      }
+      workerExited = true;
+      workerStderrFinalizing = false;
+      child.stderr?.removeListener("data", handleWorkerStderrChunk);
+      this.flushWorkerStderrBuffer(runId);
+      workerLogStream.end();
+      observeExit(code, signal);
     };
     const finalizeWorkerStderr = (
       code: number | null,
@@ -4408,6 +4482,11 @@ export class OrchestratorService {
     }
 
     if (this.isRunProcessRunning(run)) {
+      // A stop reservation still owns the workspace until the group exits.
+      // Keep it retryable even if another daemon starts during SIGTERM.
+      if (run.status === "retrying") {
+        return { issueRecords, recovered: false };
+      }
       const retryPolicy = await this.loadRetryPolicy(
         tenant,
         run.repository,
@@ -4485,6 +4564,25 @@ export class OrchestratorService {
     }
     if (run.processId) {
       this.retireWorkerPid(run.processId);
+      // Only a stopped retry still carries a PID. Finalize it before any
+      // retry deferral, then persist the cleared PID with the recovery note.
+      if (run.status === "retrying") {
+        // Include hook commits in the final push, even for inactive issues.
+        await this.runAfterRunHook(tenant, run);
+        // Keep the PID until publication completes so recovery can retry it.
+        await this.publishAssignedBranchForRun(run);
+        run = (await this.store.loadRun(run.runId, run.projectId)) ?? run;
+        run = {
+          ...run,
+          processId: null,
+          recovery: await this.classifyIncompleteTurnDirtyWorkspace(
+            tenant,
+            run,
+            now
+          ),
+        };
+        await this.saveLifecycleRun(run);
+      }
     }
 
     // Older dispatchers stamped preparation before spawning the worker.
@@ -5122,7 +5220,6 @@ export class OrchestratorService {
         if (
           current.status === "retrying" &&
           current.nextRetryAt &&
-          current.runPhase === "preparing_workspace" &&
           issueRecord.state === "running"
         ) {
           selectedIssueRecords = upsertIssueOrchestration(
@@ -6516,7 +6613,7 @@ export class OrchestratorService {
       ...restarted,
       attempt: run.attempt,
       retryKind: run.retryKind ?? "recovery",
-      issueWorkspaceKey: run.issueWorkspaceKey,
+      issueWorkspaceKey: run.issueWorkspaceKey ?? restarted.issueWorkspaceKey,
       threadId: null,
       cumulativeTurnCount: resolvePersistedCumulativeTurnCount(run),
       lastTurnSummary: run.lastTurnSummary ?? null,
@@ -7269,7 +7366,7 @@ export class OrchestratorService {
     );
   }
 
-  private sendSignal(processId: number, signal: NodeJS.Signals): void {
+  private sendSignal(processId: number, signal: NodeJS.Signals): boolean {
     try {
       const kill = this.dependencies.killImpl;
       if (kill) {
@@ -7281,8 +7378,10 @@ export class OrchestratorService {
         // receive the signal even if bash has already exited.
         process.kill(-processId, signal);
       }
+      return true;
     } catch {
       this.retireWorkerPid(processId);
+      return false;
     }
   }
 

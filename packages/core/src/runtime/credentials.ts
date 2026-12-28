@@ -3,8 +3,15 @@ import type {
   WorkflowRuntimeConfig,
 } from "../workflow/config.js";
 
-const CODEX_ENV_KEYS = [
+// These API keys remain reserved even for custom runtimes that inherit the environment.
+export const RESERVED_AGENT_API_KEYS = [
   "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+] as const;
+const [openAiKey, anthropicKey] = RESERVED_AGENT_API_KEYS;
+
+const CODEX_ENV_KEYS = [
+  openAiKey,
   "OPENAI_BASE_URL",
   "OPENAI_ORG_ID",
   "OPENAI_PROJECT",
@@ -35,7 +42,7 @@ function pickRuntimeEnv(
 }
 
 const CLAUDE_ENV_KEYS = [
-  "ANTHROPIC_API_KEY",
+  anthropicKey,
   "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "AWS_BEARER_TOKEN_BEDROCK",
@@ -61,18 +68,41 @@ export function runtimeAuthEnvironmentNames(
   return names;
 }
 
+type RuntimeProfiles = Partial<
+  Pick<
+    WorkflowDefinition,
+    "runtime" | "runtimeProfiles" | "defaultRuntimeAuthNames"
+  >
+>;
+
+/** Preserve the declaring profile for diagnostics, even after runtime selection. */
+export function profileAuthEnvironmentOwners(
+  workflow: RuntimeProfiles
+): Map<string, string> {
+  const owners = new Map<string, string>();
+  function add(profile: string, names: readonly string[]) {
+    for (const name of names) {
+      if (!owners.has(name)) owners.set(name, profile);
+    }
+  }
+  // A null runtime selects the legacy Codex adapter. Undefined means no context.
+  if (workflow.runtime === null) add("default", CODEX_ENV_KEYS);
+  add("default", workflow.defaultRuntimeAuthNames ?? []);
+  for (const [profile, runtime] of Object.entries(
+    workflow.runtimeProfiles ?? {}
+  )) {
+    add(profile, runtimeAuthEnvironmentNames(runtime));
+  }
+  if (workflow.runtime) {
+    add("default", runtimeAuthEnvironmentNames(workflow.runtime));
+  }
+  return owners;
+}
+
 export function profileAuthEnvironmentNames(
   workflow: WorkflowDefinition
 ): string[] {
-  const names = new Set(workflow.defaultRuntimeAuthNames);
-  for (const runtime of [
-    workflow.runtime,
-    ...Object.values(workflow.runtimeProfiles),
-  ]) {
-    if (!runtime) continue;
-    for (const name of runtimeAuthEnvironmentNames(runtime)) names.add(name);
-  }
-  return [...names];
+  return [...profileAuthEnvironmentOwners(workflow).keys()];
 }
 
 export function foreignRuntimeEnvironmentNames(

@@ -161,7 +161,7 @@ Examples of generated validation guidance include `make test`, `just build`, `uv
 
 ### Customizing Agent Behavior
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
 
 Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 
@@ -508,6 +508,10 @@ one-shot run records `completed`. Signal shutdown records `operator_stop` for
 a matching stop request and `signal` otherwise. Other reasons include
 `lease_lost`, `fatal_startup` and `fatal_runtime`.
 
+After a graceful `project stop`, the next start resumes eligible issues at the
+same attempt and failure count, including retries interrupted in `before_run`.
+Independent worker failures still count. A forced stop skips graceful shutdown.
+
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI
 warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
@@ -560,6 +564,11 @@ Run `doctor --smoke` before the first `start --once` when you want a safe pre-di
 gh-symphony project status --project-dir <path>                  # Show current status
 gh-symphony project status --project-dir <path> --watch          # Live dashboard
 ```
+
+Use `gh-symphony project start --project-dir <path> --web` to see runtime slots
+and each active run's profile, model and runtime kind. The overview lists issues
+waiting for a full profile under `runtime_concurrency_limit`. For model usage,
+read `tokenTotalsByModel` in `status.json` or the authenticated `/api/v1/state` response.
 
 Active-run rows with a recorded digest include the opaque `sha256:...`
 project-environment digest.
@@ -650,7 +659,10 @@ the audited CLI pipeline. Ambient `OTEL_*` settings alone do not activate export
 The orchestrator validates enabled transport settings before dispatch and excludes
 exporter credentials from workers and hooks. Exporter auth references must use
 separate names from tracker credentials and all runtime credentials, including
-unselected named profiles, even when OTLP is disabled.
+unselected named profiles, even when OTLP is disabled. This includes implicit
+sign-in variables such as `CLAUDE_CODE_OAUTH_TOKEN` for Claude. Run
+`gh-symphony doctor` to identify the conflicting header field and profile.
+`workflow validate` skips this ownership check.
 Durable local events and committed status remain authoritative; publication
 failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;

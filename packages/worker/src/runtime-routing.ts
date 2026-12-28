@@ -8,9 +8,23 @@ export type WorkerRuntimeRoute = "codex-app-server" | "runtime-adapter";
 
 export function selectWorkerWorkflow(
   workflow: WorkflowDefinition,
-  profileId: string | undefined
+  profileId: string | undefined,
+  env: NodeJS.ProcessEnv = {}
 ): WorkflowDefinition {
-  return { ...workflow, runtime: resolveRuntimeByProfile(workflow, profileId) };
+  const runtime = resolveRuntimeByProfile(workflow, profileId);
+  // Older launchers pass only the profile ID. New dispatches include both
+  // fields, with an empty model for profiles that use the runtime default.
+  if (
+    (env.SYMPHONY_RUNTIME_KIND !== undefined ||
+      env.SYMPHONY_RUNTIME_MODEL !== undefined) &&
+    (env.SYMPHONY_RUNTIME_KIND !== (runtime?.kind ?? "codex-app-server") ||
+      env.SYMPHONY_RUNTIME_MODEL !== (runtime?.model ?? ""))
+  ) {
+    throw new Error(
+      `Runtime profile "${profileId}" changed since dispatch. Check its kind and model in WORKFLOW.md.`
+    );
+  }
+  return { ...workflow, runtime };
 }
 
 export function resolveWorkerRuntimeRoute(
