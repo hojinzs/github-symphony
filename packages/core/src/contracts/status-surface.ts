@@ -200,6 +200,9 @@ export type TokenMeasurementProvenance = {
 
 export type OrchestratorRunRecord = TokenMeasurementProvenance & {
   /** Dispatch snapshot. Older persisted records may omit these fields. */
+  /** Dispatch states since the last productive profile handoff. */
+  profileSwitchStates?: string[];
+  profileLoopSuppressed?: boolean;
   readonly runtimeProfile?: string;
   readonly model?: string | null;
   /** Terminal runtime quota signal, independent of later publication diagnostics. */
