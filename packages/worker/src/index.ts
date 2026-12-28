@@ -1,3 +1,4 @@
+import { startWorkerSocket } from "./worker-socket.js";
 import { usageLimitError } from "./usage-limit.js";
 import { type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -614,6 +615,9 @@ async function startAssignedRun() {
       planningStates: workflow.lifecycle.planningStates,
       activeStates: workflow.lifecycle.activeStates,
     });
+    const workerSocket = await startWorkerSocket(launcherEnv);
+    launcherEnv.SYMPHONY_WORKER_SOCKET = workerSocket?.socket;
+    if (workerSocket) process.once("exit", workerSocket.close);
     runtimeState.runPhase = "launching_agent";
     if (route === "runtime-adapter") {
       await runNonCodexRuntimeAdapterLifecycle(workflow, launcherEnv);

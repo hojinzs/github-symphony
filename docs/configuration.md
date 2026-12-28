@@ -551,6 +551,22 @@ gate: configure a Liquid conditional in the prompt when planning runs must not
 implement. Existing prompts that do not reference the variable keep their
 current behavior.
 
+### Runtime prompt variables
+
+Dispatch selects a runtime for the current issue state. A retry can select a
+different profile if the state changes. `workflow preview` uses the preview
+issue's state for the same selection.
+
+- `{{ runtime.profile }}` is the selected profile ID or `default` when no route matches.
+- `{{ runtime.kind }}` is the selected runtime's kind (`codex-app-server`, `claude-print`, or `custom`). Legacy `codex` workflows use `codex-app-server`.
+- `{{ runtime.model }}` is the configured model or an empty string when unset.
+
+```liquid
+{% if runtime.kind == "claude-print" %}
+Use the Claude skill invocation syntax.
+{% endif %}
+```
+
 ### GitHub Project provider profile
 
 For `tracker.kind: github-project`, configure GitHub-specific settings in
@@ -774,7 +790,7 @@ profile's environment and prevent the runtime from starting.
 - Child directories: `HOME`, `USERPROFILE`, `GH_CONFIG_DIR`.
 - Worker context: `SYMPHONY_ASSIGNED_BRANCH`, `SYMPHONY_ISSUE_ID`,
   `SYMPHONY_ISSUE_IDENTIFIER`, `SYMPHONY_ISSUE_STATE`, `SYMPHONY_TRACKER_KIND`,
-  `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
+  `SYMPHONY_WORKER_SOCKET`, `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
   `TARGET_REPOSITORY_OWNER`, `TARGET_REPOSITORY_URL`.
 
 To share one otherwise excluded variable, name it in the selected Claude or
@@ -957,17 +973,44 @@ Every Codex, Claude, and custom coding-agent child receives the same explicit,
 non-secret run context. The allowlist is defined by
 `AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES` in `@gh-symphony/core`:
 
-| Variable                      | Agent-visible meaning                           |
-| ----------------------------- | ----------------------------------------------- |
-| `SYMPHONY_ASSIGNED_BRANCH`    | Immutable branch assigned to this run.          |
-| `SYMPHONY_ISSUE_ID`           | Tracker-native issue ID.                        |
-| `SYMPHONY_ISSUE_IDENTIFIER`   | Human-readable issue identifier.                |
-| `SYMPHONY_ISSUE_STATE`        | Tracker state captured for dispatch.            |
-| `SYMPHONY_TRACKER_KIND`       | Active tracker kind.                            |
-| `TARGET_REPOSITORY_CLONE_URL` | Repository clone URL with URL userinfo removed. |
-| `TARGET_REPOSITORY_OWNER`     | Repository owner.                               |
-| `TARGET_REPOSITORY_NAME`      | Repository name.                                |
-| `TARGET_REPOSITORY_URL`       | Repository browser URL.                         |
+| Variable                      | Agent-visible meaning                                          |
+| ----------------------------- | -------------------------------------------------------------- |
+| `SYMPHONY_ASSIGNED_BRANCH`    | Immutable branch assigned to this run.                         |
+| `SYMPHONY_ISSUE_ID`           | Tracker-native issue ID.                                       |
+| `SYMPHONY_ISSUE_IDENTIFIER`   | Human-readable issue identifier.                               |
+| `SYMPHONY_ISSUE_STATE`        | Tracker state captured for dispatch.                           |
+| `SYMPHONY_TRACKER_KIND`       | Active tracker kind.                                           |
+| `SYMPHONY_WORKER_SOCKET`      | Local socket for this run when the worker has API credentials. |
+| `TARGET_REPOSITORY_CLONE_URL` | Repository clone URL with URL userinfo removed.                |
+| `TARGET_REPOSITORY_OWNER`     | Repository owner.                                              |
+| `TARGET_REPOSITORY_NAME`      | Repository name.                                               |
+| `TARGET_REPOSITORY_URL`       | Repository browser URL.                                        |
+
+Only the listed `SYMPHONY_*` names pass through to agent processes, including
+on resumed turns and with custom `inherit_environment: true`. This keeps
+`SYMPHONY_ORCHESTRATOR_TOKEN`, `SYMPHONY_ORCHESTRATOR_URL`, `SYMPHONY_RUN_ID`,
+tracker binding and item IDs, recovery metadata, policy and turn limits with
+the worker. Use names outside the reserved Symphony namespace for custom
+authentication. Codex and Claude receive prompts through their protocols.
+The custom adapter sets `SYMPHONY_RENDERED_PROMPT` from the current turn and
+`SYMPHONY_AGENT_MODEL` only when a model is configured, after filtering.
+
+The worker creates a Unix socket in a private temporary directory. The
+`/gh-project` and `/push` skills can request only `POST /api/v1/tracker-state`
+and `POST /api/v1/assigned-branch/publish` through it. The worker sets the
+destination, run ID and token. Existing skills should remove both Symphony
+headers and use the socket with the same request body. For example, read
+the current issue state with
+
+```bash
+curl --fail-with-body --silent --show-error --unix-socket "$SYMPHONY_WORKER_SOCKET" \
+  -X POST http://localhost/api/v1/tracker-state \
+  -H 'Content-Type: application/json' --data '{"type":"state-read"}'
+```
+
+Anyone with socket access can request those two operations for this run.
+Environment filtering prevents accidental inheritance. It is not a security
+boundary when the agent and worker run as the same operating system user.
 
 Tracker-declared secret environment names and reserved broker/authentication
 variables are removed after environment composition, even if a runtime enables

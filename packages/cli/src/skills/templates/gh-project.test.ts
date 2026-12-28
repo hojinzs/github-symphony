@@ -31,9 +31,9 @@ describe("generateGhProjectSkill", () => {
   it("uses the run-scoped orchestrator tracker API", () => {
     const result = generateGhProjectSkill(mockCtx);
     expect(result).toContain("/api/v1/tracker-state");
-    expect(result).toContain("X-Symphony-Run-Id");
-    expect(result).toContain("X-Symphony-Orchestrator-Token");
-    expect(result).toContain("SYMPHONY_ORCHESTRATOR_TOKEN");
+    expect(result).toContain('--unix-socket "$SYMPHONY_WORKER_SOCKET"');
+    expect(result).not.toContain("X-Symphony-");
+    expect(result).not.toContain("SYMPHONY_ORCHESTRATOR_TOKEN");
     expect(result).toContain('"transition-request"');
   });
 

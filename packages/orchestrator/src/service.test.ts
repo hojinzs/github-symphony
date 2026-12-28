@@ -9498,7 +9498,9 @@ Prefer focused changes.
       "acme",
       "platform",
       {
-        rawWorkflow: createReadyStateWorkflow("retry_attempt={{ attempt }}\n")
+        rawWorkflow: createReadyStateWorkflow(
+          "runtime={{ runtime.profile }}/{{ runtime.kind }}/{{ runtime.model }} retry_attempt={{ attempt }}\n"
+        )
           .replace(
             "active_states:\n    - Ready",
             "active_states: [Ready, In progress]"
@@ -9563,6 +9565,9 @@ agent:
     await service.runOnce();
     expect(spawnImpl.mock.calls[0]?.[2]?.env).toMatchObject({
       SYMPHONY_RUNTIME_PROFILE: "plan",
+      SYMPHONY_RENDERED_PROMPT: expect.stringContaining(
+        "runtime=plan/claude-print/sonnet"
+      ),
       SYMPHONY_AGENT_COMMAND: "claude-plan",
       SYMPHONY_READ_TIMEOUT_MS: "7001",
       SYMPHONY_TURN_TIMEOUT_MS: "8001",
@@ -9612,7 +9617,7 @@ agent:
       model: "implementation",
     });
     expect(retryWorkerEnv?.SYMPHONY_RENDERED_PROMPT).toContain(
-      "retry_attempt=1"
+      "runtime=default/codex-app-server/implementation retry_attempt=1"
     );
     expect(isProcessRunning).toHaveBeenCalledWith(4310);
   });

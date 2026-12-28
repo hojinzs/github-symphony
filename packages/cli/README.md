@@ -216,6 +216,11 @@ available to the prompt as `{{ execution_phase }}`, but does not itself prevent
 implementation: the `WORKFLOW.md` prompt policy must branch on that variable
 when a plan-only posture is required.
 
+Use `{{ runtime.profile }}`, `{{ runtime.kind }}`, and `{{ runtime.model }}` in
+`WORKFLOW.md` to tailor instructions to the selected runtime. `workflow preview`
+selects the profile using the preview issue's state. Without a matching route,
+the profile is `default`. An unset model renders as an empty string.
+
 Between-turn tracker refresh failures include HTTP, provider, or exception
 diagnostics in worker logs. Transient failures keep the configured consecutive
 failure threshold; an adapter response of `tracker_state_requests_unsupported`
@@ -247,6 +252,14 @@ Custom `runtime.isolation.inherit_environment: true`
 can expose undeclared secrets. It filters declared credentials from other
 profiles and built-in credentials for configured providers. Standalone custom
 commands retain inherited provider settings. Tracker and broker filters still apply.
+
+Codex, Claude and custom agents receive only the documented Symphony context
+and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
+`SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
+headers using the [worker socket example](../../docs/configuration.md#agent-visible-symphony-context).
+Environment filtering is not a security boundary when the worker and agent
+share an operating system user.
 
 Before dispatch, GitHub candidates are checked against the source issue and linked closing PR state. A closed issue or merged linked PR left in an active Project status is reconciled to the first configured terminal status, suppressed from worker startup, and reported as `tracker-terminal-candidate-reconciled`.
 

@@ -954,6 +954,9 @@ Available template variables:
 | `{{issue.number}}`      | Issue number                             |
 | `{{attempt}}`           | Retry attempt number (null on first run) |
 | `{{execution_phase}}`   | `planning`, `implementation`, or null    |
+| `{{runtime.profile}}`   | Selected profile ID or `default`         |
+| `{{runtime.kind}}`      | Runtime kind, e.g. `claude-print`        |
+| `{{runtime.model}}`     | Configured model or an empty string      |
 | `{{guidelines}}`        | Prompt guidelines from WORKFLOW.md       |
 
 `tracker.provider.planning_states` classifies matching states as `planning`; it does not
@@ -1275,6 +1278,14 @@ Custom `runtime.isolation.inherit_environment: true`
 can expose undeclared secrets. It filters declared credentials from other
 profiles and built-in credentials for configured providers. Standalone custom
 commands retain inherited provider settings. Tracker and broker filters still apply.
+
+Codex, Claude and custom agents receive only the documented Symphony context
+and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
+`SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
+headers using the [worker socket example](docs/configuration.md#agent-visible-symphony-context).
+Environment filtering is not a security boundary when the worker and agent
+share an operating system user.
 
 Codex supports only `approval_policy: never` and uses the
 `danger-full-access` thread sandbox; Claude uses `bypassPermissions`.

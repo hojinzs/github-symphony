@@ -17,10 +17,8 @@ export function generateGhProjectSkill(_ctx: SkillTemplateContext): string {
   lines.push("");
   lines.push("## Prerequisites");
   lines.push("");
-  lines.push("- `SYMPHONY_ORCHESTRATOR_URL` is set by the current run");
-  lines.push("- `SYMPHONY_RUN_ID` identifies the current run");
   lines.push(
-    "- `SYMPHONY_ORCHESTRATOR_TOKEN` authenticates the worker without exposing the credential through status APIs"
+    "- The worker authenticates requests sent through `SYMPHONY_WORKER_SOCKET`."
   );
   lines.push(
     "- The orchestrator owns the canonical tracker item, provider quota, retry/backoff, mutation, and readback"
@@ -36,12 +34,10 @@ export function generateGhProjectSkill(_ctx: SkillTemplateContext): string {
   lines.push("");
   lines.push("```bash");
   lines.push("curl --fail-with-body --silent --show-error \\");
-  lines.push('  -X POST "$SYMPHONY_ORCHESTRATOR_URL/api/v1/tracker-state" \\');
-  lines.push('  -H "Content-Type: application/json" \\');
-  lines.push('  -H "X-Symphony-Run-Id: $SYMPHONY_RUN_ID" \\');
   lines.push(
-    '  -H "X-Symphony-Orchestrator-Token: $SYMPHONY_ORCHESTRATOR_TOKEN" \\'
+    '  --unix-socket "$SYMPHONY_WORKER_SOCKET" -X POST "http://localhost/api/v1/tracker-state" \\'
   );
+  lines.push('  -H "Content-Type: application/json" \\');
   lines.push('  --data \'{"type":"state-read"}\'');
   lines.push("```");
   lines.push("");
@@ -63,12 +59,10 @@ export function generateGhProjectSkill(_ctx: SkillTemplateContext): string {
     "  '{type:\"transition-request\", expected_state:$expected, target_state:$target, reason:$reason}')"
   );
   lines.push("response=$(curl --fail-with-body --silent --show-error \\");
-  lines.push('  -X POST "$SYMPHONY_ORCHESTRATOR_URL/api/v1/tracker-state" \\');
-  lines.push('  -H "Content-Type: application/json" \\');
-  lines.push('  -H "X-Symphony-Run-Id: $SYMPHONY_RUN_ID" \\');
   lines.push(
-    '  -H "X-Symphony-Orchestrator-Token: $SYMPHONY_ORCHESTRATOR_TOKEN" \\'
+    '  --unix-socket "$SYMPHONY_WORKER_SOCKET" -X POST "http://localhost/api/v1/tracker-state" \\'
   );
+  lines.push('  -H "Content-Type: application/json" \\');
   lines.push('  --data "$payload")');
   lines.push('printf "%s\\n" "$response"');
   lines.push('jq -e --arg target "$target_state" \\');
