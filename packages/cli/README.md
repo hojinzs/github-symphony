@@ -505,6 +505,10 @@ one-shot run records `completed`. Signal shutdown records `operator_stop` for
 a matching stop request and `signal` otherwise. Other reasons include
 `lease_lost`, `fatal_startup` and `fatal_runtime`.
 
+After a graceful `project stop`, the next start resumes eligible issues at the
+same attempt and failure count, including retries interrupted in `before_run`.
+Independent worker failures still count. A forced stop skips graceful shutdown.
+
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI
 warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
