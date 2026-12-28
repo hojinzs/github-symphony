@@ -139,6 +139,29 @@ it("rejects malformed submission, missing project and busy project/agent", async
   ).rejects.toMatchObject({ code: "agent_busy" });
 });
 
+it("recovers overdue accepted and executing commands only in the polling environment", async () => {
+  const f = await setup();
+  const api = f.service();
+  const running = await api.submitCommand(f.project(), "running", {
+    operation: "start",
+  });
+  await api.claim(f.identity, {
+    ...f.envelope(),
+    commandId: running.commandId,
+  });
+  await api.submitCommand(f.project(), "queued", { operation: "stop" });
+  const states = () =>
+    f.db
+      .prepare("SELECT state FROM lifecycle_commands ORDER BY idempotency_key")
+      .all()
+      .map((row) => row.state);
+  f.advance(60_000);
+  api.recover(randomUUID());
+  expect(states()).toEqual(["accepted", "executing"]);
+  api.recover(f.identity.environmentId);
+  expect(states()).toEqual(["expired", "unknown"]);
+});
+
 it("commits expiry before rejecting a first claim at the authoritative deadline", async () => {
   const f = await setup();
   const api = f.service();

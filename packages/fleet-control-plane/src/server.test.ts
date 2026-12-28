@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -224,7 +224,33 @@ it("serves private HTTPS pages, enrolls and records a zero-project first signal 
   const online = await f.request(`/environments/${id}/connection`);
   expect(JSON.parse(online.body).stage).toBe("online");
   expect(JSON.parse(online.body).connection).toContain("No projects yet");
-  await server.close();
+  // Wait for a real idle poll to enter recovery before interrupting it.
+  const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+  try {
+    const poll = f
+      .request(
+        "/api/v1/agents/poll?" +
+          new URLSearchParams({
+            protocolVersion: "1",
+            requestId: randomUUID(),
+            environmentId: id,
+            sessionId,
+          }),
+        { headers: auth }
+      )
+      .catch((error: NodeJS.ErrnoException) => error.code);
+    await vi.waitFor(() =>
+      expect(prepare).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /FROM lifecycle_commands WHERE state IN .* AND environment_id=\?/
+        )
+      )
+    );
+    await server.close();
+    expect(await poll).toBe("ECONNRESET");
+  } finally {
+    prepare.mockRestore();
+  }
   await expect(f.request("/healthz")).rejects.toThrow();
   await f.start();
   expect((await f.request("/environments")).body).toContain("Test host");
@@ -333,7 +359,11 @@ it("fails without port fallback and reports unsafe storage and TLS material", as
   );
   f.save({ ...f.input, dataDir: f.root });
   chmodSync(f.root, 0o755);
-  await expect(startFleetServer(f.file)).rejects.toThrow(/private|0700/);
+  await expect(startFleetServer(f.file)).rejects.toThrow(
+    new Error(
+      `${f.root}: Fleet persistence must have private permissions (0700 directory / 0600 file)`
+    )
+  );
   chmodSync(f.root, 0o700);
   f.save({
     ...f.input,

@@ -50,7 +50,7 @@ directory. Only a sanitized report is printed.
 | shared CLI help                         | Root help lists `control-plane run`; namespace help describes the fleet.                                                                      |
 | foreground readiness                    | Actual process emits `fleet-ready`; configured HTTPS `/healthz` returns `{"status":"ready"}`.                                                 |
 | invalid configuration diagnostics       | Unknown YAML field exits nonzero without a ready event.                                                                                       |
-| unsafe storage diagnostics              | Existing mode-0755 data directory fails without chmod/ownership takeover.                                                                     |
+| unsafe storage diagnostics              | A mode-0755 directory fails startup with its exact path before the private permission diagnostic.                                             |
 | TLS material diagnostics                | Missing certificate exits nonzero with TLS/file context.                                                                                      |
 | fleet pages                             | Environments and Projects return HTML through the production listener.                                                                        |
 | packaged local assets                   | Fleet/environment/run SVGs and the bounded-log browser script return nonempty content from the CLI package.                                   |

@@ -91,7 +91,7 @@ the tracker adapter:
 - `WORKFLOW.md` (project folder) — prompt body and team rules
 - Prompt policy can branch on the normalized lifecycle `execution_phase`; phase classification alone does not impose agent behavior.
 - Land reads `WORKFLOW.md` and `.agent/skills/land/SKILL.md` at the verified base branch tip. The workflow controls CI, approval and merge rules. A successful lookup with no workflow selects the host-rendered prompt. A missing base skill selects the Land instructions embedded in the host prompt. The CLI generates these from the same template as the skill for Land and Merging states. Local skill files are never trusted. Land evaluates every page of head checks, requires all when none are marked required, and treats cancellations as failures unless a later attempt of the same job is verified. The CLI GitHub client reads default branch protection and rulesets for the `doctor` warning.
-- Skill layers: global `~/.gh-symphony/skills/` + project `.agent/skills/`, with one shared list of destinations for injection and Git exclusion across the default and named runtime kinds (see Skill Layering in [configuration.md](configuration.md))
+- Skill layers: global `~/.gh-symphony/skills/` + project `.agent/skills/`, with one set of resolved, repository-relative destinations across the default and named runtime kinds. Before copying, injection combines live worktree manifests under a lock and atomically replaces shared Git exclusions for the manifest and injected names (see Skill Layering in [configuration.md](configuration.md))
 - Examples: [examples/](examples/)
 
 ### 2. Configuration — typed parsing and validation
@@ -168,7 +168,7 @@ the tracker adapter:
   The pause lasts for the daemon lifetime and appears in project snapshot warnings.
   Reconciliation continues. Tracker comments remain agent-owned.
 
-- C23 fleet service assembly is a separate management-plane extension: `packages/fleet-control-plane/src/server.ts` composes enrollment, session, observation, command and read peers on one SQLite connection. It adapts C06 transaction-requiring target reads for C10 consumers and performs session recovery after successful bind. Neither fleet service nor agent becomes an orchestrator dependency.
+- C23 fleet service assembly is a separate management-plane extension: `packages/fleet-control-plane/src/server.ts` composes enrollment, session, observation, command and read peers on one SQLite connection. It adapts C06 transaction-requiring target reads for C10 consumers and performs session recovery after successful bind. The observation service owns current inventory counts and retains unmanaged projects for historical listings. Startup recovers commands across the fleet. Each authenticated poll checks command deadlines through the environment/state index for that environment only. Neither fleet service nor agent becomes an orchestrator dependency.
 
 - Fleet management command coordination is a separate repository extension:
   `packages/fleet-control-plane/src/commands.ts` (C07, #1011) coordinates
@@ -207,7 +207,9 @@ the tracker adapter:
   every failed refresh, Coordination treats a typed
   `TrackerRateLimitError` during retry refresh or worker-exit checks as a
   wait. It persists `trackerRateLimited` and `nextRetryAt` on the current run,
-  aligning the due time of any existing retry reservation. A completed worker
+  aligning the due time of any existing retry reservation. Coordination
+  caps both new and restored quota waits at 65 minutes and persists any
+  correction so subsequent polls keep the same deadline. A completed worker
   resumes finalization without spending a deferral or accruing worker runtime.
   The GitHub adapter routes GraphQL quota errors inside HTTP 200 responses
   through the same rate-limit policy as HTTP 403 and 429 responses. The status retry queue

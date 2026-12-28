@@ -7,6 +7,9 @@ import type { WorkflowLifecycleConfig } from "../workflow/lifecycle.js";
 import type { WorkflowTrackerConfig } from "../workflow/config.js";
 import type { WorkflowValidationError } from "../workflow/parser.js";
 
+// Allow an hourly quota window plus five minutes of clock skew.
+export const MAX_TRACKER_RATE_LIMIT_WAIT_MS = 65 * 60_000;
+
 export class TrackerRateLimitError extends Error {
   readonly name: string = "TrackerRateLimitError";
 
