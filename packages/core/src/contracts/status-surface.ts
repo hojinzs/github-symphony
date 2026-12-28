@@ -390,7 +390,19 @@ export type ProjectStatusSnapshot = {
     skipped?: number;
     activeRuns: number;
   };
+  runtimeSlots?: Record<string, { running: number; limit: number | null }>;
+  heldIssues?: Array<{
+    issueIdentifier: string;
+    reason: "runtime_concurrency_limit";
+  }>;
+  tokenTotalsByModel?: Record<
+    string,
+    { inputTokens: number; outputTokens: number; totalTokens: number }
+  >;
   activeRuns: Array<{
+    runtimeProfile?: string;
+    runtimeKind?: WorkflowRuntimeKind | null;
+    model?: string | null;
     runId: string;
     issueIdentifier: string;
     issueUrl?: string | null;

@@ -232,10 +232,15 @@ event counts include repeat attempts for the same issue. A Codex usage pause
 applies only to dispatches and retries that select Codex. Claude and custom runs
 leave that pause in place.
 
-The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`,
+The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`, `SYMPHONY_RUNTIME_KIND`,
+`SYMPHONY_RUNTIME_MODEL` (empty for an unset model),
 `SYMPHONY_AGENT_COMMAND`, `SYMPHONY_READ_TIMEOUT_MS` and `SYMPHONY_TURN_TIMEOUT_MS`
 to the worker. The worker looks up that profile in its own copy of `WORKFLOW.md`.
-A missing profile ID or a named profile removed before launch fails startup.
+Startup fails before agent launch if the ID is missing, the named profile was
+removed, or the kind or model differs from dispatch. This includes adding or
+removing a model on the default runtime. The failed attempt retains the original
+dispatch metadata. A worker launched by an older daemon that passes only the
+profile ID can check only whether that profile exists.
 
 For `codex-app-server`, the selected profile's `model` appends `-c` and one quoted `model="<value>"`
 argument to the launch command. Omitting it preserves the command arguments.
@@ -267,6 +272,14 @@ state. When that profile is full, the issue record shows
 `holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
 time and failure budget. Candidates and retries wait for the selected
 profile without switching to another one.
+
+In `status.json` and `/api/v1/state`, `runtimeSlots` lists each profile's
+`running` count and `limit` (null for no separate cap). `heldIssues` pairs
+each waiting issue identifier with its gate reason. Active runs include
+`runtimeProfile`, `runtimeKind` and `model`. Older records without a profile
+count toward `default`. Missing kind and model values appear as null.
+`tokenTotalsByModel` groups input, output and total tokens from retained runs,
+using `unknown` for missing model names. The API still masks per-run `tokenUsage`.
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
@@ -1267,8 +1280,16 @@ Exporter auth references must use distinct names from agent, tracker, and reserv
 child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
 every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
 and `doctor` reject a shared name before OTLP value resolution,
-even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
-need no exporter values for ownership checks or stripping. Existing agent and
+even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. The check covers
+implicit runtime credentials as well as explicit names. For example, declaring
+a Claude profile reserves `CLAUDE_CODE_OAUTH_TOKEN` and `AWS_SECRET_ACCESS_KEY`.
+A Codex-only workflow can still use those names for export if no other owner
+reserves them. Use a dedicated exporter variable to avoid conflicts when adding
+profiles. Diagnostics identify the header field (for example,
+`observability.otlp.logs.headers`) and the owning runtime profile without
+displaying credential values. `workflow validate` skips this ownership check.
+
+Disabled policies need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no
 credential broker and does not activate network export.
 

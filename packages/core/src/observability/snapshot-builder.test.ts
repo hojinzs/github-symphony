@@ -93,6 +93,102 @@ function mockIssueWorkspace(
 }
 
 describe("buildProjectSnapshot", () => {
+  it("groups retained usage by model and counts only running slots", () => {
+    const tokenUsage = { inputTokens: 2, outputTokens: 3, totalTokens: 5 };
+    const first = mockRun({
+      runtimeProfile: "default",
+      runtimeKind: "codex-app-server",
+      model: "alpha",
+      tokenUsage,
+    });
+    const second = mockRun({
+      runId: "other",
+      runtimeProfile: "review",
+      runtimeKind: "claude-print",
+      model: "beta",
+      tokenUsage,
+    });
+    const retry = mockRun({
+      runId: "retry",
+      status: "retrying",
+      model: "alpha",
+      tokenUsage,
+    });
+    const snapshot = buildProjectSnapshot({
+      project: mockProject(),
+      activeRuns: [first, second, retry],
+      allRuns: [
+        first,
+        second,
+        retry,
+        mockRun({
+          runId: "past",
+          status: "succeeded",
+          model: "beta",
+          tokenUsage,
+        }),
+      ],
+      summary: { dispatched: 2, suppressed: 0, recovered: 0 },
+      lastTickAt: first.updatedAt,
+      lastError: null,
+      workflowResolution: {
+        workflowPath: "/tmp/WORKFLOW.md",
+        workflow: {
+          ...DEFAULT_WORKFLOW_DEFINITION,
+          agent: {
+            ...DEFAULT_WORKFLOW_DEFINITION.agent,
+            maxConcurrentAgentsByRuntime: { default: 2, review: 1, idle: 3 },
+          },
+        },
+        lifecycle: DEFAULT_WORKFLOW_DEFINITION.lifecycle,
+        promptTemplate: DEFAULT_WORKFLOW_DEFINITION.promptTemplate,
+        agentCommand: DEFAULT_WORKFLOW_DEFINITION.agentCommand,
+        hookPath: "",
+        revision: "sha256:123456789abc",
+        loadedAt: "2026-08-26T12:00:00.000Z",
+        isValid: true,
+        usedLastKnownGood: false,
+        validationError: null,
+      },
+    });
+    expect(snapshot.activeRuns[1]).toMatchObject({
+      runtimeProfile: "review",
+      runtimeKind: "claude-print",
+      model: "beta",
+    });
+    expect(snapshot.runtimeSlots).toEqual({
+      default: { running: 1, limit: 2 },
+      review: { running: 1, limit: 1 },
+      idle: { running: 0, limit: 3 },
+    });
+    const pair = { inputTokens: 4, outputTokens: 6, totalTokens: 10 };
+    expect(snapshot.tokenTotalsByModel).toEqual({ alpha: pair, beta: pair });
+    expect(snapshot.codexTotals?.totalTokens).toBe(20);
+  });
+
+  it("keeps legacy usage and an uncapped default slot without inferring a model", () => {
+    const tokenUsage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
+    const run = mockRun({ tokenUsage });
+    const snapshot = buildProjectSnapshot({
+      project: mockProject(),
+      activeRuns: [run],
+      summary: { dispatched: 1, suppressed: 0, recovered: 0 },
+      lastTickAt: run.updatedAt,
+      lastError: null,
+    });
+    expect(snapshot.runtimeSlots).toEqual({
+      default: { running: 1, limit: null },
+    });
+    expect(snapshot.activeRuns[0]).toMatchObject({
+      runtimeProfile: "default",
+      runtimeKind: null,
+      model: null,
+      tokenUsage,
+    });
+    expect(snapshot.tokenTotalsByModel).toEqual({ unknown: tokenUsage });
+    expect(snapshot.codexTotals).toMatchObject(tokenUsage);
+  });
+
   it("exposes the workflow revision applied during the snapshot tick", () => {
     const snapshot = buildProjectSnapshot({
       project: mockProject(),

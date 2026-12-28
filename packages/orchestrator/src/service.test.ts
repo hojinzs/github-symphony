@@ -9657,6 +9657,15 @@ Prefer focused changes.
         holdReason: "runtime_concurrency_limit",
       })
     );
+    expect(await store.loadProjectStatus(config.projectId)).toMatchObject({
+      runtimeSlots: { plan: { running: 1, limit: 1 } },
+      heldIssues: [
+        {
+          issueIdentifier: "acme/platform#2",
+          reason: "runtime_concurrency_limit",
+        },
+      ],
+    });
     // A tracker state change cannot move the live worker to a different pool.
     items[0]!.state = "In progress";
     expect((await service.runOnce()).summary.dispatched).toBe(0);
@@ -9871,6 +9880,8 @@ agent:
     await service.runOnce();
     expect(spawnImpl.mock.calls[0]?.[2]?.env).toMatchObject({
       SYMPHONY_RUNTIME_PROFILE: "plan",
+      SYMPHONY_RUNTIME_KIND: "claude-print",
+      SYMPHONY_RUNTIME_MODEL: "sonnet",
       SYMPHONY_RENDERED_PROMPT: expect.stringContaining(
         "runtime=plan/claude-print/sonnet"
       ),
@@ -9951,6 +9962,8 @@ agent:
       | undefined;
     expect(retryWorkerEnv).toMatchObject({
       SYMPHONY_RUNTIME_PROFILE: "default",
+      SYMPHONY_RUNTIME_KIND: "codex-app-server",
+      SYMPHONY_RUNTIME_MODEL: "implementation",
       SYMPHONY_AGENT_COMMAND: "codex app-server",
       SYMPHONY_READ_TIMEOUT_MS: "5000",
       SYMPHONY_TURN_TIMEOUT_MS: "3600000",
