@@ -1277,6 +1277,14 @@ can expose undeclared secrets. It filters declared credentials from other
 profiles and built-in credentials for configured providers. Standalone custom
 commands retain inherited provider settings. Tracker and broker filters still apply.
 
+Codex, Claude and custom agents receive only the documented Symphony context
+and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
+`SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
+headers using the [worker socket example](docs/configuration.md#agent-visible-symphony-context).
+Environment filtering is not a security boundary when the worker and agent
+share an operating system user.
+
 Codex supports only `approval_policy: never` and uses the
 `danger-full-access` thread sandbox; Claude uses `bypassPermissions`.
 Other Codex approval policies fail workflow validation because operator approval
