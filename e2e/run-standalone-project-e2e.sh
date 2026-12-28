@@ -335,6 +335,20 @@ done
 test -f /tmp/retry-stopped || { cat /tmp/retry.log; exit 1; }
 kill -KILL "$retry_pid"
 wait "$retry_pid" || true
+
+# Stop the continuation after startup, then let the same attempt finish.
+sed -i "s/STUB_SCENARIO=retry-attempt/STUB_SCENARIO=stall/" "$retry/.env"
+start_retry
+for _ in $(seq 1 40); do
+  test "$(grep -l "status=running" "$CONFIG_DIR-retry"/projects/*/runs/*/worker.log | wc -l)" -eq 2 && break
+  sleep 1
+done
+test "$(grep -l "status=running" "$CONFIG_DIR-retry"/projects/*/runs/*/worker.log | wc -l)" -eq 2
+node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-retry" project stop --project-dir "$retry"
+wait "$retry_pid"
+echo "reached: operator stop preserves continuation attempt"
+jq -se "[.[] | select(.status == \"retrying\" and .attempt == 1)] | length == 1" "$CONFIG_DIR-retry"/projects/*/runs/*/run.json
+sed -i "s/STUB_SCENARIO=stall/STUB_SCENARIO=retry-attempt/" "$retry/.env"
 start_retry
 for _ in $(seq 1 40); do
   jq -e ".[0].state == \"Done\"" /tmp/retry-issues.json >/dev/null && break
@@ -343,7 +357,7 @@ done
 cat /tmp/retry.log
 echo "reached: interrupted retry completion, worker count and failure budget"
 jq -e ".[0].state == \"Done\"" /tmp/retry-issues.json
-test "$(find "$CONFIG_DIR-retry" -name worker.log | wc -l)" -eq 2
+test "$(find "$CONFIG_DIR-retry" -name worker.log | wc -l)" -eq 3
 jq -e "length == 1 and .[0].failureRetryCount == 0" "$CONFIG_DIR-retry"/projects/*/issues.json
 kill "$retry_pid"
 

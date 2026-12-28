@@ -65,6 +65,8 @@ Run `gh-symphony project status` to see the start cause and last recorded exit
 reason. `project stop` records the intended target before sending a signal,
 including when `--force` prevents the daemon from writing an exit record.
 If the intent cannot be saved, the CLI warns and still attempts the stop.
+A graceful `project stop` preserves the current attempt and failure count for
+active issues. Workers that already failed still consume a retry.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree

@@ -11741,7 +11741,11 @@ Prefer focused changes.
 
   async function createSuccessfulFinalizationFixture(
     trackerState: string | null | Error,
-    options: { processId?: number | null; maxFailureRetries?: number } = {}
+    options: {
+      processId?: number | null;
+      maxFailureRetries?: number;
+      killImpl?: () => void;
+    } = {}
   ) {
     let currentTime = new Date("2026-03-08T00:00:00.000Z");
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
@@ -11842,6 +11846,7 @@ Prefer focused changes.
     });
     const service = new OrchestratorService(store, projectConfig, {
       fetchImpl: fetchImpl as typeof fetch,
+      killImpl: options.killImpl,
       spawnImpl: spawnImpl as never,
       isProcessRunning:
         options.processId === undefined ? undefined : () => false,
@@ -12359,6 +12364,68 @@ Prefer focused changes.
     }
   );
 
+  async function createDueRetryFixture() {
+    const killImpl = vi.fn();
+    const fixture = await createSuccessfulFinalizationFixture("Todo", {
+      killImpl,
+    });
+    const { store, service, fetchIssueStatesByIds, advanceToRetryDue } =
+      fixture;
+    await service.runOnce();
+    advanceToRetryDue();
+    const queued = (await store.loadRun("run-1"))!;
+    fetchIssueStatesByIds.mockResolvedValue([
+      {
+        id: queued.issueSubjectId,
+        identifier: queued.issueIdentifier,
+        number: 1,
+        title: "Retry",
+        description: null,
+        state: "Todo",
+        labels: [],
+        blockedBy: [],
+        dispatchable: true,
+        repository: queued.repository,
+        tracker: {
+          adapter: "github-project",
+          itemId: "item-1",
+          bindingId: "project-123",
+        },
+        metadata: {},
+      },
+    ]);
+    return { ...fixture, killImpl, queued };
+  }
+
+  it("charges an independent worker failure even if shutdown precedes stdio close", async () => {
+    const { service, store, projectConfig, fetchImpl, spawnImpl, killImpl } =
+      await createDueRetryFixture();
+    const worker = Object.assign(new EventEmitter(), {
+      pid: 4105,
+      unref: vi.fn(),
+    });
+    spawnImpl.mockReturnValueOnce(worker);
+    await service.runOnce();
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    worker.emit("exit", 1, null);
+    await service.shutdown();
+    expect(killImpl).not.toHaveBeenCalled();
+    expect(await store.loadRun(owner!.currentRunId!)).toMatchObject({
+      workerExitCode: 1,
+    });
+    worker.emit("close", 1, null);
+    const restarted = new OrchestratorService(store, projectConfig, {
+      fetchImpl,
+      isProcessRunning: () => false,
+      now: () => new Date("2026-03-08T00:00:08.000Z"),
+    });
+    await restarted.recover();
+    expect(
+      await store.loadProjectIssueOrchestrations("tenant-1")
+    ).toMatchObject([{ failureRetryCount: 1, retryEntry: { attempt: 2 } }]);
+  });
+
   it.each([
     "before_run",
     "between saves",
@@ -12366,42 +12433,23 @@ Prefer focused changes.
     "hook failure",
     "spawn failure",
     "redispatch spawn failure",
+    "redispatch before_run",
+    "before heartbeat",
+    "after heartbeat",
   ])(
     "recovers an interrupted retry at %s on the next start",
     async (boundary) => {
       const {
-        store,
         service,
+        store,
         projectConfig,
-        spawnImpl,
         fetchImpl,
-        fetchIssueStatesByIds,
-        advanceToRetryDue,
-      } = await createSuccessfulFinalizationFixture("Todo");
-      await service.runOnce();
-      advanceToRetryDue();
-      const queued = (await store.loadRun("run-1"))!;
-      fetchIssueStatesByIds.mockResolvedValue([
-        {
-          id: queued.issueSubjectId,
-          identifier: queued.issueIdentifier,
-          number: 1,
-          title: "Retry",
-          description: null,
-          state: "Todo",
-          labels: [],
-          blockedBy: [],
-          dispatchable: true,
-          repository: queued.repository,
-          tracker: {
-            adapter: "github-project",
-            itemId: "item-1",
-            bindingId: "project-123",
-          },
-          metadata: {},
-        },
-      ]);
-      const redispatch = boundary === "redispatch spawn failure";
+        spawnImpl,
+        killImpl,
+        queued,
+      } = await createDueRetryFixture();
+      const redispatch = boundary.startsWith("redispatch");
+      const stopWorker = boundary.endsWith("heartbeat");
       if (redispatch) {
         // A previous restart failed and committed its retry without a run ID.
         await store.saveRun({
@@ -12432,7 +12480,7 @@ Prefer focused changes.
       const hookSpy = vi
         .spyOn(coreModule, "executeWorkspaceHook")
         .mockImplementation(async (input) => {
-          if (boundary === "before_run" && input.kind === "before_run") {
+          if (boundary.endsWith("before_run") && input.kind === "before_run") {
             await service.shutdown();
           }
           if (boundary === "hook failure" && input.kind === "before_run") {
@@ -12443,6 +12491,22 @@ Prefer focused changes.
       if (boundary.endsWith("spawn failure")) {
         spawnImpl.mockImplementationOnce(() => {
           throw new Error("spawn failed");
+        });
+      }
+      const worker = Object.assign(new EventEmitter(), {
+        pid: 4105,
+        stderr: new PassThrough(),
+        unref: vi.fn(),
+      });
+      if (stopWorker) {
+        spawnImpl.mockReturnValueOnce(worker);
+        killImpl.mockImplementation(() => {
+          worker.stderr.end();
+          worker.emit(
+            "close",
+            boundary === "before heartbeat" ? null : 0,
+            boundary === "before heartbeat" ? "SIGTERM" : null
+          );
         });
       }
       // Freeze the queue at the crash point, before failure accounting commits.
@@ -12473,7 +12537,7 @@ Prefer focused changes.
       queue.mockRestore();
       hookSpy.mockRestore();
       expect(spawnImpl).toHaveBeenCalledTimes(
-        boundary.endsWith("spawn failure") ? 1 : 0
+        boundary.endsWith("spawn failure") || stopWorker ? 1 : 0
       );
       spawnImpl.mockClear();
       const runs = () => store.loadRuns({ projectId: "tenant-1" });
@@ -12481,8 +12545,34 @@ Prefer focused changes.
         (await runs()).filter(
           (run) => run.status === "running" || run.status === "retrying"
         );
+      if (stopWorker) {
+        if (boundary === "after heartbeat") {
+          const [run] = await active();
+          worker.stderr.write(
+            JSON.stringify({
+              type: "heartbeat",
+              issueId: run!.issueId,
+              lastEventAt: run!.startedAt,
+              tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+              rateLimits: null,
+              sessionInfo: null,
+              executionPhase: "implementation",
+              runPhase: "streaming_turn",
+              lastError: null,
+            }) + "\n"
+          );
+          await vi.waitFor(async () => {
+            expect((await store.loadRun(run!.runId))?.lastEvent).toBe(
+              "heartbeat"
+            );
+          });
+        }
+        await service.shutdown();
+      }
       expect(await active()).toHaveLength(
-        boundary === "before_run" || boundary === "prepared" ? 1 : 0
+        stopWorker || boundary === "before_run" || boundary === "prepared"
+          ? 1
+          : 0
       );
       if (boundary === "between saves") {
         expect(await store.loadRun("run-1")).toMatchObject({
@@ -12511,7 +12601,12 @@ Prefer focused changes.
         fetchImpl,
         now: () => new Date("2026-03-08T00:00:08.000Z"),
       });
-      expect((await restarted.recover()).summary.recovered).toBe(1);
+      const summary = (await restarted.recover()).summary;
+      expect(
+        boundary === "redispatch before_run"
+          ? summary.dispatched
+          : summary.recovered
+      ).toBe(1);
       if (boundary === "prepared") {
         expect(repairs).toHaveBeenCalledWith("tenant-1", [
           expect.objectContaining({
@@ -12526,7 +12621,8 @@ Prefer focused changes.
         {
           status: "running",
           attempt: redispatch ? 2 : 1,
-          retryKind: "continuation",
+          retryKind:
+            boundary === "redispatch before_run" ? null : "continuation",
           processId: 4105,
         },
       ]);
@@ -12536,7 +12632,7 @@ Prefer focused changes.
         {
           state: "running",
           currentRunId: (await active())[0]?.runId,
-          failureRetryCount: 0,
+          failureRetryCount: redispatch ? 1 : 0,
         },
       ]);
     }
