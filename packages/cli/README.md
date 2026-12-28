@@ -161,7 +161,7 @@ Examples of generated validation guidance include `make test`, `just build`, `uv
 
 ### Customizing Agent Behavior
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session. After two visits to the same state during consecutive profile switches without a file change or commit, Symphony suppresses the next return. Update the issue to resume.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session. Symphony suppresses a third visit to the same state during profile switches without file changes or commits. This limit is fixed. Tracker comments alone do not count as progress. Retries in the same state do not add visits. Update the issue to resume.
 
 Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 

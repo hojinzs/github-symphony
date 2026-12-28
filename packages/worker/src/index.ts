@@ -1,3 +1,4 @@
+import { profileFingerprint } from "./profile-progress.js";
 import { startWorkerSocket } from "./worker-socket.js";
 import { usageLimitError } from "./usage-limit.js";
 import { type ChildProcess } from "node:child_process";
@@ -197,7 +198,17 @@ let runtimeAdapter: AgentRuntimeAdapter | null = null;
 let shutdownPromise: Promise<void> | null = null;
 let orchestratorChannelDrainPending = false;
 const pendingOrchestratorChannelPayloads: string[] = [];
+let profileBaseline: string | null | undefined;
 let profileSwitchProgress: boolean | undefined;
+
+function recordProfileProgress() {
+  if (profileBaseline === undefined || profileSwitchProgress !== undefined)
+    return;
+  profileSwitchProgress =
+    profileBaseline === null ||
+    profileFingerprint(launcherEnv.WORKING_DIRECTORY!) !== profileBaseline;
+}
+
 let gitSyncSucceeded = false;
 let orchestratorHeartbeatTimer: NodeJS.Timeout | null = null;
 const MAX_PENDING_ORCHESTRATOR_CHANNEL_PAYLOADS = 16;
@@ -398,6 +409,7 @@ function startOrchestratorHeartbeatTimer(): void {
 }
 
 function stopOrchestratorHeartbeatTimer(): void {
+  recordProfileProgress();
   if (!orchestratorHeartbeatTimer) {
     return;
   }
@@ -715,9 +727,9 @@ async function startAssignedRun() {
 // Resolve against the original default, before selectWorkerWorkflow substitutes
 // the launch runtime. A profile ID pins all fields, including the model.
 function createTurnGate(workflow: WorkflowDefinition, env: NodeJS.ProcessEnv) {
-  const baseline = Object.keys(workflow.agent.runtimeByState).length
-    ? captureTurnBoundarySnapshot(env.WORKING_DIRECTORY!)
-    : null;
+  if (Object.keys(workflow.agent.runtimeByState).length) {
+    profileBaseline = profileFingerprint(env.WORKING_DIRECTORY!);
+  }
   let failures = 0;
   let warned = false;
   const threshold = resolveRefreshFailureThreshold(
@@ -732,13 +744,6 @@ function createTurnGate(workflow: WorkflowDefinition, env: NodeJS.ProcessEnv) {
     if (refresh.state === "active" && refresh.stateName) {
       const next = resolveRuntimeForState(workflow, refresh.stateName);
       if (next && next.profileId !== env.SYMPHONY_RUNTIME_PROFILE) {
-        if (baseline) {
-          const current = captureTurnBoundarySnapshot(env.WORKING_DIRECTORY!);
-          profileSwitchProgress =
-            baseline.fingerprint === null ||
-            current.fingerprint !== baseline.fingerprint ||
-            current.headSha !== baseline.headSha;
-        }
         return "runtime_profile_changed";
       }
     }
@@ -2083,6 +2088,7 @@ async function synchronizeFinalBranch(
   cwd: string,
   env: NodeJS.ProcessEnv
 ): Promise<void> {
+  recordProfileProgress();
   const transportState = {
     status: runtimeState.status,
     runPhase:

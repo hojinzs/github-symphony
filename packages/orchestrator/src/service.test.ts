@@ -9664,7 +9664,13 @@ Prefer focused changes.
     });
   });
 
-  it("bounds idle profile loops", { timeout: 30000 }, async () => {
+  it.each(["update", "Done"])(
+    "bounds idle profile loops until %s",
+    { timeout: 30000 },
+    checkProfileLoop
+  );
+
+  async function checkProfileLoop(release: string) {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-retry-attempt-prompt-")
@@ -9788,15 +9794,24 @@ agent:
       );
     }
     await expectDispatch(initial!.runId, snapshot);
-    async function handoff(index: number, progress = false) {
-      state = index === 0 ? "In progress" : index % 2 ? "Check" : "Ready";
-      const runId = spawnImpl.mock.calls[index]![2].env.SYMPHONY_RUN_ID;
+    async function handoff(
+      index: number,
+      progress = false,
+      exit:
+        | "runtime_profile_changed"
+        | "max-turns-reached"
+        | "error" = "runtime_profile_changed"
+    ) {
+      if (exit === "runtime_profile_changed")
+        state = index === 0 ? "In progress" : index % 2 ? "Check" : "Ready";
+      const runId =
+        spawnImpl.mock.calls[workers.length - 1]![2].env.SYMPHONY_RUN_ID;
       await service["applyWorkerChannelEvent"](runId, {
         type: "heartbeat",
         profileSwitchProgress: progress,
         issueId: initial!.issueId,
         lastEventAt: now.toISOString(),
-        runPhase: "succeeded",
+        runPhase: exit === "error" ? "failed" : "succeeded",
         executionPhase: null,
         tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
         rateLimits: null,
@@ -9806,10 +9821,10 @@ agent:
           threadId: null,
           turnId: null,
           turnCount: 1,
-          exitClassification: "runtime_profile_changed",
+          exitClassification: exit,
         },
       });
-      workers[index]?.emit("close", 0, null);
+      workers.at(-1)?.emit("close", exit === "error" ? 1 : 0, null);
       await service.runOnce();
     }
     await handoff(0);
@@ -9862,6 +9877,33 @@ agent:
     // Productive return clears the initial Ready visit. Four idle handoffs
     // after it should stop before a third dispatch to Ready.
     for (let index = 1; index <= 6; index++) {
+      if (index >= 4) {
+        // Interrupt the last worker without a terminal heartbeat.
+        const workerCount = workers.length;
+        const current = await store.loadRun(
+          spawnImpl.mock.calls.at(-1)![2].env.SYMPHONY_RUN_ID
+        );
+        if (index !== 6)
+          await handoff(
+            index,
+            false,
+            index === 4 ? "max-turns-reached" : "error"
+          );
+        service = createService();
+        now = new Date(now.getTime() + 60000);
+        await service.runOnce();
+        if (index === 6) {
+          now = new Date(now.getTime() + 60000);
+          await service.runOnce();
+        }
+        expect(workers).toHaveLength(workerCount + 1);
+        const resumed = await store.loadRun(
+          spawnImpl.mock.calls.at(-1)![2].env.SYMPHONY_RUN_ID
+        );
+        expect(resumed?.profileSwitchStates).toEqual(
+          current?.profileSwitchStates
+        );
+      }
       await handoff(index, index === 2);
       if (index === 2)
         expect(
@@ -9871,8 +9913,8 @@ agent:
       now = new Date(now.getTime() + 1000);
       await service.runOnce();
     }
-    expect(workers).toHaveLength(7);
-    const stoppedId = spawnImpl.mock.calls[6]![2].env.SYMPHONY_RUN_ID;
+    expect(workers).toHaveLength(10);
+    const stoppedId = spawnImpl.mock.calls[9]![2].env.SYMPHONY_RUN_ID;
     expect(await store.loadRun(stoppedId)).toMatchObject({
       status: "suppressed",
       nextRetryAt: null,
@@ -9889,11 +9931,18 @@ agent:
     expect((await service.runOnce()).warnings).toContainEqual(
       expect.stringContaining("Runtime profile loop")
     );
-    expect(workers).toHaveLength(7);
+    expect(workers).toHaveLength(10);
+    if (release === "Done") {
+      state = "Done";
+      expect((await service.runOnce()).warnings).not.toContainEqual(
+        expect.stringContaining("Runtime profile loop")
+      );
+      return;
+    }
     updatedAt = now.toISOString();
     await service.runOnce();
-    expect(workers).toHaveLength(8);
-  });
+    expect(workers).toHaveLength(11);
+  }
 
   it("renders a queued failure retry attempt during ordinary dispatch", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";

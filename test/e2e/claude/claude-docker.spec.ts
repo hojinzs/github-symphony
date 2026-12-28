@@ -584,6 +584,14 @@ global.fetch = async (url, options) => {
     }
 
     expect(failureResult.exitCode).toBe(1);
+    const failedHeartbeat = failureResult.stderr
+      .split("\n")
+      .filter((line) => line.startsWith('{"type":"heartbeat"'))
+      .at(-1);
+    expect(JSON.parse(failedHeartbeat!)).toMatchObject({
+      runPhase: "failed",
+      profileSwitchProgress: false,
+    });
     expect(failureResult.stderr).toContain(
       '"runPhase":"failed","lastError":"git_transport_failed:'
     );

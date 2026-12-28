@@ -226,9 +226,11 @@ ends the run successfully with `runtime_profile_changed` in
 The usual continuation retry selects the current profile and starts a fresh
 session. The branch and workpad carry context across the boundary.
 
-For consecutive profile switches, the daemon records dispatch states in
-`profileSwitchStates` across restarts. A change in Git status or HEAD during
-a run clears the history. Before a third visit to the same state, Symphony
+The daemon persists profile visits in `profileSwitchStates` across restarts,
+failures and turn limits. Resuming the same state does not add a visit.
+Changes to tracked or untracked files, HEAD, local branches or remote-tracking
+refs during a run clear the history. Tracker comments alone do not.
+The limit is fixed. Before a third visit to the same state, Symphony
 suppresses the retry and reports a runtime profile loop in status, the run
 record and logs. A new tracker update timestamp or state releases the hold.
 This guard is independent of the failure retry budget.
