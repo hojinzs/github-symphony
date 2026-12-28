@@ -14,6 +14,12 @@ describe("resolveExitRunPhase", () => {
     ).toBe("failed");
   });
 
+  it("keeps a child exit from completing the worker during final sync", () => {
+    expect(resolveExitRunPhase("finishing", { code: 0, signal: null })).toBe(
+      "finishing"
+    );
+  });
+
   it("preserves an existing terminal phase", () => {
     expect(
       resolveExitRunPhase("timed_out", { code: 1, signal: "SIGTERM" })

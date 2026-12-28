@@ -454,6 +454,7 @@ global.fetch = async (url, options) => {
       )
       .map((line) => JSON.parse(line) as Record<string, unknown>)
       .filter((event) => event.tokenUsage !== undefined);
+    assertFinalPushHeartbeats(result.stderr);
     expect(claudeTokenEvents.length).toBeGreaterThan(0);
     expect(claudeTokenEvents.at(-1)).toMatchObject({
       type: "heartbeat",
@@ -722,6 +723,7 @@ lines.on("line", (line) => {
       "-c",
       String.raw`model="team \"a\"\\fast"`,
     ]);
+    assertFinalPushHeartbeats(successResult.stderr);
     expect(successResult.stderr).toContain(
       "host Git transport pushed feat/assigned"
     );
@@ -1401,6 +1403,30 @@ async function readOptional(path: string): Promise<string> {
   }
 }
 
+function assertFinalPushHeartbeats(stderr: string) {
+  const heartbeats = stderr
+    .split("\n")
+    .filter((line) => line.startsWith('{"type":"heartbeat"'))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(
+    heartbeats.filter(
+      (event) =>
+        event.runPhase === "succeeded" && event.gitSyncSucceeded !== true
+    )
+  ).toEqual([]);
+  // The worker announces final sync, then the timer fires during receive-pack.
+  expect(
+    heartbeats.filter(
+      (event) =>
+        event.runPhase === "finishing" && event.gitSyncSucceeded === false
+    ).length
+  ).toBeGreaterThanOrEqual(2);
+  expect(heartbeats.at(-1)).toMatchObject({
+    runPhase: "succeeded",
+    gitSyncSucceeded: true,
+  });
+}
+
 async function createAuthenticatedGitServer(
   projectRoot: string,
   token: string
@@ -1490,7 +1516,11 @@ async function createAuthenticatedGitServer(
         }
         responded = true;
         response.writeHead(status, headers);
-        response.end(output.subarray(separator + 4));
+        const finish = () => response.end(output.subarray(separator + 4));
+        // Hold the push response beyond one 10-second worker heartbeat.
+        if (requestUrl.pathname.endsWith("/git-receive-pack"))
+          setTimeout(finish, 11_000);
+        else finish();
       });
       request.pipe(backend.stdin);
     }
