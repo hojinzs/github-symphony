@@ -3982,6 +3982,7 @@ export class OrchestratorService {
     }
     // Render the issue prompt from the workflow template
     const promptVariables = buildPromptVariables(issue, {
+      profile,
       attempt: options.attempt ?? null,
       executionPhase: resolveWorkflowExecutionPhase({
         issueState: issue.state,

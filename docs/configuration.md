@@ -563,6 +563,22 @@ gate: configure a Liquid conditional in the prompt when planning runs must not
 implement. Existing prompts that do not reference the variable keep their
 current behavior.
 
+### Runtime prompt variables
+
+Dispatch selects a runtime for the current issue state. A retry can select a
+different profile if the state changes. `workflow preview` uses the preview
+issue's state for the same selection.
+
+- `{{ runtime.profile }}` is the selected profile ID or `default` when no route matches.
+- `{{ runtime.kind }}` is the selected runtime's kind (`codex-app-server`, `claude-print`, or `custom`). Legacy `codex` workflows use `codex-app-server`.
+- `{{ runtime.model }}` is the configured model or an empty string when unset.
+
+```liquid
+{% if runtime.kind == "claude-print" %}
+Use the Claude skill invocation syntax.
+{% endif %}
+```
+
 ### GitHub Project provider profile
 
 For `tracker.kind: github-project`, configure GitHub-specific settings in

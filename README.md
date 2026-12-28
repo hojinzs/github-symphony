@@ -954,6 +954,9 @@ Available template variables:
 | `{{issue.number}}`      | Issue number                             |
 | `{{attempt}}`           | Retry attempt number (null on first run) |
 | `{{execution_phase}}`   | `planning`, `implementation`, or null    |
+| `{{runtime.profile}}`   | Selected profile ID or `default`         |
+| `{{runtime.kind}}`      | Runtime kind, e.g. `claude-print`        |
+| `{{runtime.model}}`     | Configured model or an empty string      |
 | `{{guidelines}}`        | Prompt guidelines from WORKFLOW.md       |
 
 `tracker.provider.planning_states` classifies matching states as `planning`; it does not
