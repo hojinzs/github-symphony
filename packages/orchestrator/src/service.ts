@@ -1470,6 +1470,7 @@ export class OrchestratorService {
               candidate.processId === pid && candidate.status === "running"
           );
           if (run) await this.publishAssignedBranchForRun(run);
+          const exitedBeforeStop = run && this.workerExitResults.has(run.runId);
           // Publication can outlive the worker. Only reserve a retry for
           // a process we actually signalled, never an earlier failure.
           if (
@@ -1481,6 +1482,7 @@ export class OrchestratorService {
             !run ||
             run.runPhase === "failed" ||
             run.runPhase === "succeeded" ||
+            exitedBeforeStop ||
             run.workerExitCode != null ||
             run.workerExitSignal != null
           )
@@ -4206,17 +4208,17 @@ export class OrchestratorService {
       }
     };
     // A child can exit while its descendants still hold stderr open.
-    // Retire it immediately so shutdown cannot claim an independent exit.
+    // Record the leader result immediately but keep live groups signalable.
     let exitRecorded = false;
     const observeExit = (
       code: number | null,
       signal: NodeJS.Signals | null
     ) => {
-      if (exitRecorded) return;
-      exitRecorded = true;
-      if (child.pid) {
+      if (child.pid && !this.isProcessRunning(child.pid)) {
         this.retireWorkerPid(child.pid);
       }
+      if (exitRecorded) return;
+      exitRecorded = true;
       this.logVerbose(
         `[worker-exited] ${runId} (code=${code ?? "null"}, signal=${signal ?? "null"})`
       );

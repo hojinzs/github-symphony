@@ -346,6 +346,8 @@ done
 test "$(grep -l "status=running" "$CONFIG_DIR-retry"/projects/*/runs/*/worker.log | wc -l)" -eq 2
 node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-retry" project stop --project-dir "$retry"
 wait "$retry_pid"
+echo "reached: stalled worker received the operator stop"
+grep -F "received SIGTERM, shutting down gracefully" "$CONFIG_DIR-retry"/projects/*/runs/*/worker.log
 echo "reached: operator stop preserves continuation attempt"
 jq -se "[.[] | select(.status == \"retrying\" and .attempt == 1)] | length == 1" "$CONFIG_DIR-retry"/projects/*/runs/*/run.json
 sed -i "s/STUB_SCENARIO=stall/STUB_SCENARIO=retry-attempt/" "$retry/.env"

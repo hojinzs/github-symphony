@@ -11745,6 +11745,7 @@ Prefer focused changes.
       processId?: number | null;
       maxFailureRetries?: number;
       killImpl?: () => void;
+      isProcessRunning?: (pid: number) => boolean;
     } = {}
   ) {
     let currentTime = new Date("2026-03-08T00:00:00.000Z");
@@ -11849,7 +11850,8 @@ Prefer focused changes.
       killImpl: options.killImpl,
       spawnImpl: spawnImpl as never,
       isProcessRunning:
-        options.processId === undefined ? undefined : () => false,
+        options.isProcessRunning ??
+        (options.processId === undefined ? undefined : () => false),
       now: () => currentTime,
     });
 
@@ -12364,9 +12366,12 @@ Prefer focused changes.
     }
   );
 
-  async function createDueRetryFixture() {
+  async function createDueRetryFixture(
+    isProcessRunning?: (pid: number) => boolean
+  ) {
     const killImpl = vi.fn();
     const fixture = await createSuccessfulFinalizationFixture("Todo", {
+      isProcessRunning,
       killImpl,
     });
     const { store, service, fetchIssueStatesByIds, advanceToRetryDue } =
@@ -12396,6 +12401,37 @@ Prefer focused changes.
     ]);
     return { ...fixture, killImpl, queued };
   }
+
+  it("terminates surviving descendants without forgiving the leader failure", async () => {
+    let alive = true;
+    const { service, store, spawnImpl, killImpl } = await createDueRetryFixture(
+      (pid) => pid === 4105 && alive
+    );
+    const worker = Object.assign(new EventEmitter(), {
+      pid: 4105,
+      unref: vi.fn(),
+    });
+    spawnImpl.mockReturnValueOnce(worker);
+    killImpl.mockImplementation(() => {
+      alive = false;
+    });
+    await service.runOnce();
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    // The leader exits after shutdown reads the run, before it signals the group.
+    const loadRuns = store.loadRuns.bind(store);
+    vi.spyOn(store, "loadRuns").mockImplementationOnce(async (options) => {
+      const runs = await loadRuns(options);
+      worker.emit("exit", 1, null);
+      return runs;
+    });
+    await service.shutdown();
+    expect(killImpl).toHaveBeenCalledWith(4105, "SIGTERM");
+    expect(await store.loadRun(owner!.currentRunId!)).toMatchObject({
+      status: "running",
+      workerExitCode: 1,
+    });
+    worker.emit("close", 1, null);
+  });
 
   it("charges an independent worker failure even if shutdown precedes stdio close", async () => {
     const { service, store, projectConfig, fetchImpl, spawnImpl, killImpl } =
