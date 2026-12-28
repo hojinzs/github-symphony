@@ -1438,6 +1438,109 @@ Prompt body`
     });
   });
 
+  it("redacts managed project values from Claude errors without runtime profiles", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture("claude");
+    await writeFile(
+      join(repoDir, ".env"),
+      "CUSTOM_SETTING=postgres://u:dummy@db/x y\n"
+    );
+    vi.stubEnv("CUSTOM_SETTING", "overridden");
+    try {
+      const report = await withCwd(repoDir, () =>
+        runDoctorDiagnostics(
+          baseOptions(join(repoDir, "missing")),
+          [],
+          authDependencies({
+            pathEnv,
+            inspectManagedProjectSelection: async () => ({
+              kind: "resolved",
+              projectId: "tenant-a",
+              projectConfig: {
+                ...createProjectConfig(repoDir),
+                projectDir: repoDir,
+              },
+            }),
+            getProjectDetail: (async () => createProjectDetail()) as never,
+            execFileSync: ((command: string, args: string[] = []) => {
+              if (command === "claude" && args[0] === "--version") {
+                throw {
+                  status: 1,
+                  stderr: "mise ERROR parsing line: postgres://u:dummy@db/x y",
+                };
+              }
+              return "ok";
+            }) as never,
+          })
+        )
+      );
+      expect(
+        report.checks.find((check) => check.id === "claude_binary")?.summary
+      ).toContain("mise ERROR parsing line: [REDACTED]");
+      expect(JSON.stringify(report)).not.toContain("dummy@db");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses and redacts Claude dotenv credentials before registration", async () => {
+    const { repoDir, pathEnv } = await createWorkflowFixture();
+    const agent = join(pathEnv, "fake-agent");
+    await writeFile(
+      join(repoDir, "WORKFLOW.md"),
+      `---
+tracker:
+  kind: github-project
+runtime:
+  kind: claude-print
+  command: ${agent}
+runtimes:
+  review:
+    kind: claude-print
+    command: ${agent}
+---
+Prompt`
+    );
+    await writeFile(
+      join(repoDir, ".env"),
+      "ANTHROPIC_API_KEY=fixture-key\nCUSTOM_SETTING=fixture-value\n"
+    );
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    try {
+      const report = await withCwd(repoDir, () =>
+        runDoctorDiagnostics(
+          baseOptions(join(repoDir, "missing")),
+          [],
+          authDependencies({
+            pathEnv,
+            execFileSync: ((
+              command: string,
+              args: string[],
+              options: { env: NodeJS.ProcessEnv }
+            ) => {
+              if (command === agent && args[0] === "--version") {
+                expect(options.env.ANTHROPIC_API_KEY).toBeUndefined();
+                throw {
+                  status: 1,
+                  stderr: "mise ERROR parsing fixture-key and fixture-value",
+                };
+              }
+              return "ok";
+            }) as never,
+          })
+        )
+      );
+      expect(
+        report.checks.find((check) => check.id === "runtime_auth")?.status
+      ).toBe("pass");
+      expect(
+        report.checks.find((check) => check.id === "claude_binary")?.summary
+      ).toContain("mise ERROR parsing [REDACTED] and [REDACTED]");
+      expect(JSON.stringify(report)).not.toMatch(/fixture-(key|value)/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("adds Claude readiness checks for Claude runtime commands", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
     const workspaceDir = join(configDir, "workspaces");

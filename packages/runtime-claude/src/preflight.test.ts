@@ -30,8 +30,13 @@ describe("Claude runtime preflight", () => {
       HOME: "/home/operator",
       VOLTA_HOME: "/tools/volta",
       ASDF_DATA_DIR: "/tools/asdf",
+      ASDF_CLAUDE_VERSION: "1.2.3",
+      MISE_DATA_DIR: "/tools/mise",
+      MISE_CONFIG_DIR: "/config/mise",
     };
     for (const [key, value] of Object.entries(paths)) vi.stubEnv(key, value);
+    vi.stubEnv("MISE_GITHUB_TOKEN", "mise-secret");
+    vi.stubEnv("ANTHROPIC_API_KEY", "claude-secret");
     vi.stubEnv("OPENAI_API_KEY", "other-profile");
     vi.stubEnv("GH_SYMPHONY_HTTP_TOKEN", "operator-only");
     try {
@@ -81,6 +86,154 @@ echo "claude 1.2.3"
         vi.unstubAllEnvs();
         await rm(cwd, { recursive: true, force: true });
       }
+    }
+  );
+
+  it("reports the shim exit and redacted stderr without raw error details", async () => {
+    const report = await runClaudePreflight(
+      {
+        cwd: process.cwd(),
+        includeMcpConfig: false,
+        env: { ANTHROPIC_API_KEY: "private-value" },
+      },
+      {
+        execFileSync: vi.fn((command: string) => {
+          if (command === "which") return "/bin/claude";
+          throw Object.assign(new Error("raw failure private-value"), {
+            status: 42,
+            stderr:
+              "mise: no version selected\nTOKEN=hidden private-value ghp_canary",
+          });
+        }) as never,
+        platform: "linux",
+      }
+    );
+    const text = formatClaudePreflightText(report);
+    expect(text).toContain("42");
+    expect(text).toContain("mise: no version selected");
+    expect(JSON.stringify(report)).not.toMatch(
+      /private-value|hidden|ghp_canary|raw failure/
+    );
+  });
+
+  it.each([
+    [
+      "inline comment",
+      "DATABASE_URL=postgres://u:private@db/x y # primary",
+      "postgres://u:private@db/x y",
+    ],
+    ["duplicate key", "KEY=private value\nKEY=other", "private value"],
+    [
+      "multiline quote",
+      'KEY="first\nprivate" trailing',
+      'first\nprivate" trailing',
+    ],
+    ["missing suffix", "pasted-private", "pasted-private"],
+    ["external file", "", "private" + "x".repeat(600)],
+  ])("masks mise parse input with %s", async (scenario, dotenv, payload) => {
+    const suffix =
+      scenario === "missing suffix" ? "" : "', error at line index: 7";
+    const cwd = await mkdtemp(join(tmpdir(), "claude-dotenv-"));
+    try {
+      await writeFile(join(cwd, ".env"), dotenv);
+      const report = await runClaudePreflight(
+        {
+          cwd,
+          projectDir: cwd,
+          executable: "/bin/claude",
+          includeMcpConfig: false,
+        },
+        {
+          execFileSync: (() => {
+            throw {
+              status: 1,
+              stderr: `mise ERROR Error parsing line: '${payload}${suffix}`,
+            };
+          }) as never,
+        }
+      );
+      expect(JSON.stringify(report)).not.toContain("private");
+      expect(report.checks[0]?.summary).toContain(
+        "Error parsing line: '[REDACTED]" + suffix
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      "sensitive process names",
+      {
+        DATABASE_URL: "db-private",
+        APP_PASS: "pass-private",
+        APP_PASSWD: "passwd-private",
+        APP_PAT: "pat-private",
+        COOKIE: "cookie-private",
+        CHAT_WEBHOOK_URL: "hook-private",
+        GIT_AUTHOR_NAME: "e",
+      },
+      "db-private pass-private passwd-private pat-private cookie-private hook-private",
+    ],
+    [
+      "overlapping values",
+      { A_TOKEN: "abcd1234", B_TOKEN: "abcd1234-REMAINDER" },
+      "abcd1234-REMAINDER",
+    ],
+    [
+      "encoded and split values",
+      { APP_TOKEN: "abc/def" },
+      "abc%2Fdef abc/\ndef",
+    ],
+  ] as const)(
+    "redacts %s in shim diagnostics",
+    async (_, variables, output) => {
+      try {
+        for (const [name, value] of Object.entries(variables))
+          vi.stubEnv(name, value);
+        const report = await runClaudePreflight(
+          {
+            cwd: process.cwd(),
+            executable: "/bin/claude",
+            includeMcpConfig: false,
+          },
+          {
+            execFileSync: (() => {
+              throw { status: 1, stderr: "mise error " + output };
+            }) as never,
+          }
+        );
+        expect(report.checks[0]?.summary).toMatch(
+          /mise error (?:\[REDACTED\] ?)+$/
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it.each([
+    [
+      { status: 1, stdout: "mise: invalid version", stderr: "" },
+      "mise: invalid version",
+    ],
+    [{ code: "ENOBUFS", stderr: "truncated" }, "exceeded the output limit"],
+  ] as const)(
+    "reports %s without a misleading PATH error",
+    async (failure, expected) => {
+      const report = await runClaudePreflight(
+        {
+          cwd: process.cwd(),
+          executable: "/bin/claude",
+          includeMcpConfig: false,
+        },
+        {
+          execFileSync: (() => {
+            throw failure;
+          }) as never,
+        }
+      );
+      expect(report.checks[0]?.summary).toContain(expected);
     }
   );
 

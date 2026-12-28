@@ -1055,12 +1055,27 @@ The operator API reads `GH_SYMPHONY_HTTP_TOKEN` from the managed project’s
 `.env`. After upgrading, an existing value becomes the live API token on
 restart. The process environment takes precedence, even when blank (which
 generates a random token). Write the value without quotes in `.env` because
-the parser preserves quote characters. Workers and all agent profiles exclude
-this variable, including custom commands with environment inheritance.
+the parser preserves quote characters. The orchestrator removes the token
+before dispatch. If a login profile exports `GH_SYMPHONY_HTTP_TOKEN`, the
+worker still receives it when the login shell loads that profile. The worker
+filters it out before launching any agent, even with custom environment
+inheritance enabled.
 
-Claude binary lookup and `claude --version` receive `PATH`, `HOME`, `VOLTA_HOME`
-and `ASDF_DATA_DIR` for executable and shim resolution. Windows also passes
-`USERPROFILE`, `SystemRoot` and `PATHEXT`. They receive no profile credentials.
+Claude binary lookup and `claude --version` receive `PATH`, `HOME`, `VOLTA_HOME`,
+`ASDF_DATA_DIR`, `ASDF_CLAUDE_VERSION`, `MISE_DATA_DIR` and `MISE_CONFIG_DIR`.
+Set custom version manager directories and `ASDF_CLAUDE_VERSION` in the project
+`.env` for workers and export them in the shell for `doctor` and `workflow init`.
+Windows also passes `USERPROFILE`, `SystemRoot` and `PATHEXT`. Profile
+credentials are excluded. If a shim exits unsuccessfully, preflight reports
+the exit status and a redacted excerpt of its standard error (or standard output
+if standard error is empty). When mise reports a dotenv parse error, preflight
+hides the quoted input and keeps the line index when available.
+
+For wrappers that need other variables, set `runtime.command` to the absolute
+path of the real Claude executable (for example, `/opt/claude/bin/claude`).
+Workers and `doctor` use that setting. `workflow init` checks `claude` before
+writing the workflow, so run `PATH="/opt/claude/bin:$PATH" gh-symphony workflow init`
+and then set `runtime.command` in the generated file.
 
 Only the listed `SYMPHONY_*` names pass through to agent processes, including
 on resumed turns and with custom `inherit_environment: true`. This keeps

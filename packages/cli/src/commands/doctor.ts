@@ -69,6 +69,7 @@ import {
 import type { GlobalOptions } from "../index.js";
 import { resolveRuntimeRoot } from "../orchestrator-runtime.js";
 import {
+  resolveManagedProjectDirectory,
   resolveManagedProjectEnvironment,
   resolveWorkflowEnvironment,
 } from "../managed-project-environment.js";
@@ -2049,13 +2050,14 @@ export async function runDoctorDiagnostics(
       : parsedArgs.projectDir
         ? join(parsedArgs.projectDir, "WORKFLOW.md")
         : null;
-  const workflowEnv =
+  const projectDir =
     resolvedProjectConfig.kind === "resolved"
-      ? resolveManagedProjectEnvironment(
+      ? resolveManagedProjectDirectory(
           resolvedProjectConfig.projectConfig,
           runtimeRoot
         )
-      : resolveWorkflowEnvironment(parsedArgs.projectDir ?? process.cwd());
+      : (parsedArgs.projectDir ?? process.cwd());
+  const workflowEnv = resolveWorkflowEnvironment(projectDir);
   const workflow = await checkWorkflow(
     process.cwd(),
     deps,
@@ -2199,6 +2201,7 @@ export async function runDoctorDiagnostics(
           {
             cwd,
             env: workflowEnv,
+            projectDir,
             executable: runtime?.command,
             versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
             command: parsed.agentCommand,
@@ -2748,7 +2751,8 @@ export async function runDoctorDiagnostics(
       const claudePreflight = await runClaudePreflight(
         {
           cwd: process.cwd(),
-          env: process.env,
+          env: workflowEnv,
+          projectDir,
           versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
           command: resolveClaudeCommandBinary(workflow.command) ?? undefined,
           includeGhAuth: false,

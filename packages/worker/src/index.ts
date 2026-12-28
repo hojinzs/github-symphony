@@ -614,6 +614,7 @@ async function startAssignedRun() {
       const preflight = await runClaudePreflight({
         cwd: launcherEnv.WORKING_DIRECTORY!,
         env: launcherEnv,
+        projectDir: launcherEnv.SYMPHONY_PROJECT_DIR,
         command: claudeCommand,
         authMode: resolveClaudePreflightAuthMode(workflow),
         includeGhAuth: !hasGitHubGraphqlToken,
