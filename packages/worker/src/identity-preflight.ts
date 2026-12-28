@@ -6,6 +6,10 @@ import {
   extractIssueNumberFromIdentifier,
   extractIssueNumbersFromBranch,
 } from "@gh-symphony/core";
+import {
+  buildWorkspaceGitEnvironment,
+  workspaceGitArgs,
+} from "./git-transport.js";
 
 /**
  * Startup identity preflight (#507): before launching the agent, verify that
@@ -134,7 +138,10 @@ export async function runWorkerIdentityPreflight(
 
 function captureGitOutput(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    const child = spawn("git", ["-C", cwd, ...args], { stdio: "pipe" });
+    const child = spawn("git", workspaceGitArgs(["-C", cwd, ...args]), {
+      env: buildWorkspaceGitEnvironment(),
+      stdio: "pipe",
+    });
     const stdout: Buffer[] = [];
     child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.once("error", () => resolve(null));

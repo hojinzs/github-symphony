@@ -1,4 +1,9 @@
 import { spawnSync } from "node:child_process";
+import {
+  buildWorkspaceGitEnvironment,
+  workspaceGitArgs,
+} from "./git-transport.js";
+
 const DEFAULT_MAX_NONPRODUCTIVE_TURNS = 3;
 
 export type TurnWorkspaceSnapshot = {
@@ -40,9 +45,10 @@ export function captureTurnWorkspaceSnapshot(
   const headSha = captureGitHeadSha(cwd);
   const result = spawnSync(
     "git",
-    ["status", "--porcelain=v1", "--untracked-files=all"],
+    workspaceGitArgs(["status", "--porcelain=v1", "--untracked-files=all"]),
     {
       cwd,
+      env: buildWorkspaceGitEnvironment(),
       encoding: "utf8",
     }
   );
@@ -129,8 +135,9 @@ export function evaluateTurnProgress(
 }
 
 function captureGitHeadSha(cwd: string): string | null {
-  const result = spawnSync("git", ["rev-parse", "HEAD"], {
+  const result = spawnSync("git", workspaceGitArgs(["rev-parse", "HEAD"]), {
     cwd,
+    env: buildWorkspaceGitEnvironment(),
     encoding: "utf8",
   });
 
