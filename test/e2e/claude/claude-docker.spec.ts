@@ -304,6 +304,11 @@ runtimes:
     kind: claude-print
     command: claude
     model: worker-model
+  tool:
+    kind: custom
+    command: tool
+    auth:
+      env: TOOL_SECRET
 ---
 Worker prompt.
 `,
@@ -376,6 +381,8 @@ global.fetch = async (url, options) => {
       CLAUDE_STUB_CALL_HOST_MCP: "true",
       NODE_OPTIONS: `--require ${fetchMockPath}`,
       ANTHROPIC_API_KEY: "stub-anthropic-key",
+      OPENAI_API_KEY: "stub-openai-key",
+      TOOL_SECRET: "stub-tool-secret",
       GITHUB_GRAPHQL_TOKEN: "stub-token",
       GITHUB_TOKEN: "stub-github-token",
       GH_TOKEN: "stub-gh-token",
@@ -460,7 +467,10 @@ global.fetch = async (url, options) => {
     // produce exactly two worker turns and no third continuation turn.
     expect(invocations.length).toBe(3);
     const workerInvocations = invocations.slice(-2);
-    for (const { argv } of workerInvocations) {
+    for (const { argv, environment } of workerInvocations) {
+      expect(environment.ANTHROPIC_API_KEY).toBe("stub-anthropic-key");
+      expect(environment).not.toHaveProperty("OPENAI_API_KEY");
+      expect(environment).not.toHaveProperty("TOOL_SECRET");
       const index = argv.indexOf("--model");
       expect(argv.slice(index, index + 2)).toEqual(["--model", "worker-model"]);
     }
