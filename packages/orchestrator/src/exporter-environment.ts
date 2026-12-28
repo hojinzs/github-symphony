@@ -39,20 +39,20 @@ export function validateExporterCredentialNames(
   trackerSecretNames: readonly string[],
   retainedNames: ReadonlySet<string> = new Set()
 ): ReadonlySet<string> {
-  const names = new Set([
-    ...(workflow.observability?.otlp?.authReferenceNames ?? []),
-    ...retainedNames,
-  ]);
+  const policy = workflow.observability?.otlp;
+  const references = policy?.authReferenceNames ?? [];
   const owners = profileAuthEnvironmentOwners(workflow);
-  for (const name of names) {
+  // Retained names can outlive the header that declared them on reload.
+  for (const name of references) {
     const profile = owners.get(name);
     if (profile) {
       throw new OtlpValidationError("credential-ownership", {
-        field: headerField(workflow.observability?.otlp, name),
+        field: headerField(policy, name),
         profile,
       });
     }
   }
+  const names = new Set([...references, ...retainedNames]);
   const required = new Set([
     ...trackerSecretNames,
     ...RESERVED_AGENT_API_KEYS,
