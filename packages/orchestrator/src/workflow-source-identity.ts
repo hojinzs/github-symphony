@@ -1,7 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
 import { lstat, readFile, realpath } from "node:fs/promises";
-import { promisify } from "node:util";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
@@ -10,7 +8,7 @@ import type {
   RepositoryRef,
 } from "@gh-symphony/core";
 
-const execFileAsync = promisify(execFile);
+import { execWorkspaceGit } from "./workspace-git.js";
 
 export type WorkflowSourceRelationship =
   | "linked"
@@ -101,10 +99,7 @@ function normalizePolicyContent(content: string): string {
 }
 
 async function defaultExecGit(cwd: string, args: string[]): Promise<string> {
-  const result = await execFileAsync("git", ["-C", cwd, ...args], {
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const result = await execWorkspaceGit(["-C", cwd, ...args], 16 * 1024 * 1024);
   return result.stdout;
 }
 

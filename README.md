@@ -1222,6 +1222,10 @@ Look for `workspace-cleanup-deferred` in the daemon log. An unreadable checkout
 does not prevent other issues from starting. Recovery and cleanup skip optional
 Git locks so a timed-out status check leaves the index available for new commits.
 
+Recovery and cleanup disable Git hooks and filesystem monitors. Repository
+clean filters can still run during status checks. They must work without
+daemon credentials or global and system Git configuration.
+
 Cleanup does not check stashes or commits reachable only from other local
 branches. Push or back up that work separately. After an upgrade, older runs
 may lack a recorded push SHA (`publishedHead`), so the daemon may keep a
