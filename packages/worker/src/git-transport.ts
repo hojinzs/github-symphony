@@ -10,6 +10,7 @@ import type {
 } from "@gh-symphony/core";
 import { createGitCredentialHelperEnvironment } from "@gh-symphony/runtime-codex";
 
+const inspectionTimeoutMs = 10_000;
 const execFileAsync = promisify(execFile);
 
 export type GitTransportResult = {
@@ -92,20 +93,24 @@ export async function inspectGitWorkBeforeRemoval(
   }
   const env = buildWorkspaceGitEnvironment(process.env, tmpdir());
   try {
-    if (await readUnpublishedWorktreeChanges(cwd, env)) {
+    if (await readUnpublishedWorktreeChanges(cwd, env, inspectionTimeoutMs)) {
       return "git_unpublished_worktree";
     }
     const head = (
-      await runGit(cwd, env, ["rev-parse", "--verify", "HEAD"])
+      await runGit(
+        cwd,
+        env,
+        ["rev-parse", "--verify", "HEAD"],
+        inspectionTimeoutMs
+      )
     ).trim();
     if (head === publishedHead) return null;
-    const local = await runGit(cwd, env, [
-      "rev-list",
-      "--max-count=1",
-      head,
-      "--not",
-      "--remotes=origin",
-    ]);
+    const local = await runGit(
+      cwd,
+      env,
+      ["rev-list", "--max-count=1", head, "--not", "--remotes=origin"],
+      inspectionTimeoutMs
+    );
     return local.trim() ? "git_unpublished_commits" : null;
   } catch {
     return "git_inspection_failed";
@@ -367,14 +372,22 @@ async function readCurrentBranch(
 
 async function readUnpublishedWorktreeChanges(
   cwd: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  timeout?: number
 ): Promise<GitTransportResult["unpublishedWorktreeChanges"]> {
-  const output = await runGit(cwd, env, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=normal",
-  ]);
+  const output = await runGit(
+    cwd,
+    env,
+    [
+      "-c",
+      "core.fsmonitor=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+    ],
+    timeout
+  );
   const tracked: string[] = [];
   const untracked: string[] = [];
   let trackedOmitted = 0;
@@ -425,13 +438,15 @@ function appendBoundedChange(entries: string[], change: string): 0 | 1 {
 async function runGit(
   cwd: string,
   env: NodeJS.ProcessEnv,
-  args: string[]
+  args: string[],
+  timeout?: number
 ): Promise<string> {
   const safeArgs = ["-c", `core.hooksPath=${devNull}`, ...args];
   try {
     const { stdout } = await execFileAsync("git", safeArgs, {
       cwd,
       env,
+      timeout,
       maxBuffer: 4 * 1024 * 1024,
     });
     return stdout;

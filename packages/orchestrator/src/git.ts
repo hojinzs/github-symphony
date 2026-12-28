@@ -219,12 +219,18 @@ function normalizeWhitespace(value: string): string {
 async function readGitStatusPorcelain(
   repositoryDirectory: string
 ): Promise<string> {
-  return runCommandCapture("git", [
-    "-C",
-    repositoryDirectory,
-    "status",
-    "--porcelain",
-  ]);
+  return runCommandCapture(
+    "git",
+    [
+      "-C",
+      repositoryDirectory,
+      "-c",
+      "core.fsmonitor=false",
+      "status",
+      "--porcelain",
+    ],
+    10_000
+  );
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -240,9 +246,14 @@ export function runGitCommandCapture(args: string[]): Promise<string> {
   return runCommandCapture("git", args);
 }
 
-function runCommandCapture(command: string, args: string[]): Promise<string> {
+function runCommandCapture(
+  command: string,
+  args: string[],
+  timeout?: number
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
+      timeout,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

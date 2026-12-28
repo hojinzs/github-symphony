@@ -634,5 +634,35 @@ echo "reached: check retention of pre-push commit on Done"
 test -d "$beta_repo/.git"
 test "$(git -C "$beta_repo" rev-parse HEAD)" = "$beta_head"
 grep -q "workspace-cleanup-deferred.*reason=git_unpublished_commits" /tmp/restart.log
+# Exercise the real worker exit push without a lease server. The turn fails,
+# but the final heartbeat must identify the commit that reached the remote.
+probe=$(mktemp -d)
+git init -q -b main "$probe/repo"
+git init -q --bare "$probe/remote.git"
+git -C "$probe/repo" -c user.name=Test -c user.email=test@example.org commit -q --allow-empty -m work
+cat > "$probe/WORKFLOW.md" <<EOF
+---
+tracker:
+  kind: file
+  active_states: [Ready]
+  terminal_states: [Done]
+runtime:
+  kind: custom
+  command: /usr/bin/true
+---
+smoke
+EOF
+env -i PATH="$PATH" HOME="$probe" WORKING_DIRECTORY="$probe/repo" \
+  WORKSPACE_RUNTIME_DIR="$probe/runtime" SYMPHONY_WORKFLOW_PATH="$probe/WORKFLOW.md" \
+  SYMPHONY_RUN_ID=heartbeat SYMPHONY_ISSUE_ID=standalone-beta \
+  SYMPHONY_ISSUE_IDENTIFIER=test-owner/test-repo#102 SYMPHONY_TRACKER_ADAPTER=file \
+  SYMPHONY_ASSIGNED_BRANCH=main TARGET_REPOSITORY_CLONE_URL="$probe/remote.git" \
+  SYMPHONY_RUNTIME_PROFILE=default SYMPHONY_MAX_TURNS=1 SYMPHONY_RENDERED_PROMPT=smoke \
+  node /app/packages/worker/dist/index.js 2> "$probe/events" || test "$?" = 1
+published=$(git -C "$probe/remote.git" rev-parse refs/heads/main)
+echo "reached: check published SHA in real worker heartbeat"
+jq -Rne --arg sha "$published" \
+  "[inputs | fromjson? | select(.type == \"heartbeat\")][-1] |
+   .gitSyncSucceeded and .gitSyncHead == \$sha" "$probe/events"
 echo "standalone-project Docker E2E passed"
 '

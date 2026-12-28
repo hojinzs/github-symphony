@@ -12040,7 +12040,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     lastError: string | null,
     legacy = false
   ) {
-    const { service, store, projectConfig } =
+    const { service, store, projectConfig, spawnImpl, fetchImpl } =
       await createSuccessfulFinalizationFixture("Done", { processId: 4205 });
     const run = (await store.loadRun("run-1"))!;
     const workspaceKey = deriveIssueWorkspaceKey(
@@ -12104,18 +12104,36 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     });
     const restart = (writeStderr = vi.fn()) =>
       new OrchestratorService(store, projectConfig, {
+        spawnImpl: spawnImpl as never,
+        fetchImpl: fetchImpl as typeof fetch,
         isProcessRunning: () => false,
         stderr: { write: writeStderr },
         now: () => new Date(run.updatedAt),
       });
-    return { store, run, repositoryPath, workspaceKey, restart, beat };
+    return {
+      store,
+      run,
+      repositoryPath,
+      workspaceKey,
+      restart,
+      beat,
+      spawnImpl,
+      fetchImpl,
+    };
   }
 
   it.each(["commit", "dirty", "clean", "invalid"] as const)(
     "checks the checkout after losing a streaming worker (%s)",
     async (scenario) => {
-      const { store, run, repositoryPath, restart, beat } =
-        await createInterruptedWorkerFixture(null);
+      const {
+        store,
+        run,
+        repositoryPath,
+        restart,
+        beat,
+        spawnImpl,
+        fetchImpl,
+      } = await createInterruptedWorkerFixture(null);
       const git = (...args: string[]) =>
         gitModule.runGitCommandCapture(["-C", repositoryPath, ...args]);
       const commit = () =>
@@ -12151,6 +12169,21 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
           expect.stringContaining("reason=" + reason)
         );
         await access(repositoryPath);
+        if (scenario === "invalid") {
+          fetchImpl.mockResolvedValue(
+            createTrackerResponseWithItems(run.repository!, [
+              { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+            ])
+          );
+          await restarted.runOnce();
+          expect(spawnImpl).toHaveBeenCalledOnce();
+          expect(
+            await store.loadProjectIssueOrchestrations(run.projectId)
+          ).toContainEqual(
+            expect.objectContaining({ issueId: "issue-2", state: "running" })
+          );
+          await access(repositoryPath);
+        }
         if (scenario !== "commit") return;
         const head = await git("rev-parse", "HEAD");
         await restarted.runOnce();

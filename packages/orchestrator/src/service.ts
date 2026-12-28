@@ -5804,8 +5804,15 @@ export class OrchestratorService {
       tenant,
       run
     );
+    // Cleanup independently retains unreadable checkouts. A failed status
+    // cannot supply recovery files, but must not abort the project poll.
     const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
       issueWorkspacePath,
+    }).catch(() => {
+      this.writeStderr(
+        `[incomplete-turn] ${run.issueIdentifier} dirty-status=unknown reason=git_inspection_failed`
+      );
+      return null;
     });
 
     if (!dirtyStatus?.dirty) {
