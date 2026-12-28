@@ -39,3 +39,9 @@ local seed repository in a one-shot container. Each folder contains
 ## Cleanup
 
 The `/tmp` runtime and workspaces are removed when the one-shot container exits.
+
+### Runtime capacity
+
+Start a project once with two Ready issues, two global slots and one slot for
+the default runtime. Verify that only one worker starts and the other issue
+remains unclaimed with `holdReason: runtime_concurrency_limit` and no run ID.

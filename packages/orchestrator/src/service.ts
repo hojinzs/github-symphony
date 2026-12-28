@@ -354,6 +354,16 @@ function parseTimestampMs(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function claimsGlobalSlot(record: IssueOrchestrationRecord): boolean {
+  if (record.state === "retry_queued") {
+    return (
+      record.currentRunId !== null &&
+      record.holdReason !== "runtime_concurrency_limit"
+    );
+  }
+  return isIssueOrchestrationClaimedState(record.state);
+}
+
 function isDueRetryReservation(
   record: IssueOrchestrationRecord,
   now: Date
@@ -1994,11 +2004,7 @@ export class OrchestratorService {
       );
       this.rememberTrackerRateLimits(tenant.projectId, trackerRateLimits);
       const concurrency = await this.getProjectConcurrency(tenant);
-      const currentlyActive = issueRecords.filter(
-        (record) =>
-          isIssueOrchestrationClaimedState(record.state) &&
-          (record.state !== "retry_queued" || record.currentRunId !== null)
-      ).length;
+      const currentlyActive = issueRecords.filter(claimsGlobalSlot).length;
       const availableSlots = Math.max(0, concurrency - currentlyActive);
       const expiredConvergenceLocks = new Map<string, OrchestratorRunRecord>();
 
@@ -2052,6 +2058,18 @@ export class OrchestratorService {
       const maxConcurrentByState =
         await this.loadProjectMaxConcurrentByState(tenant);
 
+      const runtimeLimits =
+        workflowResolution.workflow.agent.maxConcurrentAgentsByRuntime;
+      const runningByProfile = countRunningByProfile(syncedActiveRuns);
+      // Refresh candidate holds on each full poll, including issues that left the queue.
+      if (!issueIdentifier) {
+        issueRecords = issueRecords.filter(
+          (record) => record.state !== "unclaimed" || !record.holdReason
+        );
+        for (const record of issueRecords) {
+          if (!record.currentRunId) delete record.holdReason;
+        }
+      }
       let slotsRemaining = availableSlots;
       for (const issue of sortedCandidates) {
         if (this.shuttingDown) {
@@ -2103,6 +2121,29 @@ export class OrchestratorService {
           },
           issue.identifier
         );
+        const profile = resolveRuntimeForState(
+          workflowResolution.workflow,
+          issue.state
+        );
+        const profileId = profile?.profileId ?? "default";
+        const limit = runtimeLimits[profileId];
+        if (
+          limit !== undefined &&
+          (runningByProfile.get(profileId) ?? 0) >= limit
+        ) {
+          issueRecords = upsertIssueOrchestration(issueRecords, {
+            issueId: issue.id,
+            identifier: issue.identifier,
+            workspaceKey: preferredWorkspaceKey,
+            state: "unclaimed",
+            currentRunId: null,
+            retryEntry: null,
+            ...existingIssueRecord,
+            holdReason: "runtime_concurrency_limit",
+            updatedAt: now.toISOString(),
+          });
+          continue;
+        }
         const existingWorkspace = await this.loadWorkspaceForIssue(
           tenant.projectId,
           issue.tracker.adapter,
@@ -2145,10 +2186,7 @@ export class OrchestratorService {
         }
         if (
           pause &&
-          usesCodex(
-            resolveRuntimeForState(workflowResolution.workflow, issue.state)
-              ?.runtime.kind
-          ) &&
+          usesCodex(profile?.runtime.kind) &&
           !(await pause.allow(now.getTime(), tenant.projectId + "/" + issue.id))
         ) {
           continue;
@@ -2347,6 +2385,7 @@ export class OrchestratorService {
         );
         dispatched += 1;
         slotsRemaining -= 1;
+        incrementRunningProfile(runningByProfile, run);
         activeByState.set(
           normalizedState,
           (activeByState.get(normalizedState) ?? 0) + 1
@@ -3943,6 +3982,7 @@ export class OrchestratorService {
     }
     // Render the issue prompt from the workflow template
     const promptVariables = buildPromptVariables(issue, {
+      profile,
       attempt: options.attempt ?? null,
       executionPhase: resolveWorkflowExecutionPhase({
         issueState: issue.state,
@@ -4635,19 +4675,49 @@ export class OrchestratorService {
         );
       }
 
+      const profile = resolveRuntimeForState(
+        retryWorkflow.workflow,
+        retryAction.issue.state
+      );
+      const profileId = profile?.profileId ?? "default";
+      const limit =
+        retryWorkflow.workflow.agent.maxConcurrentAgentsByRuntime[profileId];
+      if (limit !== undefined) {
+        // Earlier retries in this poll may already own replacement runs.
+        const currentRuns = await this.refreshCurrentRunSnapshot(
+          tenant.projectId,
+          [],
+          issueRecords.filter((record) => record.state === "running")
+        );
+        if ((countRunningByProfile(currentRuns).get(profileId) ?? 0) >= limit) {
+          return this.requeueRetryingRun(
+            tenant,
+            runWithTokens,
+            issueRecords,
+            now,
+            "no available runtime slots",
+            {
+              countFailure: false,
+              advanceAttempt: false,
+              holdReason: "runtime_concurrency_limit",
+            }
+          );
+        }
+      }
       if (
         pause &&
-        usesCodex(
-          resolveRuntimeForState(
-            retryWorkflow.workflow,
-            retryAction.issue.state
-          )?.runtime.kind
-        ) &&
+        usesCodex(profile?.runtime.kind) &&
         !(await pause.allow(
           now.getTime(),
           tenant.projectId + "/" + run.issueId
         ))
       ) {
+        const reservation = issueRecords.find(
+          (record) => record.currentRunId === run.runId
+        );
+        if (reservation?.holdReason === "runtime_concurrency_limit") {
+          delete reservation.holdReason;
+        }
         return { issueRecords, recovered: false };
       }
 
@@ -6649,9 +6719,7 @@ export class OrchestratorService {
     const concurrency = await this.getProjectConcurrency(tenant);
     const claimed = issueRecords.filter(
       (record) =>
-        isIssueOrchestrationClaimedState(record.state) &&
-        (record.state !== "retry_queued" || record.currentRunId !== null) &&
-        !isDueRetryReservation(record, now)
+        claimsGlobalSlot(record) && !isDueRetryReservation(record, now)
     ).length;
     // Due reservations are intentionally excluded above, so retry fire normally
     // reaches this as false. Keep the self-claim guard for any future caller
@@ -6660,7 +6728,7 @@ export class OrchestratorService {
     const retryAlreadyClaimsSlot = issueRecords.some(
       (record) =>
         record.currentRunId === run.runId &&
-        isIssueOrchestrationClaimedState(record.state) &&
+        claimsGlobalSlot(record) &&
         !isDueRetryReservation(record, now)
     );
     return claimed + (retryAlreadyClaimsSlot ? 0 : 1) <= concurrency;
@@ -6672,7 +6740,11 @@ export class OrchestratorService {
     issueRecords: IssueOrchestrationRecord[],
     now: Date,
     error: string,
-    options: { countFailure?: boolean; advanceAttempt?: boolean } = {}
+    options: {
+      countFailure?: boolean;
+      advanceAttempt?: boolean;
+      holdReason?: IssueOrchestrationRecord["holdReason"];
+    } = {}
   ): Promise<{
     issueRecords: IssueOrchestrationRecord[];
     recovered: boolean;
@@ -6797,6 +6869,7 @@ export class OrchestratorService {
             run.issueIdentifier
           ),
         state: suppressed ? "released" : "retry_queued",
+        holdReason: options.holdReason,
         failureRetryCount,
         failureRetrySuppressedState: suppressed
           ? run.issueState
@@ -8270,6 +8343,23 @@ function buildLatestRunMapByIssueId(
   return latestRuns;
 }
 
+function incrementRunningProfile(
+  counts: Map<string, number>,
+  run: OrchestratorRunRecord
+): void {
+  if (run.status !== "running") return;
+  const id = run.runtimeProfile ?? "default";
+  counts.set(id, (counts.get(id) ?? 0) + 1);
+}
+
+function countRunningByProfile(
+  runs: OrchestratorRunRecord[]
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const run of runs) incrementRunningProfile(counts, run);
+  return counts;
+}
+
 function upsertIssueOrchestration(
   issueRecords: IssueOrchestrationRecord[],
   nextRecord: Omit<
@@ -8319,6 +8409,7 @@ function releaseIssueOrchestration(
   }
   return upsertIssueOrchestration(issueRecords, {
     ...record,
+    holdReason: undefined,
     state: "released",
     failureRetryCount: resetFailureRetryBudget ? 0 : record.failureRetryCount,
     failureRetrySuppressedState: resetFailureRetryBudget

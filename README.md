@@ -734,6 +734,8 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
 
+Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
+
 Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
 `gh-symphony setup` generates `WORKFLOW.md` and its support files in the cwd project folder. `project start --project-dir <path>` derives and refreshes runtime configuration from that folder on every start.
@@ -953,6 +955,9 @@ Available template variables:
 | `{{issue.number}}`      | Issue number                             |
 | `{{attempt}}`           | Retry attempt number (null on first run) |
 | `{{execution_phase}}`   | `planning`, `implementation`, or null    |
+| `{{runtime.profile}}`   | Selected profile ID or `default`         |
+| `{{runtime.kind}}`      | Runtime kind, e.g. `claude-print`        |
+| `{{runtime.model}}`     | Configured model or an empty string      |
 | `{{guidelines}}`        | Prompt guidelines from WORKFLOW.md       |
 
 `tracker.provider.planning_states` classifies matching states as `planning`; it does not
