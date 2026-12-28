@@ -305,6 +305,18 @@ cat > "$FIXTURE" <<EOF
 ]
 EOF
 
+# Two eligible issues and two global slots, but just one default runtime slot.
+capped="$PROJECT_ROOT/project-capped"
+write_project "$capped" alpha
+cp "$FIXTURE" /tmp/capped.json
+sed -i "/^agent:/i runtime:\\n  kind: codex-app-server" "$capped/WORKFLOW.md"
+sed -i "s/max_concurrent_agents: 1/max_concurrent_agents: 2\\n  max_concurrent_agents_by_runtime:\\n    default: 1/" "$capped/WORKFLOW.md"
+(cd "$capped" && GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/tmp/capped.json \
+  node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-cap" project start --once)
+echo "reached: runtime cap holds the second candidate without claiming it"
+jq -e "[.[] | select(.state == \"unclaimed\" and .holdReason == \"runtime_concurrency_limit\" and .currentRunId == null)] | length == 1" "$CONFIG_DIR-cap"/projects/*/issues.json
+test "$(find "$CONFIG_DIR-cap" -name worker.log | wc -l)" -eq 1
+
 # Stop a continuation inside before_run, then restart with the same files.
 retry="$PROJECT_ROOT/project-retry"
 write_project "$retry" alpha

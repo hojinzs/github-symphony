@@ -216,7 +216,15 @@ Each dispatch, including a retry or restart, selects a profile from the issue's
 current state using `agent.runtime_by_state`. The choice stays fixed for that
 run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 `codex` settings. The example below runs `plan` for Ready and `default` for
-In progress. Per-profile concurrency limits are validated but not enforced yet.
+In progress.
+
+After each successful turn, the worker checks the confirmed, routable active
+state against the same workflow. States mapped to the same profile can share
+a session. Selecting a different profile, including a model-only change,
+ends the run successfully with `runtime_profile_changed` in
+`runtimeSession.exitClassification` and a matching event in `events.ndjson`.
+The usual continuation retry selects the current profile and starts a fresh
+session. The branch and workpad carry context across the boundary.
 
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so
@@ -247,6 +255,18 @@ agent:
     default: 3
     plan: 1
 ```
+
+The example allows one running `plan` agent and three running `default` agents
+within the project. Global and per-state limits still apply. Omit a profile
+to leave it without a separate cap. Declare `runtime` to enable the `default`
+profile limit.
+
+Each running agent counts against its recorded profile until it stops, even
+if its issue changes state. A due retry checks the profile for the current
+state. When that profile is full, the issue record shows
+`holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
+time and failure budget. Candidates and retries wait for the selected
+profile without switching to another one.
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
@@ -1244,8 +1264,9 @@ along with `OTEL_EXPORTER_OTLP_*HEADERS`, `*CLIENT_KEY`, and
 project environment policy stays unchanged; no agent OTEL inheritance is added.
 
 Exporter auth references must use distinct names from agent, tracker, and reserved
-child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and
-`runtime.auth.env`. A shared name is rejected visibly before OTLP value resolution,
+child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
+every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
+and `doctor` reject a shared name before OTLP value resolution,
 even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
 need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no

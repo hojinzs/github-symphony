@@ -9488,6 +9488,182 @@ Prefer focused changes.
     );
   });
 
+  it("holds capped candidates and lets other profiles dispatch in the same poll", async () => {
+    process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+    const tempRoot = await mkdtemp(join(tmpdir(), "runtime-candidates-"));
+    const repository = await createRepositoryFixture(
+      tempRoot,
+      "acme",
+      "platform",
+      {
+        rawWorkflow: runtimeLimitWorkflow(),
+      }
+    );
+    const store = new OrchestratorFsStore(tempRoot);
+    const config = createProjectConfig(tempRoot, repository);
+    await store.saveProjectConfig(config);
+    const items = [
+      { id: "issue-1", identifier: "acme/platform#1", state: "Ready" },
+      { id: "issue-2", identifier: "acme/platform#2", state: "Ready" },
+      { id: "issue-3", identifier: "acme/platform#3", state: "In progress" },
+    ];
+    const service = new OrchestratorService(store, config, {
+      fetchImpl: vi
+        .fn()
+        .mockResolvedValue(createTrackerResponseWithItems(repository, items)),
+      spawnImpl: vi.fn().mockReturnValue({ pid: 4310, unref: vi.fn() }),
+      isProcessRunning: () => true,
+    });
+    expect((await service.runOnce()).summary.dispatched).toBe(2);
+    expect(
+      (await store.loadAllRuns()).map((run) => run.runtimeProfile).sort()
+    ).toEqual(["default", "plan"]);
+    expect(
+      await store.loadProjectIssueOrchestrations(config.projectId)
+    ).toContainEqual(
+      expect.objectContaining({
+        state: "unclaimed",
+        currentRunId: null,
+        holdReason: "runtime_concurrency_limit",
+      })
+    );
+    // A tracker state change cannot move the live worker to a different pool.
+    items[0]!.state = "In progress";
+    expect((await service.runOnce()).summary.dispatched).toBe(0);
+    expect(
+      await store.loadProjectIssueOrchestrations(config.projectId)
+    ).toContainEqual(
+      expect.objectContaining({
+        issueId: "issue-2",
+        holdReason: "runtime_concurrency_limit",
+      })
+    );
+  });
+
+  async function setupRuntimeHeldContinuation(concurrency: number) {
+    process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+    const tempRoot = await mkdtemp(join(tmpdir(), "runtime-retry-"));
+    const repository = await createRepositoryFixture(
+      tempRoot,
+      "acme",
+      "platform",
+      {
+        rawWorkflow: runtimeLimitWorkflow(),
+      }
+    );
+    const store = new OrchestratorFsStore(tempRoot);
+    const config = createProjectConfig(tempRoot, repository);
+    await store.saveProjectConfig(config);
+    const items = [
+      { id: "issue-1", identifier: "acme/platform#1", state: "Ready" },
+      { id: "issue-2", identifier: "acme/platform#2", state: "In progress" },
+    ];
+    let now = new Date();
+    const workers: EventEmitter[] = [];
+    const spawnImpl = vi.fn(() => {
+      const worker = Object.assign(new EventEmitter(), {
+        pid: 4310 + workers.length,
+        unref: vi.fn(),
+      });
+      workers.push(worker);
+      return worker;
+    });
+    const service = new OrchestratorService(store, config, {
+      concurrency,
+      fetchImpl: vi.fn(async (_url, init) => {
+        if (
+          JSON.parse(String(init.body)).query.includes("query IssueStatesByIds")
+        ) {
+          return Response.json({
+            data: {
+              nodes: items.map((item, index) => ({
+                ...makeTrackerIssueStateLookupNode(repository, item.state),
+                id: item.id,
+                number: index + 1,
+              })),
+            },
+          });
+        }
+        return createTrackerResponseWithItems(repository, items);
+      }) as never,
+      spawnImpl: spawnImpl as never,
+      isProcessRunning: (pid) => pid === 4311 && items[1]!.state !== "Done",
+      now: () => now,
+    });
+    await service.runOnce();
+    const initial = (await store.loadAllRuns()).find(
+      (run) => run.issueId === "issue-1"
+    )!;
+    expect(initial.runtimeProfile).toBe("plan");
+    workers[0]!.emit("close", 0, null);
+    await service.runOnce();
+    const readIssue = async () =>
+      (await store.loadProjectIssueOrchestrations(config.projectId)).find(
+        (record) => record.issueId === initial.issueId
+      )!;
+    const queued = await readIssue();
+    items[0]!.state = "In progress";
+    now = new Date(now.getTime() + 2000);
+    await service.runOnce();
+    expect(spawnImpl).toHaveBeenCalledTimes(2);
+    expect(await readIssue()).toMatchObject({
+      state: "retry_queued",
+      holdReason: "runtime_concurrency_limit",
+      failureRetryCount: 0,
+      retryEntry: { ...queued.retryEntry, error: "no available runtime slots" },
+    });
+    expect(await store.loadRun(initial.runId)).toMatchObject({
+      retryPostponed: { reason: "no available runtime slots" },
+    });
+    function releaseRuntime() {
+      items[1]!.state = "Done";
+      workers[1]!.emit("close", 0, null);
+      now = new Date(now.getTime() + 2000);
+    }
+    return { service, store, items, readIssue, queued, releaseRuntime };
+  }
+
+  it("dispatches another profile while a runtime-held retry owns its issue", async () => {
+    const { service, store, items, readIssue } =
+      await setupRuntimeHeldContinuation(2);
+    // The held retry still owns its issue, but the second global slot is free.
+    items.push({
+      id: "issue-3",
+      identifier: "acme/platform#3",
+      state: "Ready",
+    });
+    await service.runOnce();
+    expect(await store.loadAllRuns()).toContainEqual(
+      expect.objectContaining({ issueId: "issue-3", runtimeProfile: "plan" })
+    );
+    expect((await readIssue()).holdReason).toBe("runtime_concurrency_limit");
+  });
+
+  it("clears the runtime hold when a Codex pause takes over", async () => {
+    const { service, readIssue, releaseRuntime } =
+      await setupRuntimeHeldContinuation(3);
+    releaseRuntime();
+    vi.spyOn(UsagePause.prototype, "allow").mockResolvedValue(false);
+    await service.runOnce();
+    const paused = await readIssue();
+    expect(paused.state).toBe("retry_queued");
+    expect(paused.holdReason).toBeUndefined();
+  });
+
+  it("postpones a continuation until its new runtime has capacity", async () => {
+    const { service, store, readIssue, queued, releaseRuntime } =
+      await setupRuntimeHeldContinuation(3);
+    releaseRuntime();
+    await service.runOnce();
+    const resumed = await readIssue();
+    expect(resumed.state).toBe("running");
+    expect(resumed.holdReason).toBeUndefined();
+    expect(await store.loadRun(resumed.currentRunId!)).toMatchObject({
+      runtimeProfile: "default",
+      attempt: queued.retryEntry!.attempt,
+    });
+  });
+
   it("resolves the current profile and renders the persisted attempt when restarting a continuation", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
@@ -9594,10 +9770,49 @@ agent:
       );
     }
     await expectDispatch(initial!.runId, snapshot);
+    state = "In progress";
+    await service["applyWorkerChannelEvent"](initial!.runId, {
+      type: "heartbeat",
+      issueId: initial!.issueId,
+      lastEventAt: now.toISOString(),
+      runPhase: "succeeded",
+      executionPhase: null,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      rateLimits: null,
+      lastError: null,
+      sessionInfo: {
+        sessionId: "plan-session",
+        threadId: null,
+        turnId: null,
+        turnCount: 1,
+        exitClassification: "runtime_profile_changed",
+      },
+    });
     workers[0]?.emit("close", 0, null);
     await service.runOnce();
+    expect(await store.loadRun(initial!.runId)).toMatchObject({
+      retryKind: "continuation",
+      runtimeSession: { exitClassification: "runtime_profile_changed" },
+    });
+    const events = await readFile(
+      join(
+        store.runDir(initial!.runId, projectConfig.projectId),
+        "events.ndjson"
+      ),
+      "utf8"
+    );
+    expect(
+      events
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toContainEqual(
+      expect.objectContaining({
+        event: "runtime_profile_changed",
+        runtimeProfile: "plan",
+      })
+    );
 
-    state = "In progress";
     now = new Date("2026-03-08T00:00:01.000Z");
     await service.runOnce();
 
@@ -21874,6 +22089,28 @@ function normalizeTrackerProviderFixture(content: string): string {
     ...remaining,
     ...lines.slice(end),
   ].join("\n");
+}
+
+function runtimeLimitWorkflow(): string {
+  return createReadyStateWorkflow()
+    .replace(
+      "active_states:\n    - Ready",
+      "active_states: [Ready, In progress]"
+    )
+    .replace(
+      "agent:",
+      `runtime:
+  kind: codex-app-server
+runtimes:
+  plan:
+    kind: claude-print
+agent:
+  runtime_by_state:
+    Ready: plan
+  max_concurrent_agents_by_runtime:
+    plan: 1
+    default: 1`
+    );
 }
 
 function createReadyStateWorkflow(

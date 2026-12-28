@@ -17,6 +17,7 @@ const SEVERITIES = {
   "tracker.fetchByIds": INFO,
   "tracker.state": INFO,
   "tracker.transition-comment": INFO,
+  runtime_profile_changed: INFO,
   "run-dispatched": INFO,
   "worker-credential-missing": INFO,
   "run-recovered": INFO,
