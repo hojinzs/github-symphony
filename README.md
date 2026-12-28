@@ -66,6 +66,8 @@ Run `gh-symphony project status` to see the start cause and last recorded exit
 reason. `project stop` records the intended target before sending a signal,
 including when `--force` prevents the daemon from writing an exit record.
 If the intent cannot be saved, the CLI warns and still attempts the stop.
+A graceful `project stop` preserves the current attempt and failure count for
+active issues. Workers that already failed still consume a retry.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree
@@ -362,6 +364,10 @@ overview at `/` and per-issue detail pages at `/issues/<encoded-identifier>`,
 where issue identifiers such as `acme/web#42` are URL-encoded as
 `acme%2Fweb%2342`. It is backed by the same JSON API used for status snapshots
 and refresh.
+
+The browser overview shows the runtime profile, kind and model for each active
+run. Runtime slots show running agents against each profile's cap. An infinity
+symbol means the profile has no separate cap. Global and state limits still apply.
 
 HTTP servers bind to `127.0.0.1` unless `--bind-all` is explicitly supplied.
 Every `/api/v1/*` request requires the bearer token printed by `project start`.
@@ -735,7 +741,7 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 ### Project Runtime
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
 
 Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 

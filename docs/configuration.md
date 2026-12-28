@@ -218,16 +218,29 @@ run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 `codex` settings. The example below runs `plan` for Ready and `default` for
 In progress.
 
+After each successful turn, the worker checks the confirmed, routable active
+state against the same workflow. States mapped to the same profile can share
+a session. Selecting a different profile, including a model-only change,
+ends the run successfully with `runtime_profile_changed` in
+`runtimeSession.exitClassification` and a matching event in `events.ndjson`.
+The usual continuation retry selects the current profile and starts a fresh
+session. The branch and workpad carry context across the boundary.
+
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so
 event counts include repeat attempts for the same issue. A Codex usage pause
 applies only to dispatches and retries that select Codex. Claude and custom runs
 leave that pause in place.
 
-The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`,
+The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`, `SYMPHONY_RUNTIME_KIND`,
+`SYMPHONY_RUNTIME_MODEL` (empty for an unset model),
 `SYMPHONY_AGENT_COMMAND`, `SYMPHONY_READ_TIMEOUT_MS` and `SYMPHONY_TURN_TIMEOUT_MS`
 to the worker. The worker looks up that profile in its own copy of `WORKFLOW.md`.
-A missing profile ID or a named profile removed before launch fails startup.
+Startup fails before agent launch if the ID is missing, the named profile was
+removed, or the kind or model differs from dispatch. This includes adding or
+removing a model on the default runtime. The failed attempt retains the original
+dispatch metadata. A worker launched by an older daemon that passes only the
+profile ID can check only whether that profile exists.
 
 For `codex-app-server`, the selected profile's `model` appends `-c` and one quoted `model="<value>"`
 argument to the launch command. Omitting it preserves the command arguments.
@@ -259,6 +272,14 @@ state. When that profile is full, the issue record shows
 `holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
 time and failure budget. Candidates and retries wait for the selected
 profile without switching to another one.
+
+In `status.json` and `/api/v1/state`, `runtimeSlots` lists each profile's
+`running` count and `limit` (null for no separate cap). `heldIssues` pairs
+each waiting issue identifier with its gate reason. Active runs include
+`runtimeProfile`, `runtimeKind` and `model`. Older records without a profile
+count toward `default`. Missing kind and model values appear as null.
+`tokenTotalsByModel` groups input, output and total tokens from retained runs,
+using `unknown` for missing model names. The API still masks per-run `tokenUsage`.
 
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
