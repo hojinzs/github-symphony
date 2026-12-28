@@ -219,12 +219,19 @@ function normalizeWhitespace(value: string): string {
 async function readGitStatusPorcelain(
   repositoryDirectory: string
 ): Promise<string> {
-  return runCommandCapture("git", [
-    "-C",
-    repositoryDirectory,
-    "status",
-    "--porcelain",
-  ]);
+  return runCommandCapture(
+    "git",
+    [
+      "-C",
+      repositoryDirectory,
+      "-c",
+      "core.fsmonitor=false",
+      "--no-optional-locks",
+      "status",
+      "--porcelain",
+    ],
+    10_000
+  );
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -240,9 +247,17 @@ export function runGitCommandCapture(args: string[]): Promise<string> {
   return runCommandCapture("git", args);
 }
 
-function runCommandCapture(command: string, args: string[]): Promise<string> {
+export class GitInspectionTimeoutError extends Error {}
+
+function runCommandCapture(
+  command: string,
+  args: string[],
+  timeout?: number
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
+      timeout,
+      killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -254,7 +269,15 @@ function runCommandCapture(command: string, args: string[]): Promise<string> {
       stderr += String(chunk);
     });
     child.once("error", reject);
-    child.once("exit", (code) => {
+    child.once("exit", (code, signal) => {
+      if (timeout && child.killed && signal === "SIGKILL") {
+        reject(
+          new GitInspectionTimeoutError(
+            `${command} timed out after ${timeout}ms`
+          )
+        );
+        return;
+      }
       if (code === 0) {
         resolve(stdout.trim());
         return;

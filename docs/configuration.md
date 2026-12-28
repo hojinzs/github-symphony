@@ -282,6 +282,14 @@ state. When that profile is full, the issue record shows
 time and failure budget. Candidates and retries wait for the selected
 profile without switching to another one.
 
+In `status.json` and `/api/v1/state`, `runtimeSlots` lists each profile's
+`running` count and `limit` (null for no separate cap). `heldIssues` pairs
+each waiting issue identifier with its gate reason. Active runs include
+`runtimeProfile`, `runtimeKind` and `model`. Older records without a profile
+count toward `default`. Missing kind and model values appear as null.
+`tokenTotalsByModel` groups input, output and total tokens from retained runs,
+using `unknown` for missing model names. The API still masks per-run `tokenUsage`.
+
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
 Profiles use the same schema as `runtime`. A missing or null
@@ -1020,6 +1028,17 @@ non-secret run context. The allowlist is defined by
 | `TARGET_REPOSITORY_NAME`      | Repository name.                                               |
 | `TARGET_REPOSITORY_URL`       | Repository browser URL.                                        |
 
+The operator API reads `GH_SYMPHONY_HTTP_TOKEN` from the managed project’s
+`.env`. After upgrading, an existing value becomes the live API token on
+restart. The process environment takes precedence, even when blank (which
+generates a random token). Write the value without quotes in `.env` because
+the parser preserves quote characters. Workers and all agent profiles exclude
+this variable, including custom commands with environment inheritance.
+
+Claude binary lookup and `claude --version` receive `PATH`, `HOME`, `VOLTA_HOME`
+and `ASDF_DATA_DIR` for executable and shim resolution. Windows also passes
+`USERPROFILE`, `SystemRoot` and `PATHEXT`. They receive no profile credentials.
+
 Only the listed `SYMPHONY_*` names pass through to agent processes, including
 on resumed turns and with custom `inherit_environment: true`. This keeps
 `SYMPHONY_ORCHESTRATOR_TOKEN`, `SYMPHONY_ORCHESTRATOR_URL`, `SYMPHONY_RUN_ID`,
@@ -1281,8 +1300,16 @@ Exporter auth references must use distinct names from agent, tracker, and reserv
 child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
 every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
 and `doctor` reject a shared name before OTLP value resolution,
-even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
-need no exporter values for ownership checks or stripping. Existing agent and
+even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. The check covers
+implicit runtime credentials as well as explicit names. For example, declaring
+a Claude profile reserves `CLAUDE_CODE_OAUTH_TOKEN` and `AWS_SECRET_ACCESS_KEY`.
+A Codex-only workflow can still use those names for export if no other owner
+reserves them. Use a dedicated exporter variable to avoid conflicts when adding
+profiles. Diagnostics identify the header field (for example,
+`observability.otlp.logs.headers`) and the owning runtime profile without
+displaying credential values. `workflow validate` skips this ownership check.
+
+Disabled policies need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no
 credential broker and does not activate network export.
 

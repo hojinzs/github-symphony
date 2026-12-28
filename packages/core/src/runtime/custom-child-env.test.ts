@@ -60,6 +60,25 @@ describe("buildCustomRuntimeChildEnvironment", () => {
     }
   });
 
+  it("keeps the operator token out of inherited and explicit custom auth", () => {
+    const options = {
+      childHome: "/runtime/child-home",
+      source: { GH_SYMPHONY_HTTP_TOKEN: "operator-only" },
+    };
+    expect(
+      buildCustomRuntimeChildEnvironment({
+        ...options,
+        inheritEnvironment: true,
+      })
+    ).not.toHaveProperty("GH_SYMPHONY_HTTP_TOKEN");
+    expect(() =>
+      buildCustomRuntimeChildEnvironment({
+        ...options,
+        authEnvKey: "GH_SYMPHONY_HTTP_TOKEN",
+      })
+    ).toThrow(/reserved/);
+  });
+
   it("keeps private home and strips credentials in compatibility mode", () => {
     const env = buildCustomRuntimeChildEnvironment({
       childHome: "/runtime/child-home",
