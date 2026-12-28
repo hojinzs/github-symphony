@@ -2760,6 +2760,16 @@ export class OrchestratorService {
       buildProjectSnapshot({
         project: tenant,
         activeRuns: latestRuns,
+        heldIssues: issueRecords.flatMap((record) =>
+          record.holdReason
+            ? [
+                {
+                  issueIdentifier: record.identifier,
+                  reason: record.holdReason,
+                },
+              ]
+            : []
+        ),
         allRuns: allTenantRuns,
         summary: { dispatched, suppressed, recovered, skipped },
         lastTickAt: now.toISOString(),

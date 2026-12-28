@@ -360,6 +360,10 @@ where issue identifiers such as `acme/web#42` are URL-encoded as
 `acme%2Fweb%2342`. It is backed by the same JSON API used for status snapshots
 and refresh.
 
+The browser overview shows the runtime profile, kind and model for each active
+run. Runtime slots show running agents against each profile's cap. An infinity
+symbol means the profile has no separate cap. Global and state limits still apply.
+
 HTTP servers bind to `127.0.0.1` unless `--bind-all` is explicitly supplied.
 Every `/api/v1/*` request requires the bearer token printed by `project start`.
 Set `GH_SYMPHONY_HTTP_TOKEN` to provide a stable shared secret; otherwise the

@@ -147,6 +147,8 @@ test "$gate_status" -eq 0
 node /app/packages/cli/dist/index.js --config "$CONFIG_DIR-otlp-gate" --json project status \
   --project-dir "$PROJECT_ROOT/project-beta" > /tmp/otlp-production-status.json
 jq -e ".telemetry.enabled == true and .telemetry.applied.enabled == true and .lastError == null" /tmp/otlp-production-status.json >/dev/null
+echo "reached: idle runtime slots and model totals"
+jq -e ".runtimeSlots.review.running == 0 and .runtimeSlots.default.running == 0 and .tokenTotalsByModel == {}" /tmp/otlp-production-status.json >/dev/null
 gate_lock=$(find "$CONFIG_DIR-otlp-gate" -name .lock -type f -print)
 test -z "$gate_lock"
 sed -i "s/enabled: true/enabled: false/" "$PROJECT_ROOT/project-beta/WORKFLOW.md"
