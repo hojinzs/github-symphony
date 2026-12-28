@@ -12134,6 +12134,8 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       processId?: number | null;
       maxFailureRetries?: number;
       maxConcurrentAgents?: number;
+      killImpl?: () => void;
+      isProcessRunning?: (pid: number) => boolean;
     } = {}
   ) {
     let currentTime = new Date("2026-03-08T00:00:00.000Z");
@@ -12236,9 +12238,11 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     });
     const service = new OrchestratorService(store, projectConfig, {
       fetchImpl: fetchImpl as typeof fetch,
+      killImpl: options.killImpl,
       spawnImpl: spawnImpl as never,
       isProcessRunning:
-        options.processId === undefined ? undefined : () => false,
+        options.isProcessRunning ??
+        (options.processId === undefined ? undefined : () => false),
       now: () => currentTime,
     });
 
@@ -12949,7 +12953,13 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       });
       expect(prepared.startedAt).toBeNull();
       if (version === "legacy") {
-        await store.saveRun({ ...prepared, startedAt: prepared.createdAt });
+        await store.saveRun({
+          ...prepared,
+          status: "running",
+          nextRetryAt: null,
+          retryKind: null,
+          startedAt: prepared.createdAt,
+        });
       }
       const restarted = new OrchestratorService(store, projectConfig, {
         spawnImpl: spawnImpl as never,
@@ -12994,6 +13004,236 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     }
   );
 
+  async function createDueRetryFixture(
+    isProcessRunning?: (pid: number) => boolean
+  ) {
+    const killImpl = vi.fn();
+    const fixture = await createSuccessfulFinalizationFixture("Todo", {
+      isProcessRunning,
+      killImpl,
+    });
+    const { store, service, fetchIssueStatesByIds, advanceToRetryDue } =
+      fixture;
+    await service.runOnce();
+    advanceToRetryDue();
+    const queued = (await store.loadRun("run-1"))!;
+    const retryIssue = {
+      id: queued.issueSubjectId,
+      identifier: queued.issueIdentifier,
+      number: 1,
+      title: "Retry",
+      description: null,
+      state: "Todo",
+      labels: [],
+      blockedBy: [],
+      dispatchable: true,
+      repository: queued.repository,
+      tracker: {
+        adapter: "github-project",
+        itemId: "item-1",
+        bindingId: "project-123",
+      },
+      metadata: {},
+    };
+    fetchIssueStatesByIds.mockResolvedValue([retryIssue]);
+    return { ...fixture, killImpl, queued, retryIssue };
+  }
+
+  it.each([
+    { runPhase: "failed" as const },
+    { runPhase: "succeeded" as const },
+    { workerExitCode: 1 },
+    { workerExitSignal: "SIGKILL" as const },
+  ])("preserves a recorded outcome on shutdown: %j", async (outcome) => {
+    const { service, store, spawnImpl } = await createDueRetryFixture(
+      () => false
+    );
+    await service.runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    const run = (await store.loadRun(owner!.currentRunId!))!;
+    await store.saveRun({ ...run, ...outcome });
+    await service.shutdown();
+    expect(await store.loadRun(run.runId)).toMatchObject({
+      ...outcome,
+      status: "running",
+    });
+  });
+
+  it.each([true, false])(
+    "finalizes operator shutdown before retry (worker survives daemon: %s)",
+    async (survives) => {
+      const { service, store, projectConfig, fetchImpl, spawnImpl } =
+        await createDueRetryFixture(() => false);
+      await service.runOnce();
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      const run = (await store.loadRun(owner!.currentRunId!))!;
+      await writeFile(join(run.workingDirectory, "partial.txt"), "unfinished");
+      await service.shutdown();
+      spawnImpl.mockClear();
+      let live = survives;
+      const hook = vi.spyOn(coreModule, "executeWorkspaceHook");
+      const afterRuns = () =>
+        hook.mock.calls.filter(([input]) => input.kind === "after_run");
+      const restarted = new OrchestratorService(store, projectConfig, {
+        fetchImpl,
+        spawnImpl: spawnImpl as never,
+        isProcessRunning: (pid) => live && pid === 4105,
+        now: () => new Date(Date.parse(run.updatedAt) + 1000),
+      });
+      if (live) {
+        await restarted.recover();
+        expect(spawnImpl).not.toHaveBeenCalled();
+        expect(afterRuns()).toHaveLength(0);
+        live = false;
+      }
+      await restarted.recover();
+      expect(afterRuns()).toHaveLength(1);
+      expect(spawnImpl).toHaveBeenCalledOnce();
+      const [next] = await store.loadProjectIssueOrchestrations("tenant-1");
+      expect(next?.failureRetryCount).toBe(0);
+      expect(await store.loadRun(next!.currentRunId!)).toMatchObject({
+        attempt: 1,
+        status: "running",
+        recovery: { runId: run.runId, dirtyFiles: ["partial.txt"] },
+      });
+    }
+  );
+
+  it.each(["Done", "Review"])(
+    "publishes a stopped retry before releasing it in %s",
+    async (state) => {
+      const {
+        service,
+        store,
+        projectConfig,
+        retryIssue,
+        fetchIssueStatesByIds,
+        spawnImpl,
+      } = await createDueRetryFixture(() => false);
+      await service.runOnce();
+      await service.shutdown();
+      spawnImpl.mockClear();
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      const run = (await store.loadRun(owner!.currentRunId!))!;
+      const workspace = (await store.loadIssueWorkspace(
+        run.projectId,
+        owner!.workspaceKey
+      ))!;
+      // Final sync can start after shutdown's own publication.
+      await store.saveIssueWorkspace({ ...workspace, gitSyncPending: true });
+      await store.saveRun({
+        ...run,
+        lastError: "git_transport_failed: rejected",
+      });
+      fetchIssueStatesByIds.mockResolvedValue([
+        { ...retryIssue, state, dispatchable: false },
+      ]);
+      await writeWorkflowFixture(run.repository.path!, {
+        includeAfterRunHook: true,
+      });
+      await writeFile(
+        join(run.workingDirectory, "hooks", "after_run.sh"),
+        "#!/bin/sh\ngit add hooks/after_run.sh\ngit -c user.name=tester -c user.email=tester@example.com commit -m after-run\n",
+        { mode: 0o755 }
+      );
+      let publishedSubject: string | undefined;
+      const publishAssignedBranch = vi.fn(async () => {
+        expect((await store.loadRun(run.runId))?.processId).toBe(4105);
+        publishedSubject = execSync("git log -1 --format=%s", {
+          cwd: run.workingDirectory,
+          encoding: "utf8",
+        }).trim();
+        return {
+          ok: true as const,
+          result: {
+            branch: run.assignedBranch!,
+            pushed: true,
+            head: "abc123",
+            unpublishedWorktreeChanges: null,
+          },
+        };
+      });
+      const restarted = new OrchestratorService(store, projectConfig, {
+        fetchImpl: vi.fn().mockResolvedValue(createEmptyTrackerResponse()),
+        spawnImpl: spawnImpl as never,
+        publishAssignedBranch,
+        isProcessRunning: () => false,
+        now: () => new Date(Date.parse(run.updatedAt) + 1000),
+      });
+      await restarted.recover();
+      expect(publishAssignedBranch).toHaveBeenCalledOnce();
+      expect(publishedSubject).toBe("after-run");
+      expect(spawnImpl).not.toHaveBeenCalled();
+      expect(
+        await store.loadIssueWorkspace(run.projectId, owner!.workspaceKey)
+      ).toMatchObject({
+        gitSyncPending: false,
+        status: state === "Done" ? "removed" : "active",
+      });
+    }
+  );
+
+  it("terminates surviving descendants without forgiving the leader failure", async () => {
+    let alive = true;
+    const { service, store, spawnImpl, killImpl } = await createDueRetryFixture(
+      (pid) => pid === 4105 && alive
+    );
+    const worker = Object.assign(new EventEmitter(), {
+      pid: 4105,
+      unref: vi.fn(),
+    });
+    spawnImpl.mockReturnValueOnce(worker);
+    killImpl.mockImplementation(() => {
+      alive = false;
+    });
+    await service.runOnce();
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    // The leader exits after shutdown reads the run, before it signals the group.
+    const loadRuns = store.loadRuns.bind(store);
+    vi.spyOn(store, "loadRuns").mockImplementationOnce(async (options) => {
+      const runs = await loadRuns(options);
+      worker.emit("exit", 1, null);
+      return runs;
+    });
+    await service.shutdown();
+    expect(killImpl).toHaveBeenCalledWith(4105, "SIGTERM");
+    expect(await store.loadRun(owner!.currentRunId!)).toMatchObject({
+      status: "running",
+      workerExitCode: 1,
+    });
+    worker.emit("close", 1, null);
+  });
+
+  it("charges an independent worker failure even if shutdown precedes stdio close", async () => {
+    const { service, store, projectConfig, fetchImpl, spawnImpl, killImpl } =
+      await createDueRetryFixture();
+    const worker = Object.assign(new EventEmitter(), {
+      pid: 4105,
+      unref: vi.fn(),
+    });
+    spawnImpl.mockReturnValueOnce(worker);
+    await service.runOnce();
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    worker.emit("exit", 1, null);
+    await service.shutdown();
+    expect(killImpl).not.toHaveBeenCalled();
+    expect(await store.loadRun(owner!.currentRunId!)).toMatchObject({
+      workerExitCode: 1,
+    });
+    worker.emit("close", 1, null);
+    const restarted = new OrchestratorService(store, projectConfig, {
+      fetchImpl,
+      isProcessRunning: () => false,
+      now: () => new Date("2026-03-08T00:00:08.000Z"),
+    });
+    await restarted.recover();
+    expect(
+      await store.loadProjectIssueOrchestrations("tenant-1")
+    ).toMatchObject([{ failureRetryCount: 1, retryEntry: { attempt: 2 } }]);
+  });
+
   it.each([
     "before_run",
     "between saves",
@@ -13001,42 +13241,23 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     "hook failure",
     "spawn failure",
     "redispatch spawn failure",
+    "redispatch before_run",
+    "before heartbeat",
+    "after heartbeat",
   ])(
     "recovers an interrupted retry at %s on the next start",
     async (boundary) => {
       const {
-        store,
         service,
+        store,
         projectConfig,
-        spawnImpl,
         fetchImpl,
-        fetchIssueStatesByIds,
-        advanceToRetryDue,
-      } = await createSuccessfulFinalizationFixture("Todo");
-      await service.runOnce();
-      advanceToRetryDue();
-      const queued = (await store.loadRun("run-1"))!;
-      fetchIssueStatesByIds.mockResolvedValue([
-        {
-          id: queued.issueSubjectId,
-          identifier: queued.issueIdentifier,
-          number: 1,
-          title: "Retry",
-          description: null,
-          state: "Todo",
-          labels: [],
-          blockedBy: [],
-          dispatchable: true,
-          repository: queued.repository,
-          tracker: {
-            adapter: "github-project",
-            itemId: "item-1",
-            bindingId: "project-123",
-          },
-          metadata: {},
-        },
-      ]);
-      const redispatch = boundary === "redispatch spawn failure";
+        spawnImpl,
+        killImpl,
+        queued,
+      } = await createDueRetryFixture();
+      const redispatch = boundary.startsWith("redispatch");
+      const stopWorker = boundary.endsWith("heartbeat");
       if (redispatch) {
         // A previous restart failed and committed its retry without a run ID.
         await store.saveRun({
@@ -13067,7 +13288,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       const hookSpy = vi
         .spyOn(coreModule, "executeWorkspaceHook")
         .mockImplementation(async (input) => {
-          if (boundary === "before_run" && input.kind === "before_run") {
+          if (boundary.endsWith("before_run") && input.kind === "before_run") {
             await service.shutdown();
           }
           if (boundary === "hook failure" && input.kind === "before_run") {
@@ -13078,6 +13299,22 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       if (boundary.endsWith("spawn failure")) {
         spawnImpl.mockImplementationOnce(() => {
           throw new Error("spawn failed");
+        });
+      }
+      const worker = Object.assign(new EventEmitter(), {
+        pid: 4105,
+        stderr: new PassThrough(),
+        unref: vi.fn(),
+      });
+      if (stopWorker) {
+        spawnImpl.mockReturnValueOnce(worker);
+        killImpl.mockImplementation(() => {
+          worker.stderr.end();
+          worker.emit(
+            "close",
+            boundary === "before heartbeat" ? null : 0,
+            boundary === "before heartbeat" ? "SIGTERM" : null
+          );
         });
       }
       // Freeze the queue at the crash point, before failure accounting commits.
@@ -13108,7 +13345,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       queue.mockRestore();
       hookSpy.mockRestore();
       expect(spawnImpl).toHaveBeenCalledTimes(
-        boundary.endsWith("spawn failure") ? 1 : 0
+        boundary.endsWith("spawn failure") || stopWorker ? 1 : 0
       );
       spawnImpl.mockClear();
       const runs = () => store.loadRuns({ projectId: "tenant-1" });
@@ -13116,8 +13353,34 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         (await runs()).filter(
           (run) => run.status === "running" || run.status === "retrying"
         );
+      if (stopWorker) {
+        if (boundary === "after heartbeat") {
+          const [run] = await active();
+          worker.stderr.write(
+            JSON.stringify({
+              type: "heartbeat",
+              issueId: run!.issueId,
+              lastEventAt: run!.startedAt,
+              tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+              rateLimits: null,
+              sessionInfo: null,
+              executionPhase: "implementation",
+              runPhase: "streaming_turn",
+              lastError: null,
+            }) + "\n"
+          );
+          await vi.waitFor(async () => {
+            expect((await store.loadRun(run!.runId))?.lastEvent).toBe(
+              "heartbeat"
+            );
+          });
+        }
+        await service.shutdown();
+      }
       expect(await active()).toHaveLength(
-        boundary === "before_run" || boundary === "prepared" ? 1 : 0
+        stopWorker || boundary === "before_run" || boundary === "prepared"
+          ? 1
+          : 0
       );
       if (boundary === "between saves") {
         expect(await store.loadRun("run-1")).toMatchObject({
@@ -13146,7 +13409,12 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         fetchImpl,
         now: () => new Date("2026-03-08T00:00:08.000Z"),
       });
-      expect((await restarted.recover()).summary.recovered).toBe(1);
+      const summary = (await restarted.recover()).summary;
+      expect(
+        boundary === "redispatch before_run"
+          ? summary.dispatched
+          : summary.recovered
+      ).toBe(1);
       if (boundary === "prepared") {
         expect(repairs).toHaveBeenCalledWith("tenant-1", [
           expect.objectContaining({
@@ -13161,7 +13429,8 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         {
           status: "running",
           attempt: redispatch ? 2 : 1,
-          retryKind: "continuation",
+          retryKind:
+            boundary === "redispatch before_run" ? null : "continuation",
           processId: 4105,
         },
       ]);
@@ -13171,7 +13440,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         {
           state: "running",
           currentRunId: (await active())[0]?.runId,
-          failureRetryCount: 0,
+          failureRetryCount: redispatch ? 1 : 0,
         },
       ]);
     }
