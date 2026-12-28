@@ -117,6 +117,8 @@ the tracker adapter:
 
 - Direct workflow creation and overwrite confirmation for both tracker types live in `packages/cli/src/commands/workflow-init.ts`.
 - `WORKFLOW.md` front matter parsing and validation: `packages/core/src/workflow/`
+  validates default and named runtime `auth.env` settings against the child
+  environment names defined in `packages/core/src/runtime/custom-child-env.ts`.
 - Runtime kinds and their shared validation guard: `packages/core/src/workflow/config.ts`; the workflow parser and worker-channel provenance validator reuse the same catalog.
 - CLI workflow validation: `packages/cli/src/commands/workflow.ts` reuses the
   core workspace-hook path diagnostics so local validation and execution

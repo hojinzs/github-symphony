@@ -1266,7 +1266,9 @@ Claude excludes OpenAI variables and credentials declared by the default
 runtime or named profiles, except for Claude provider sign-in variables.
 Custom commands receive only their declared provider key by default. To share
 one key explicitly, set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
-on the Claude or custom profile. Custom `runtime.isolation.inherit_environment: true`
+on the Claude or custom profile. Choose a dedicated credential name. Workflow
+validation rejects reserved names such as `PATH` and `HOME` for all runtimes.
+Custom `runtime.isolation.inherit_environment: true`
 can expose undeclared secrets. It filters declared credentials from other
 profiles and built-in credentials for configured providers. Standalone custom
 commands retain inherited provider settings. Tracker and broker filters still apply.

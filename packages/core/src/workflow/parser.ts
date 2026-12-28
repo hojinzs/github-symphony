@@ -34,7 +34,10 @@ import {
 } from "./lifecycle.js";
 import { normalizeLabels } from "./normalization.js";
 import { runtimeAuthEnvironmentNames } from "../runtime/credentials.js";
-import { isCustomRuntimeReservedAuthEnvironmentName } from "../runtime/custom-child-env.js";
+import {
+  isCustomRuntimeReservedAuthEnvironmentName,
+  RUNTIME_RESERVED_AUTH_NAMES,
+} from "../runtime/custom-child-env.js";
 
 type WorkflowFrontMatterNode =
   | string
@@ -347,10 +350,14 @@ function parseWorkflowConfig(
         error instanceof WorkflowValidationError
           ? error.path.replace(/^runtime/, path)
           : path;
+      const message =
+        error instanceof WorkflowValidationError
+          ? error.message.replace(`"${error.path}"`, `"${field}"`)
+          : error.message;
       throw new WorkflowValidationError(
         "workflow_validation_error",
         field,
-        `Invalid profile ${path}. ${error.message}`
+        `Invalid profile ${path}. ${message}`
       );
     }
     // parseBlock represents a bare timeouts: key as an empty object.
@@ -1268,6 +1275,13 @@ function parseRuntimeConfig(
   }
 
   const authEnv = readOptionalString(auth, "env");
+  if (authEnv && RUNTIME_RESERVED_AUTH_NAMES.includes(authEnv)) {
+    throw new WorkflowValidationError(
+      "workflow_validation_error",
+      "runtime.auth.env",
+      `Workflow front matter field "runtime.auth.env" cannot use reserved environment name "${authEnv}".`
+    );
+  }
   if (
     kind === "custom" &&
     authEnv &&
