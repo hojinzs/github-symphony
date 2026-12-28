@@ -4513,11 +4513,11 @@ export class OrchestratorService {
       // Only a stopped retry still carries a PID. Finalize it before any
       // retry deferral, then persist the cleared PID with the recovery note.
       if (run.status === "retrying") {
-        // The worker may have started its final sync after shutdown published.
+        // Include hook commits in the final push, even for inactive issues.
+        await this.runAfterRunHook(tenant, run);
         // Keep the PID until publication completes so recovery can retry it.
         await this.publishAssignedBranchForRun(run);
         run = (await this.store.loadRun(run.runId, run.projectId)) ?? run;
-        await this.runAfterRunHook(tenant, run);
         run = {
           ...run,
           processId: null,

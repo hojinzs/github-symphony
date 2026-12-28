@@ -272,9 +272,10 @@ the tracker adapter:
   follows the repository-local persistence divergence documented below.
 - During graceful shutdown the orchestrator reserves the same attempt for
   workers it signals. The reservation retains the process ID until the worker
-  group exits. Reconciliation retries assigned-branch publication even if the
-  issue has left the active states. It reloads the publication result, runs
-  `after_run` and records unfinished work before clearing the ID. This lets
+  group exits. Reconciliation runs `after_run` first so the final push includes
+  commits created by the hook, even if the issue is now inactive. It publishes
+  the assigned branch, reloads the result and records unfinished work before
+  clearing the process ID. This lets
   terminal cleanup use the latest Git diagnostics. The orchestrator observes
   process exit independently of stderr closure
   so a prior failure follows normal backoff. Dispatch retains the queued

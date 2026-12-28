@@ -12910,8 +12910,21 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       fetchIssueStatesByIds.mockResolvedValue([
         { ...retryIssue, state, dispatchable: false },
       ]);
+      await writeWorkflowFixture(run.repository.path!, {
+        includeAfterRunHook: true,
+      });
+      await writeFile(
+        join(run.workingDirectory, "hooks", "after_run.sh"),
+        "#!/bin/sh\ngit add hooks/after_run.sh\ngit -c user.name=tester -c user.email=tester@example.com commit -m after-run\n",
+        { mode: 0o755 }
+      );
+      let publishedSubject: string | undefined;
       const publishAssignedBranch = vi.fn(async () => {
         expect((await store.loadRun(run.runId))?.processId).toBe(4105);
+        publishedSubject = execSync("git log -1 --format=%s", {
+          cwd: run.workingDirectory,
+          encoding: "utf8",
+        }).trim();
         return {
           ok: true as const,
           result: {
@@ -12931,6 +12944,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       });
       await restarted.recover();
       expect(publishAssignedBranch).toHaveBeenCalledOnce();
+      expect(publishedSubject).toBe("after-run");
       expect(spawnImpl).not.toHaveBeenCalled();
       expect(
         await store.loadIssueWorkspace(run.projectId, owner!.workspaceKey)
