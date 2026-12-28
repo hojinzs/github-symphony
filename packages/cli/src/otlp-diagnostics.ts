@@ -53,16 +53,18 @@ export async function inspectOtlp(
   fetchImpl: typeof fetch = probeRequest,
   owner: {
     trackerSecretNames?: readonly string[];
-    runtimeAuthName?: string;
+    defaultRuntimeAuthNames?: readonly string[];
+    runtime?: WorkflowDefinition["runtime"];
     runtimeProfiles?: WorkflowDefinition["runtimeProfiles"];
     resourceIdentity?: Record<string, string>;
   } = {}
 ) {
   validateExporterCredentialNames(
     {
-      observability: { otlp: policy },
+      observability: { otlp: policy ?? null },
+      defaultRuntimeAuthNames: owner.defaultRuntimeAuthNames,
       runtimeProfiles: owner.runtimeProfiles,
-      runtime: { auth: { env: owner.runtimeAuthName } },
+      runtime: owner.runtime,
     },
     owner.trackerSecretNames ?? []
   );

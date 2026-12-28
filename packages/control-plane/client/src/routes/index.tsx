@@ -240,7 +240,41 @@ function IssueLink(props: {
   );
 }
 
-export function ActiveRunsTable(props: { projectState: ProjectState }) {
+export function ActiveRunsTable({
+  projectState,
+}: {
+  projectState: Pick<
+    ProjectState,
+    "activeRuns" | "runtimeSlots" | "heldIssues"
+  >;
+}) {
+  const slots = Object.entries(projectState.runtimeSlots ?? {});
+  return (
+    <>
+      {slots.length > 0 && (
+        <div className="flex flex-wrap gap-3 px-5 pb-3 text-sm text-text-secondary">
+          <span>Runtime slots</span>
+          {slots.map(([profile, { running, limit }]) => (
+            <span key={profile} className="font-mono text-text-primary">
+              {profile} {running}/{limit ?? "∞"}
+            </span>
+          ))}
+        </div>
+      )}
+      {projectState.heldIssues?.map((issue) => (
+        <div
+          key={issue.issueIdentifier}
+          className="px-5 pb-3 text-sm text-text-secondary"
+        >
+          {issue.issueIdentifier} · {issue.reason}
+        </div>
+      ))}
+      <RunRows projectState={projectState} />
+    </>
+  );
+}
+
+function RunRows(props: { projectState: Pick<ProjectState, "activeRuns"> }) {
   if (props.projectState.activeRuns.length === 0) {
     return (
       <div className="px-5 pb-5 text-sm text-text-secondary">
@@ -258,8 +292,9 @@ export function ActiveRunsTable(props: { projectState: ProjectState }) {
               <TableHeaderCell>Issue</TableHeaderCell>
               <TableHeaderCell>State</TableHeaderCell>
               <TableHeaderCell>Status</TableHeaderCell>
+              <TableHeaderCell>Profile / Model</TableHeaderCell>
               <TableHeaderCell>Started</TableHeaderCell>
-              <TableHeaderCell className="w-[46%]">Last Event</TableHeaderCell>
+              <TableHeaderCell className="w-[32%]">Last Event</TableHeaderCell>
             </Table.Row>
           </Table.Header>
           <Table.Body>
@@ -276,6 +311,12 @@ export function ActiveRunsTable(props: { projectState: ProjectState }) {
                 </Table.Cell>
                 <Table.Cell>
                   <Badge variant={mapRunStatusToBadgeVariant(run.status)} />
+                </Table.Cell>
+                <Table.Cell className="text-sm text-text-secondary">
+                  <div className="font-mono text-text-primary">
+                    {run.runtimeProfile ?? "default"} / {run.model ?? "—"}
+                  </div>
+                  {run.runtimeKind}
                 </Table.Cell>
                 <Table.Cell className="text-sm text-text-secondary">
                   {formatRelativeTime(run.startedAt)}
@@ -390,7 +431,14 @@ function ProjectOverviewRoute() {
       >
         {projectState.isLoading ? (
           <LoadingTable
-            columns={["Issue", "State", "Status", "Started", "Last Event"]}
+            columns={[
+              "Issue",
+              "State",
+              "Status",
+              "Profile / Model",
+              "Started",
+              "Last Event",
+            ]}
           />
         ) : projectState.data ? (
           <ActiveRunsTable projectState={projectState.data} />

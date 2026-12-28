@@ -334,7 +334,10 @@ the audited CLI pipeline. Ambient `OTEL_*` settings alone do not activate export
 The orchestrator validates enabled transport settings before dispatch and excludes
 exporter credentials from workers and hooks. Exporter auth references must use
 separate names from tracker credentials and all runtime credentials, including
-unselected named profiles, even when OTLP is disabled.
+unselected named profiles, even when OTLP is disabled. This includes implicit
+sign-in variables such as `CLAUDE_CODE_OAUTH_TOKEN` for Claude. Run
+`gh-symphony doctor` to identify the conflicting header field and profile.
+`workflow validate` skips this ownership check.
 Durable local events and committed status remain authoritative; publication
 failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;
@@ -361,6 +364,10 @@ overview at `/` and per-issue detail pages at `/issues/<encoded-identifier>`,
 where issue identifiers such as `acme/web#42` are URL-encoded as
 `acme%2Fweb%2342`. It is backed by the same JSON API used for status snapshots
 and refresh.
+
+The browser overview shows the runtime profile, kind and model for each active
+run. Runtime slots show running agents against each profile's cap. An infinity
+symbol means the profile has no separate cap. Global and state limits still apply.
 
 HTTP servers bind to `127.0.0.1` unless `--bind-all` is explicitly supplied.
 Every `/api/v1/*` request requires the bearer token printed by `project start`.
@@ -1297,6 +1304,9 @@ commands retain inherited provider settings. Tracker and broker filters still ap
 
 Codex, Claude and custom agents receive only the documented Symphony context
 and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Set `GH_SYMPHONY_HTTP_TOKEN` in the managed project’s `.env` or override it
+in the process environment. The operator API uses this token. Agent processes
+never inherit it, even with custom environment inheritance enabled.
 Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
 `SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
 headers using the [worker socket example](docs/configuration.md#agent-visible-symphony-context).

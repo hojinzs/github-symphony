@@ -2817,6 +2817,16 @@ export class OrchestratorService {
       buildProjectSnapshot({
         project: tenant,
         activeRuns: latestRuns,
+        heldIssues: issueRecords.flatMap((record) =>
+          record.holdReason
+            ? [
+                {
+                  issueIdentifier: record.identifier,
+                  reason: record.holdReason,
+                },
+              ]
+            : []
+        ),
         allRuns: allTenantRuns,
         summary: { dispatched, suppressed, recovered, skipped },
         lastTickAt: now.toISOString(),
@@ -4170,6 +4180,7 @@ export class OrchestratorService {
       projectEnvironment,
       workflow.workflow
     );
+    delete workerEnvironment.GH_SYMPHONY_HTTP_TOKEN;
     const environmentDigest = digestEnvironment(projectEnvironment);
     const buildRunRecord = (
       processId: number | null,
