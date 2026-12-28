@@ -13336,10 +13336,15 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         "#!/bin/sh\ngit add hooks/after_run.sh\ngit -c user.name=tester -c user.email=tester@example.com commit -m after-run\n",
         { mode: 0o755 }
       );
+      let publishedHead: string | undefined;
       let publishedSubject: string | undefined;
       const publishAssignedBranch = vi.fn(async () => {
         expect((await store.loadRun(run.runId))?.processId).toBe(4105);
         publishedSubject = execSync("git log -1 --format=%s", {
+          cwd: run.workingDirectory,
+          encoding: "utf8",
+        }).trim();
+        publishedHead = execSync("git rev-parse HEAD", {
           cwd: run.workingDirectory,
           encoding: "utf8",
         }).trim();
@@ -13348,7 +13353,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
           result: {
             branch: run.assignedBranch!,
             pushed: true,
-            head: "abc123",
+            head: publishedHead,
             unpublishedWorktreeChanges: null,
           },
         };
@@ -13368,6 +13373,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         await store.loadIssueWorkspace(run.projectId, owner!.workspaceKey)
       ).toMatchObject({
         gitSyncPending: false,
+        publishedHead,
         status: state === "Done" ? "removed" : "active",
       });
     }

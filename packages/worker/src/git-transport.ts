@@ -381,6 +381,7 @@ async function readUnpublishedWorktreeChanges(
     [
       "-c",
       "core.fsmonitor=false",
+      "--no-optional-locks",
       "status",
       "--porcelain=v1",
       "-z",

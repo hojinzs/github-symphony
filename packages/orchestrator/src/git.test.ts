@@ -1,3 +1,5 @@
+import { ChildProcess, execFileSync } from "node:child_process";
+import { inspectGitWorkBeforeRemoval } from "@gh-symphony/worker/git-transport";
 import {
   access,
   mkdtemp,
@@ -6,11 +8,12 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureIssueWorkspaceRepository,
+  inspectIssueWorkspaceDirtyStatus,
   loadWorkflowFile,
   renderIssueBranchName,
 } from "./git.js";
@@ -31,6 +34,46 @@ describe("issue workspaces", () => {
     name: "platform",
     cloneUrl: "https://github.com/acme/platform.git",
   };
+
+  it.skipIf(process.platform === "win32")(
+    "kills stalled recovery and cleanup checks without leaving index locks",
+    async () => {
+      const recovery = join(testDirectory, "repository");
+      const cleanup = join(testDirectory, "cleanup");
+      for (const cwd of [recovery, cleanup]) {
+        execFileSync("git", ["init", "-q", cwd]);
+        // Git reads ignore rules during untracked discovery, after taking
+        // the optional index lock. No writer opens this pipe.
+        execFileSync("mkfifo", [join(cwd, ".gitignore")]);
+      }
+
+      const kill = vi.spyOn(ChildProcess.prototype, "kill");
+      try {
+        await Promise.all([
+          expect(
+            inspectIssueWorkspaceDirtyStatus({
+              issueWorkspacePath: testDirectory,
+            })
+          ).rejects.toThrow("git timed out after 10000ms"),
+          expect(inspectGitWorkBeforeRemoval(cleanup)).resolves.toBe(
+            "git_inspection_failed"
+          ),
+        ]);
+        expect(kill.mock.calls).toEqual([
+          [constants.signals.SIGKILL],
+          [constants.signals.SIGKILL],
+        ]);
+      } finally {
+        kill.mockRestore();
+      }
+      for (const cwd of [recovery, cleanup]) {
+        await expect
+          .soft(access(join(cwd, ".git", "index.lock")))
+          .rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+    20_000
+  );
 
   it("creates only the repository directory for a new workspace", async () => {
     const issueWorkspacePath = join(testDirectory, "workspace");

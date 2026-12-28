@@ -226,6 +226,7 @@ async function readGitStatusPorcelain(
       repositoryDirectory,
       "-c",
       "core.fsmonitor=false",
+      "--no-optional-locks",
       "status",
       "--porcelain",
     ],

@@ -1212,7 +1212,8 @@ It keeps local commits reachable from HEAD (`git_unpublished_commits`), tracked 
 (`git_unpublished_worktree`), and checkouts it cannot inspect (`git_inspection_failed`).
 A later successful publish with a clean worktree allows terminal cleanup.
 Look for `workspace-cleanup-deferred` in the daemon log. An unreadable checkout
-does not prevent other issues from starting.
+does not prevent other issues from starting. Recovery and cleanup skip optional
+Git locks so a timed-out status check leaves the index available for new commits.
 
 Cleanup does not check stashes or commits reachable only from other local
 branches. Push or back up that work separately. After an upgrade, older runs
