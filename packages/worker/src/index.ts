@@ -196,6 +196,7 @@ let runtimeAdapter: AgentRuntimeAdapter | null = null;
 let shutdownPromise: Promise<void> | null = null;
 let orchestratorChannelDrainPending = false;
 const pendingOrchestratorChannelPayloads: string[] = [];
+let gitSyncSucceeded = false;
 let orchestratorHeartbeatTimer: NodeJS.Timeout | null = null;
 const MAX_PENDING_ORCHESTRATOR_CHANNEL_PAYLOADS = 16;
 const ORCHESTRATOR_CHANNEL_FLUSH_TIMEOUT_MS = 250;
@@ -365,6 +366,7 @@ function emitOrchestratorHeartbeat(): void {
 
   const payload: OrchestratorChannelEvent = {
     type: "heartbeat",
+    gitSyncSucceeded,
     issueId,
     lastEventAt: runtimeState.lastEventAt,
     runtimeKind: runtimeState.runtimeKind,
@@ -2149,6 +2151,7 @@ function recordGitTransportAttempt(attempt: GitTransportAttempt): 0 | 1 {
     unpublishedWorktree: runtimeState.run?.unpublishedWorktree ?? null,
     exitClassification: runtimeState.sessionInfo.exitClassification,
   };
+  gitSyncSucceeded = attempt.ok;
   const exitCode = applyGitTransportAttempt(transportState, attempt);
   runtimeState.status = transportState.status;
   runtimeState.runPhase = transportState.runPhase;

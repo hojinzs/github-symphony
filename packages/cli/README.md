@@ -90,7 +90,7 @@ gh-symphony doctor --bundle
 GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token gh-symphony doctor --json
 ```
 
-For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
+For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land reads required check names from the PR base branch’s protection rules and rulesets on every poll. Missing checks, incomplete rules reads, unexplained GitHub blocks after approval and passing checks, and merge refusals citing missing checks share a five-minute registration window per head commit. Land defers expiry while checks run so dependent jobs can appear. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
 Land reads merge rules from the expected base branch tip. Standalone projects without a committed workflow use the host-rendered workflow. When upgrading, refresh separately maintained host workflows. Generated workflows embed the Land skill for `Land` and `Merging` so approval and CI checks still apply without either base file. Custom merge states need equivalent host instructions. The repository default branch applies when no base or Epic branch is specified.
 
@@ -163,7 +163,7 @@ Examples of generated validation guidance include `make test`, `just build`, `uv
 
 Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime.
 
-Set `runtime.model` in `WORKFLOW.md` to select a model. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
+Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
 `gh-symphony workflow init` generates skill files under `.codex/skills/` (or `.claude/skills/` for Claude Code). These skills define how the AI agent handles commits, pushes, pulls, and project status transitions. The generated `/land` skill gives merged PRs precedence over failure classification and treats review threads created before a qualifying approval on the current PR head as absorbed by that approval. Ready-state review classification remains policy owned by the project folder's `WORKFLOW.md`; it is not part of the Land-triggered skill. The generated `/gh-symphony` skill includes `references/` files that can be customized or extended without adding CLI flags.
 
@@ -423,17 +423,30 @@ gh-symphony project stop --project-dir <path>                # Stop this project
 
 If the retry queue shows `waiting for tracker rate limit reset`, the timestamp
 is the earliest time the orchestrator will retry the read. Leave the issue in
-its current state. The wait costs no failure retries.
+its current state. The wait costs no failure retries. On restart, the
+orchestrator shortens any saved quota wait longer than 65 minutes.
 
 Run `gh-symphony project status --project-dir <path>` to list issues that
 exhausted their failure retries. After fixing the cause, move the issue to
 Backlog and wait for its warning to clear before returning it to Ready.
 
+A run can finish successfully while its workspace still holds unpublished work.
+If the last push failed (`git_transport_failed`) or left uncommitted files
+(`unpublishedWorktree`), the daemon keeps the workspace. A later successful
+publish with a clean worktree allows terminal cleanup. Look for
+`workspace-cleanup-deferred` in the daemon log.
+
+A finished run rejects publish requests with `run_not_current`. Reopen the
+issue and move it to an active state so a new run can publish the work.
+For manual recovery, wait until no worker is using the workspace, inspect
+`git status`, commit any files you want to keep and push the branch. Verify
+the remote commit and back up any remaining files before removing the folder.
+
 A workspace refresh warning identifies unreadable GitHub issues by issue number or node ID. Check access and the Project status field. During that poll, cleanup and retry recovery continue for readable issues. A failed request defers the entire lookup.
 
 Use `gh-symphony project status --project-dir <path> --watch`, `gh-symphony doctor --smoke`, and `gh-symphony workflow preview` to inspect an idle Project issue.
 
-If `gh-symphony project status` reports a Codex usage limit, dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
+If `gh-symphony project status` reports a Codex usage limit, Codex dispatch pauses across projects sharing that login and configuration directory. The warning shows the reset time when available and the next check. When Codex reports a reset such as `11:24 AM` without seconds, with or without a date, dispatch resumes at the first poll at or after 11:25 AM. If Codex still reports a limit with an elapsed reset, one worker can check again after a minute. The daemon logs pause starts and ends and warns if it ignores an unreadable pause file. During longer pauses, every 15 minutes one eligible worker can check for new credits. A successful check resumes dispatch even if another check has started. Interrupted issues keep their failure counts and unpublished work and resume automatically. No board change or daemon restart is needed.
 
 If `gh-symphony project status` reports a convergence lock, it names the affected issue. Move the issue out of its current tracker state and back to an active state to retry, or wait for the lock to expire (24 hours by default). A confirmed automatic retry releases the lock immediately. Issues with a queued retry do not trigger this warning.
 
@@ -530,6 +543,14 @@ the status surface never expands it into environment names or values.
 ### Standalone Projects
 
 Use a project folder as an orchestration instance decoupled from the repository it targets. The folder owns `WORKFLOW.md` (with `repository.slug: owner/name`), plus its `hooks/after_create.sh`, optional `.mcp.json`, `.env`, and `.agent/skills/`. The orchestrator creates issue directories and invokes `after_create`; the shipped default hook fully clones the target and checks out the project-scoped issue branch so the host publication transport can fetch the branch from the workspace. `start` derives and caches configuration from the folder on every run; `status` and `stop` address the same runtime by folder without reading `WORKFLOW.md`.
+
+When a workflow combines Codex and Claude profiles, Symphony copies layered
+skills into both `.codex/skills/` and `.claude/skills/` in each issue workspace.
+If the directories link to the same location inside the checkout, Symphony
+prepares it once. Symphony excludes only injected skill names and its manifest
+from Git. Linked worktrees share exclusions for names injected in any of
+them. `git add -A` stages new skills and additions to tracked skills under
+other names.
 
 Create the folder with `gh-symphony workflow init` to scaffold
 `hooks/after_create.sh` with executable permissions. Hand-built folders may
@@ -714,6 +735,10 @@ published npm release. **Stop project daemons before installing the upgrade.**
 Older daemons omit `SYMPHONY_RUNTIME_PROFILE`, so new workers fail to start even
 for workflows without profiles. Check the installed version and start the daemons
 again as described in the [CLI migration note](#repository-command-migration).
+
+If a daemon stops while restarting a queued retry, the next start resumes it
+without counting the interruption as a failure. This also recovers retries
+left stuck by earlier versions. You can leave the issue in its current state.
 
 ```text
 gh-symphony
@@ -1150,6 +1175,10 @@ for a complete server and agent walkthrough.
 gh-symphony help control-plane
 gh-symphony control-plane run --config ./control-plane.yaml
 ```
+
+If startup rejects unsafe storage, check ownership and permissions at the
+reported data directory. The Environments page shows the managed project count after
+the current agent session reports a complete inventory.
 
 This foreground command serves the fleet management UI/APIs and the outbound
 agent protocol, separate from the per-project `--web` server on `:4680`. Use the

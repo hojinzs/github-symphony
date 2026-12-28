@@ -440,6 +440,10 @@ global.fetch = async (url, options) => {
       .map((line) => JSON.parse(line) as Record<string, unknown>)
       .filter((event) => event.tokenUsage !== undefined);
     expect(claudeTokenEvents.length).toBeGreaterThan(0);
+    expect(claudeTokenEvents.at(-1)).toMatchObject({
+      type: "heartbeat",
+      gitSyncSucceeded: true,
+    });
     for (const event of claudeTokenEvents)
       expect(event).toMatchObject({
         runtimeKind: "claude-print",

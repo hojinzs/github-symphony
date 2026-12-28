@@ -26,3 +26,9 @@ The real worker threshold branch is covered separately by
 `packages/worker/src/convergence-lifecycle.test.ts`; the Docker environment
 uses the stub worker and therefore validates orchestration/API persistence,
 not the Codex multi-turn loop itself.
+
+For #1178, check the completed run for a stale error. This scenario has no
+failed publication, so the persisted error must be null. With `run` set to
+the captured run.json path, run `jq -e 'has("lastError") and .lastError == null' "$run"`.
+As a negative control, pipe `jq '.lastError = "stale"' "$run"` into the same
+check and expect exit code 1. Leave the persisted run untouched.

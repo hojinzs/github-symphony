@@ -1839,7 +1839,7 @@ Retry hook validation.
     };
   }
 
-  it("authorizes tracker transitions against the current run and persists diagnosable results", async () => {
+  async function trackerRequestFixture() {
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-tracker-state-")
     );
@@ -1851,6 +1851,10 @@ Retry hook validation.
       path: tempRoot,
     };
     await writeWorkflowFixture(tempRoot);
+    await mkdir(join(tempRoot, "hooks"), { recursive: true });
+    await writeFile(join(tempRoot, "hooks", "after_create.sh"), "#!/bin/sh\n", {
+      mode: 0o755,
+    });
     const projectConfig = createProjectConfig(tempRoot, repository);
     await store.saveProjectConfig(projectConfig);
     await store.saveProjectIssueOrchestrations(projectConfig.projectId, [
@@ -1912,11 +1916,231 @@ Retry hook validation.
       reviveIssue: vi.fn(),
       requestState,
     });
+    const publishAssignedBranch = vi.fn();
     const service = new OrchestratorService(store, projectConfig, {
+      publishAssignedBranch,
+      isProcessRunning: () => true,
       now: () => new Date("2026-07-30T13:01:00.000Z"),
     });
     const loadWorkflowSpy = vi.spyOn(service as never, "loadProjectWorkflow");
 
+    return {
+      publishAssignedBranch,
+      service,
+      store,
+      projectConfig,
+      requestState,
+      fetchIssueStatesByIds,
+      listIssues,
+      loadWorkflowSpy,
+    };
+  }
+
+  it.each(["returned", "thrown"])(
+    "preserves tracker diagnostics across a stale snapshot after a %s failure",
+    async (failure) => {
+      const {
+        service,
+        store,
+        projectConfig,
+        requestState,
+        fetchIssueStatesByIds,
+      } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const initial = (await load())!;
+      await store.saveRun({
+        ...initial,
+        trackerItemId: "",
+        lastError: "old error",
+      });
+      fetchIssueStatesByIds.mockResolvedValueOnce([
+        { id: initial.issueSubjectId, tracker: { itemId: "resolved-item" } },
+      ]);
+      if (failure === "thrown") {
+        requestState.mockRejectedValueOnce(new Error("provider offline"));
+      }
+      await service["runSerialized"](async () => {
+        const snapshot = (await load())!;
+        const result = await service.requestTrackerState({
+          runId: snapshot.runId,
+          request: { type: "state-read" },
+        });
+        expect(result.ok).toBe(false);
+        const tracker = (await load())!;
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          updatedAt: tracker.updatedAt,
+          workerExitCode: 1,
+        });
+        expect(await load()).toMatchObject({
+          workerExitCode: 1,
+          trackerItemId: "resolved-item",
+          lastError:
+            failure === "thrown"
+              ? expect.stringContaining("provider offline")
+              : "expected_state_mismatch",
+          lastEvent:
+            failure === "thrown"
+              ? "tracker-transition-failed"
+              : "tracker-state-read",
+          lastEventAt: tracker.updatedAt,
+        });
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          lastError: "hook failed",
+          updatedAt: tracker.updatedAt,
+        });
+        expect((await load())?.lastError).toBe("hook failed");
+
+        const later = new Date(Date.parse(tracker.updatedAt) + 1).toISOString();
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          updatedAt: later,
+          lastEventAt: later,
+          lastEvent: "worker-error",
+          lastError: "worker crashed",
+        });
+        expect(await load()).toMatchObject({
+          trackerItemId: "resolved-item",
+          lastEventAt: later,
+          lastEvent: "worker-error",
+          lastError: "worker crashed",
+        });
+      });
+    }
+  );
+
+  it.each(["status change", "clock rollback"])(
+    "retains tracker diagnostics across a %s with inherited fields",
+    async (scenario) => {
+      const { service, store, projectConfig } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const initial = (await load())!;
+      await store.saveRun({
+        ...initial,
+        lastError: "old error",
+        lastEvent: "heartbeat",
+        lastEventAt:
+          scenario === "clock rollback"
+            ? new Date(Date.parse(initial.updatedAt) + 120_000).toISOString()
+            : initial.updatedAt,
+      });
+      await service["runSerialized"](async () => {
+        const snapshot = (await load())!;
+        await service.requestTrackerState({
+          runId: snapshot.runId,
+          request: { type: "state-read" },
+        });
+        await service["saveLifecycleRun"]({
+          ...snapshot,
+          status: scenario === "status change" ? "failed" : snapshot.status,
+        });
+        expect(await load()).toMatchObject({
+          lastError: "expected_state_mismatch",
+          lastEvent: "tracker-state-read",
+        });
+      });
+    }
+  );
+
+  it.each(["publication", "tracker", "successful publication"])(
+    "orders publication and tracker diagnostics when %s finishes last",
+    async (last) => {
+      const {
+        service,
+        store,
+        projectConfig,
+        listIssues,
+        publishAssignedBranch,
+      } = await trackerRequestFixture();
+      const load = () => store.loadRun("run-1", projectConfig.projectId);
+      const branch = "symphony/acme-platform-1";
+      await store.saveRun({
+        ...(await load())!,
+        assignedBranch: branch,
+        processId: 5101,
+      });
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      publishAssignedBranch.mockImplementation(async () => {
+        await pending;
+        return last === "successful publication"
+          ? {
+              ok: true,
+              result: {
+                branch,
+                head: "abc123",
+                pushed: true,
+                unpublishedWorktreeChanges: null,
+              },
+            }
+          : { ok: false, error: "offline" };
+      });
+      const publishing = service.requestAssignedBranchPublish({
+        runId: "run-1",
+      });
+      await vi.waitFor(() =>
+        expect(publishAssignedBranch).toHaveBeenCalledOnce()
+      );
+      const updatedAt = (await load())!.updatedAt;
+      // Polling runs after the tick has captured the active run.
+      listIssues.mockImplementationOnce(async () => {
+        const completePublish = async () => {
+          finish();
+          await publishing;
+        };
+        if (last === "tracker") await completePublish();
+        await service.requestTrackerState({
+          runId: "run-1",
+          request: { type: "state-read" },
+        });
+        if (last !== "tracker") await completePublish();
+        return [
+          {
+            id: "issue-1",
+            identifier: "acme/platform#1",
+            state: "In progress",
+            updatedAt,
+            dispatchable: true,
+          },
+        ];
+      });
+      await service.runOnce();
+      expect(await load()).toMatchObject({
+        issueUpdatedAt: updatedAt,
+        lastEvent:
+          last === "tracker"
+            ? "tracker-state-read"
+            : last === "publication"
+              ? "assigned-branch-publish-failed"
+              : "assigned-branch-published",
+        lastError:
+          last === "successful publication"
+            ? "expected_state_mismatch"
+            : "git_transport_failed: offline",
+      });
+    }
+  );
+
+  it("saves ordinary lifecycle snapshots without reading tracker diagnostics", async () => {
+    const { service, store, projectConfig } = await trackerRequestFixture();
+    const snapshot = (await store.loadRun("run-1", projectConfig.projectId))!;
+    const reads = vi.spyOn(store, "loadRun");
+    await service["runSerialized"](() => service["saveLifecycleRun"](snapshot));
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it("authorizes tracker transitions against the current run and persists diagnosable results", async () => {
+    const {
+      service,
+      store,
+      projectConfig,
+      requestState,
+      listIssues,
+      loadWorkflowSpy,
+    } = await trackerRequestFixture();
     // Simulate a hook holding the reconcile queue until all responses arrive.
     const release = holdReconciliation(service);
     const pending = service.requestTrackerState({
@@ -11793,6 +12017,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       store,
       service,
       projectConfig,
+      fetchImpl,
       fetchIssueStatesByIds,
       resolveWorkerCredentials,
       spawnImpl,
@@ -12061,7 +12286,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       retryKind: null,
       workerExitCode: 1,
       runPhase: "succeeded",
-      lastError: null,
+      lastError: "git_transport_failed: refusing to push feat/assigned",
     });
     expect(
       (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
@@ -12271,6 +12496,217 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     ]);
   });
 
+  it.each(["released", "active successor", "suppressed"])(
+    "does not restore an interrupted retry with %s",
+    async (condition) => {
+      const { store, service } =
+        await createSuccessfulFinalizationFixture("Todo");
+      await service.runOnce();
+      const queued = (await store.loadRun("run-1"))!;
+      const status = condition === "suppressed" ? "suppressed" : "failed";
+      await store.saveRun({
+        ...queued,
+        status,
+        lastError: "Superseded by recovered run.",
+        nextRetryAt: null,
+        retryKind: null,
+      });
+      if (condition === "released") {
+        const [record] = await store.loadProjectIssueOrchestrations("tenant-1");
+        await store.saveProjectIssueOrchestrations("tenant-1", [
+          { ...record!, state: "released" },
+        ]);
+      } else if (condition === "active successor") {
+        await store.saveRun({ ...queued, runId: "successor" });
+      }
+      await service.recover();
+      expect((await store.loadRun("run-1"))?.status).toBe(status);
+    }
+  );
+
+  it.each([
+    "before_run",
+    "between saves",
+    "prepared",
+    "hook failure",
+    "spawn failure",
+    "redispatch spawn failure",
+  ])(
+    "recovers an interrupted retry at %s on the next start",
+    async (boundary) => {
+      const {
+        store,
+        service,
+        projectConfig,
+        spawnImpl,
+        fetchImpl,
+        fetchIssueStatesByIds,
+        advanceToRetryDue,
+      } = await createSuccessfulFinalizationFixture("Todo");
+      await service.runOnce();
+      advanceToRetryDue();
+      const queued = (await store.loadRun("run-1"))!;
+      fetchIssueStatesByIds.mockResolvedValue([
+        {
+          id: queued.issueSubjectId,
+          identifier: queued.issueIdentifier,
+          number: 1,
+          title: "Retry",
+          description: null,
+          state: "Todo",
+          labels: [],
+          blockedBy: [],
+          dispatchable: true,
+          repository: queued.repository,
+          tracker: {
+            adapter: "github-project",
+            itemId: "item-1",
+            bindingId: "project-123",
+          },
+          metadata: {},
+        },
+      ]);
+      const redispatch = boundary === "redispatch spawn failure";
+      if (redispatch) {
+        // A previous restart failed and committed its retry without a run ID.
+        await store.saveRun({
+          ...queued,
+          status: "failed",
+          nextRetryAt: null,
+          retryKind: null,
+          lastError: "Run restart failed: hook failed",
+        });
+        const [record] = await store.loadProjectIssueOrchestrations("tenant-1");
+        await store.saveProjectIssueOrchestrations("tenant-1", [
+          {
+            ...record!,
+            currentRunId: null,
+            failureRetryCount: 1,
+            retryEntry: {
+              ...record!.retryEntry!,
+              attempt: 2,
+              error: "hook failed",
+            },
+          },
+        ]);
+      }
+      const failurePrefix = redispatch
+        ? "Worker spawn failed:"
+        : "Run restart failed:";
+      const hook = coreModule.executeWorkspaceHook;
+      const hookSpy = vi
+        .spyOn(coreModule, "executeWorkspaceHook")
+        .mockImplementation(async (input) => {
+          if (boundary === "before_run" && input.kind === "before_run") {
+            await service.shutdown();
+          }
+          if (boundary === "hook failure" && input.kind === "before_run") {
+            throw new Error("hook failed");
+          }
+          return hook(input);
+        });
+      if (boundary.endsWith("spawn failure")) {
+        spawnImpl.mockImplementationOnce(() => {
+          throw new Error("spawn failed");
+        });
+      }
+      // Freeze the queue at the crash point, before failure accounting commits.
+      const queue = vi.spyOn(store, "saveProjectIssueOrchestrations");
+      const save = store.saveRun.bind(store);
+      const writes = vi
+        .spyOn(store, "saveRun")
+        .mockImplementation(async (run) => {
+          await save(run);
+          if (
+            run.status === "failed" &&
+            run.lastError?.startsWith(failurePrefix)
+          ) {
+            queue.mockResolvedValue(undefined);
+            await service.shutdown();
+          }
+          if (
+            (boundary === "between saves" &&
+              run.runId === "run-1" &&
+              run.status === "failed") ||
+            (boundary === "prepared" && run.runId !== "run-1")
+          ) {
+            await service.shutdown();
+          }
+        });
+      await service.runOnce();
+      writes.mockRestore();
+      queue.mockRestore();
+      hookSpy.mockRestore();
+      expect(spawnImpl).toHaveBeenCalledTimes(
+        boundary.endsWith("spawn failure") ? 1 : 0
+      );
+      spawnImpl.mockClear();
+      const runs = () => store.loadRuns({ projectId: "tenant-1" });
+      const active = async () =>
+        (await runs()).filter(
+          (run) => run.status === "running" || run.status === "retrying"
+        );
+      expect(await active()).toHaveLength(
+        boundary === "before_run" || boundary === "prepared" ? 1 : 0
+      );
+      if (boundary === "between saves") {
+        expect(await store.loadRun("run-1")).toMatchObject({
+          status: "failed",
+          lastError: "Superseded by recovered run.",
+          retryKind: null,
+          nextRetryAt: null,
+        });
+      }
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      if (boundary === "prepared") {
+        expect((await active())[0]?.startedAt).toBeNull();
+      }
+      if (boundary.endsWith("failure")) {
+        expect(owner?.state).toBe(
+          boundary.endsWith("spawn failure") ? "running" : "retry_queued"
+        );
+        expect(await store.loadRun(owner!.currentRunId!)).toMatchObject({
+          status: "failed",
+          lastError: expect.stringContaining(failurePrefix),
+        });
+      }
+      const repairs = vi.spyOn(store, "saveProjectIssueOrchestrations");
+      const restarted = new OrchestratorService(store, projectConfig, {
+        spawnImpl: spawnImpl as never,
+        fetchImpl,
+        now: () => new Date("2026-03-08T00:00:08.000Z"),
+      });
+      expect((await restarted.recover()).summary.recovered).toBe(1);
+      if (boundary === "prepared") {
+        expect(repairs).toHaveBeenCalledWith("tenant-1", [
+          expect.objectContaining({
+            currentRunId: owner?.currentRunId,
+            state: "retry_queued",
+            retryEntry: expect.objectContaining({ attempt: 1 }),
+          }),
+        ]);
+      }
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      expect(await active()).toMatchObject([
+        {
+          status: "running",
+          attempt: redispatch ? 2 : 1,
+          retryKind: "continuation",
+          processId: 4105,
+        },
+      ]);
+      expect(
+        await store.loadProjectIssueOrchestrations("tenant-1")
+      ).toMatchObject([
+        {
+          state: "running",
+          currentRunId: (await active())[0]?.runId,
+          failureRetryCount: 0,
+        },
+      ]);
+    }
+  );
+
   it("keeps a due retry queued when the post-hook credential is missing", async () => {
     const {
       store,
@@ -12376,6 +12812,77 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       status: "suppressed",
       lastError: expect.stringContaining("max_failure_retries_exceeded"),
     });
+  });
+
+  it("repairs a restored quota wait once and resumes at the saved deadline", async () => {
+    const { store, service, advanceClock, fetchIssueStatesByIds } =
+      await createSuccessfulFinalizationFixture("Done");
+    const run = (await store.loadRun("run-1"))!;
+    const start = Date.parse(run.createdAt);
+    const delay = 65 * 60_000;
+    await store.saveRun({
+      ...run,
+      trackerRateLimited: true,
+      nextRetryAt: new Date(start + 730 * 86400000).toISOString(),
+    });
+    await service.runOnce();
+    expect((await store.loadRun("run-1"))?.nextRetryAt).toBe(
+      new Date(start + delay).toISOString()
+    );
+    expect(fetchIssueStatesByIds).not.toHaveBeenCalled();
+    advanceClock(delay);
+    await service.runOnce();
+    expect(await store.loadRun("run-1")).toMatchObject({
+      status: "succeeded",
+      attempt: 1,
+    });
+  });
+
+  it("leaves ordinary backoff unchanged", async () => {
+    const { store, service } =
+      await createSuccessfulFinalizationFixture("Todo");
+    const run = (await store.loadRun("run-1"))!;
+    const nextRetryAt = new Date(
+      Date.parse(run.createdAt) + 7200000
+    ).toISOString();
+    await store.saveRun({
+      ...run,
+      status: "retrying",
+      retryKind: "failure",
+      nextRetryAt,
+    });
+    await service.runOnce();
+    expect(await store.loadRun("run-1")).toMatchObject({
+      status: "retrying",
+      nextRetryAt,
+    });
+  });
+
+  it("bounds a live quota deadline without spending a failure", async () => {
+    const { store, service, fetchIssueStatesByIds } =
+      await createSuccessfulFinalizationFixture("Todo");
+    const run = (await store.loadRun("run-1"))!;
+    const start = Date.parse(run.createdAt);
+    fetchIssueStatesByIds.mockRejectedValueOnce(
+      new coreModule.TrackerRateLimitError(
+        "quota",
+        {
+          remaining: 0,
+          resetAt: new Date(start + 730 * 86400000).toISOString(),
+        },
+        null
+      )
+    );
+    await service.runOnce();
+    expect(await store.loadRun("run-1")).toMatchObject({
+      trackerRateLimited: true,
+      attempt: 1,
+      nextRetryAt: new Date(start + 65 * 60_000).toISOString(),
+    });
+    expect(
+      (await store.loadProjectIssueOrchestrations("tenant-1"))[0]
+        ?.failureRetryCount
+    ).toBe(0);
   });
 
   it("waits through repeated tracker rate limits and restarts the same attempt", async () => {
@@ -15893,6 +16400,89 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
   });
 
   it.each([
+    ...(["failed", "dirty"] as const).flatMap((kind) =>
+      (
+        [
+          "none",
+          "heartbeat",
+          "codex_update",
+          "retry",
+          "worker sync",
+          "reopen crash",
+          "second run publish",
+          "second run stop",
+        ] as const
+      ).map((afterPublish) => {
+        const recovered =
+          afterPublish === "retry" || afterPublish === "worker sync";
+        return {
+          description: `earlier ${kind} publish + ${afterPublish}`,
+          afterPublish,
+          issueState: "Done",
+          trackerProgressConfirmedAt: "2026-03-08T00:04:00.000Z",
+          expectedStatus: "succeeded",
+          processRunning: true,
+          trackerStates: ["Done"],
+          publication:
+            kind === "failed"
+              ? { ok: false as const, error: "offline" }
+              : {
+                  ok: true as const,
+                  result: {
+                    branch: "symphony/acme-platform-1",
+                    pushed: true,
+                    head: "abc123",
+                    unpublishedWorktreeChanges: {
+                      tracked: [],
+                      untracked: ["draft.txt"],
+                      trackedOmitted: 0,
+                      untrackedOmitted: 0,
+                    },
+                  },
+                },
+          retainWorkspace: !recovered,
+          expectedLastError:
+            kind === "failed" && !recovered
+              ? "git_transport_failed: offline"
+              : null,
+        };
+      })
+    ),
+    ...(
+      ["tracker error", "failed publication", "dirty publication"] as const
+    ).map((duringPoll) => ({
+      description: `handles a ${duringPoll} during completion`,
+      duringPoll,
+      issueState: "Done",
+      trackerProgressConfirmedAt: "2026-03-08T00:04:00.000Z",
+      expectedStatus: "succeeded",
+      processRunning: true,
+      trackerStates: ["Done"],
+      publication:
+        duringPoll === "failed publication"
+          ? { ok: false as const, error: "offline" }
+          : duringPoll === "dirty publication"
+            ? {
+                ok: true as const,
+                result: {
+                  branch: "symphony/acme-platform-1",
+                  pushed: true,
+                  head: "abc123",
+                  unpublishedWorktreeChanges: {
+                    tracked: [],
+                    untracked: ["draft.txt"],
+                    trackedOmitted: 0,
+                    untrackedOmitted: 0,
+                  },
+                },
+              }
+            : null,
+      retainWorkspace: duringPoll !== "tracker error",
+      expectedLastError:
+        duringPoll === "failed publication"
+          ? "git_transport_failed: offline"
+          : null,
+    })),
     {
       description:
         "keeps a confirmed Land workspace while inside the exit grace",
@@ -16006,7 +16596,9 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       publication,
       retainWorkspace,
       expectedLastError,
+      ...options
     }) => {
+      const duringPoll = "duringPoll" in options ? options.duringPoll : null;
       process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
       const tempRoot = await mkdtemp(
         join(tmpdir(), "orchestrator-terminal-reconciliation-")
@@ -16049,6 +16641,8 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         issueSubjectId: "issue-1",
         issueIdentifier: "acme/platform#1",
         issueState,
+        trackerItemId: "issue-1",
+        unpublishedWorktree: null,
         repository,
         status: "running",
         attempt: 1,
@@ -16146,6 +16740,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       );
       vi.spyOn(trackerAdapters, "resolveTrackerAdapter").mockReturnValue({
         listIssues,
+        requestState: vi.fn().mockRejectedValue(new Error("offline")),
         listIssuesByStates: vi.fn().mockResolvedValue([]),
         fetchIssueStatesByIds,
         buildWorkerEnvironment: vi.fn().mockReturnValue({
@@ -16165,6 +16760,100 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         publishAssignedBranch,
       });
 
+      const afterPublish =
+        "afterPublish" in options ? options.afterPublish : null;
+      if (afterPublish && publication) {
+        const publish = () =>
+          service.requestAssignedBranchPublish({ runId: "run-1" });
+        expect((await publish()).ok).toBe(publication.ok);
+        if (afterPublish === "retry") {
+          publishAssignedBranch.mockResolvedValueOnce({
+            ok: true,
+            result: {
+              branch: "symphony/acme-platform-1",
+              head: "abc123",
+              pushed: true,
+              unpublishedWorktreeChanges: null,
+            },
+          });
+          expect((await publish()).ok).toBe(true);
+        } else if (afterPublish !== "none") {
+          const update = {
+            issueId: "issue-1",
+            lastEventAt: currentTime.toISOString(),
+            lastError: null,
+            unpublishedWorktree: null,
+          };
+          await service["runSerialized"](() =>
+            service["applyWorkerChannelEvent"](
+              "run-1",
+              afterPublish === "codex_update"
+                ? { ...update, type: "codex_update" }
+                : {
+                    ...update,
+                    type: "heartbeat",
+                    tokenUsage: {
+                      inputTokens: 0,
+                      outputTokens: 0,
+                      totalTokens: 0,
+                    },
+                    rateLimits: null,
+                    sessionInfo: null,
+                    executionPhase: null,
+                    runPhase: null,
+                    ...(afterPublish === "worker sync" && {
+                      gitSyncSucceeded: true,
+                    }),
+                  }
+            )
+          );
+        }
+        expect((await store.loadRun("run-1"))?.lastError).toBe(
+          expectedLastError
+        );
+        if (!retainWorkspace)
+          expect(
+            (await store.loadRun("run-1"))?.unpublishedWorktree
+          ).toBeNull();
+      }
+      if (duringPoll && publication) {
+        // Authorize before the tick, then finish after it captures the run.
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        publishAssignedBranch.mockImplementationOnce(async () => {
+          await pending;
+          return publication;
+        });
+        const publishing = service.requestAssignedBranchPublish({
+          runId: "run-1",
+        });
+        await vi.waitFor(() =>
+          expect(publishAssignedBranch).toHaveBeenCalledOnce()
+        );
+        listIssues.mockImplementationOnce(async () => {
+          finish();
+          await publishing;
+          if (!publication.ok) {
+            // A later tracker error must not hide a real publication failure.
+            await service.requestTrackerState({
+              runId: "run-1",
+              request: { type: "state-read" },
+            });
+          }
+          return [];
+        });
+      } else if (duringPoll === "tracker error") {
+        // Polling starts after reconciliation captured the running snapshot.
+        listIssues.mockImplementationOnce(async () => {
+          await service.requestTrackerState({
+            runId: "run-1",
+            request: { type: "state-read" },
+          });
+          return [];
+        });
+      }
       let snapshot = await service.runOnce();
       if (trackerStates.length > 1) {
         currentTime = new Date("2026-03-08T00:05:15.000Z");
@@ -16200,22 +16889,116 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         expect(snapshot.activeRuns).toHaveLength(1);
       } else if (expectedStatus === "succeeded") {
         expect(killImpl).toHaveBeenCalledWith(4205, "SIGTERM");
-        expect(publishAssignedBranch).not.toHaveBeenCalled();
+        expect(publishAssignedBranch).toHaveBeenCalledTimes(
+          afterPublish === "retry" ? 2 : publication ? 1 : 0
+        );
+        if (duringPoll === "tracker error") {
+          expect(updatedRun?.lastEvent).toBe("tracker-transition-failed");
+        }
         expect(updatedRun).toMatchObject({
           status: "succeeded",
           issueState: "Done",
           runPhase: "succeeded",
           processId: null,
           retryKind: null,
-          lastError: null,
+          lastError: expectedLastError,
         });
         expect(issueRecords[0]).toMatchObject({
           state: "released",
           failureRetryCount: 0,
         });
-        await expect(readFile(sentinelPath, "utf8")).rejects.toThrow();
-        expect(workspaceRecord?.status).toBe("removed");
+        if (retainWorkspace) {
+          await expect(readFile(sentinelPath, "utf8")).resolves.toBe(
+            "cleanup me"
+          );
+          expect(workspaceRecord?.status).toBe("active");
+          if (publication?.ok) {
+            expect(updatedRun?.unpublishedWorktree).toEqual({
+              branch: publication.result.branch,
+              head: publication.result.head,
+              ...publication.result.unpublishedWorktreeChanges,
+            });
+          }
+        } else {
+          await expect(readFile(sentinelPath, "utf8")).rejects.toThrow();
+          expect(workspaceRecord?.status).toBe("removed");
+        }
         expect(snapshot.activeRuns).toHaveLength(0);
+
+        if (
+          afterPublish === "reopen crash" ||
+          afterPublish === "second run publish" ||
+          afterPublish === "second run stop"
+        ) {
+          // Reopen the same workspace. A crash leaves a newer run with no Git result.
+          const crashed = afterPublish === "reopen crash";
+          const published = afterPublish === "second run publish";
+          currentTime = new Date(currentTime.getTime() + 60_000);
+          const started = currentTime.toISOString();
+          await store.saveRun({
+            ...updatedRun!,
+            runId: "run-2",
+            status: crashed ? "failed" : "running",
+            runPhase: crashed ? "failed" : null,
+            processId: crashed ? null : 4206,
+            issueState: crashed ? "In Progress" : "Done",
+            createdAt: started,
+            updatedAt: started,
+            startedAt: started,
+            completedAt: crashed ? started : null,
+            trackerProgressConfirmedAt: crashed ? null : started,
+            trackerProgressConfirmedState: crashed ? null : "Done",
+            lastError: crashed ? "worker crashed" : null,
+            unpublishedWorktree: null,
+          });
+          if (!crashed) {
+            await store.saveProjectIssueOrchestrations("tenant-1", [
+              {
+                ...issueRecords[0]!,
+                state: "running",
+                currentRunId: "run-2",
+                updatedAt: started,
+              },
+            ]);
+          }
+          if (published) {
+            publishAssignedBranch.mockResolvedValueOnce({
+              ok: true,
+              result: {
+                branch: "symphony/acme-platform-1",
+                head: "def456",
+                pushed: true,
+                unpublishedWorktreeChanges: null,
+              },
+            });
+            expect(
+              (await service.requestAssignedBranchPublish({ runId: "run-2" }))
+                .ok
+            ).toBe(true);
+            expect(
+              await store.loadIssueWorkspace("tenant-1", workspaceKey)
+            ).toMatchObject({ lastError: null, unpublishedWorktree: null });
+          }
+          currentTime = new Date(currentTime.getTime() + 60_000);
+          listIssues.mockResolvedValue([trackedIssue("Done")]);
+          await service.runOnce();
+          if (!crashed) expect(killImpl).toHaveBeenCalledWith(4206, "SIGTERM");
+          if (published) {
+            await expect(readFile(sentinelPath)).rejects.toMatchObject({
+              code: "ENOENT",
+            });
+          } else {
+            await expect(readFile(sentinelPath, "utf8")).resolves.toBe(
+              "cleanup me"
+            );
+            expect(
+              await store.loadIssueWorkspace("tenant-1", workspaceKey)
+            ).toMatchObject({
+              lastError: expectedLastError,
+              unpublishedWorktree: updatedRun?.unpublishedWorktree,
+            });
+          }
+        }
       } else {
         if (processRunning) {
           expect(killImpl).toHaveBeenCalledWith(4205, "SIGTERM");
