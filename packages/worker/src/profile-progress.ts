@@ -7,18 +7,18 @@ import {
   readlinkSync,
   readSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   buildWorkspaceGitEnvironment,
   inspectionTimeoutMs,
+  workspaceGitArgs,
 } from "./git-transport.js";
 
 // Compare only at run boundaries, before the host publishes the branch.
 // Keep file contents and ref names out of the worker channel.
 export function profileFingerprint(cwd: string): string | null {
-  const env = buildWorkspaceGitEnvironment(process.env, tmpdir());
+  const env = buildWorkspaceGitEnvironment();
   const deadline = Date.now() + inspectionTimeoutMs;
   const hash = createHash("sha256");
 
@@ -30,18 +30,14 @@ export function profileFingerprint(cwd: string): string | null {
 
   function inspect(cwd: string) {
     const git = (...args: string[]) =>
-      execFileSync(
-        "git",
-        ["-c", "core.fsmonitor=false", "--no-optional-locks", ...args],
-        {
-          cwd,
-          env,
-          timeout: remainingMs(),
-          killSignal: "SIGKILL",
-          stdio: ["ignore", "pipe", "ignore"],
-          maxBuffer: 16 * 1024 * 1024,
-        }
-      );
+      execFileSync("git", workspaceGitArgs(["--no-optional-locks", ...args]), {
+        cwd,
+        env,
+        timeout: remainingMs(),
+        killSignal: "SIGKILL",
+        stdio: ["ignore", "pipe", "ignore"],
+        maxBuffer: 16 * 1024 * 1024,
+      });
     hash.update(
       git(
         "for-each-ref",
