@@ -70,6 +70,12 @@ including when `--force` prevents the daemon from writing an exit record.
 If the intent cannot be saved, the CLI warns and still attempts the stop.
 A graceful `project stop` preserves the current attempt and failure count for
 active issues. Workers that already failed still consume a retry.
+If a worker is still exiting, `project status` names the waiting issue. The
+worker keeps its workspace and concurrency slots until its process group exits,
+even after a stall timeout or when only the agent remains. After ten seconds,
+the daemon can force the group to stop if the original worker or a recorded
+child still matches its process identity. If the daemon missed the worker’s
+exit and cannot verify a surviving child, it shows the wait without signaling.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree

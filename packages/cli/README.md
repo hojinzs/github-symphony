@@ -533,6 +533,15 @@ After a graceful `project stop`, the next start resumes eligible issues at the
 same attempt and failure count, including retries interrupted in `before_run`.
 Independent worker failures still count. A forced stop skips graceful shutdown.
 
+When an issue becomes active again or the daemon restarts, `project status`
+shows the issue and PID of any old worker still exiting. Its workspace and
+concurrency slots stay reserved, including during stall recovery. After ten
+seconds, the next poll sends SIGKILL to the group if the leader still matches
+its recorded identity. If the leader died before or after SIGTERM, a child
+recorded during polling, at leader exit or at stop time must still match both its process ID and
+start identity in that group. A live foreign owner or an unverifiable live
+leader prevents escalation.
+
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI
 warns and still attempts delivery after verifying the target. A confirmed signal has a `signaledAt` timestamp and remains
