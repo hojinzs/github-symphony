@@ -29,7 +29,7 @@ local seed repository in a one-shot container. Each folder contains
   `symphony/project-beta/test-owner-test-repo-102`.
 - Issue workspaces are created under each project folder's `workspace.root`
   (`.runtime/workspaces`), not inside the runtime state directory.
-- After project skill injection, `git status --porcelain` is empty, the workers compose the
+- After project skill injection, `git status --porcelain` is empty and `git add -A` stages only a newly authored skill. The workers compose the
   project MCP server, and both workers record `status=completed`.
 - The external host repository reads the committed worker blob from the fetched
   beta branch.

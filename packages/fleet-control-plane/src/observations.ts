@@ -41,6 +41,8 @@ export interface ObservationService {
     database: DatabaseSync,
     request: ObservationRequest
   ): undefined;
+  /** Missing until the current session has supplied a complete inventory. */
+  projectCounts(): Promise<ReadonlyMap<string, number>>;
   listProjects(
     request?: Partial<ProjectFilter>
   ): Promise<Page<ObservedProject>>;
@@ -141,10 +143,11 @@ export function createObservationService(
     if (database !== db || !database.isTransaction)
       throw new Error("Projection requires the shared active transaction");
   }
+  const visible = "p.observation IS NOT NULL AND p.published=1";
   function rows(): ProjectRow[] {
     return db
       .prepare(
-        "SELECT * FROM observed_projects WHERE observation IS NOT NULL AND published=1 ORDER BY project_id"
+        `SELECT * FROM observed_projects p WHERE ${visible} ORDER BY project_id`
       )
       .all() as unknown as ProjectRow[];
   }
@@ -466,6 +469,24 @@ export function createObservationService(
         );
       }
       return undefined;
+    },
+    async projectCounts() {
+      // List history stays visible, but only current managed rows count.
+      // A moved folder can still belong to the latest inventory page.
+      const counts = db
+        .prepare(
+          `SELECT r.environment_id, count(p.project_id) AS n
+         FROM inventory_revisions r
+         JOIN agent_sessions s ON s.environment_id=r.environment_id AND s.session_id=r.session_id
+         LEFT JOIN observed_projects p ON p.environment_id=r.environment_id
+           AND p.agent_id=s.agent_id AND ${visible} AND p.managed=1
+           AND json_extract(p.observation, '$.validation.diagnostic.code') IS NOT 'project_unmanaged'
+         WHERE r.complete=1 GROUP BY r.environment_id`
+        )
+        .all();
+      return new Map(
+        counts.map((row) => [String(row.environment_id), Number(row.n)])
+      );
     },
     async listProjects(input = {}) {
       const filter = projectFilterSchema.parse({

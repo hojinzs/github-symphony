@@ -89,8 +89,11 @@ observability:
     headers:
       Authorization: \$E2E_PROJECT_EXPORT_AUTH
       X-Process: \$E2E_PROCESS_EXPORT_AUTH
-codex:
-  command: codex
+$(if [ "$label" = beta ]; then
+  printf "%s\n" "runtime:" "  kind: codex-app-server" "runtimes:" "  review:" "    kind: claude-print"
+else
+  printf "%s\n" "codex:" "  command: codex"
+fi)
 repository:
   slug: test-owner/test-repo
   clone_url: file:///e2e/repos/test-owner/test-repo
@@ -502,7 +505,20 @@ for project in project-alpha project-beta; do
   fi
   test -d "$repo/.git"
   test -f "$repo/.codex/skills/$label/SKILL.md"
+  echo "Checking runtime skill directories and Git status for $label"
+  if [ "$label" = beta ]; then
+    test -f "$repo/.claude/skills/$label/SKILL.md"
+  else
+    test ! -d "$repo/.claude/skills"
+  fi
   test -z "$(git -C "$repo" status --porcelain)"
+  echo "Checking skill staging for $label"
+  authored=.codex/skills/authored/SKILL.md
+  mkdir -p "$repo/.codex/skills/authored"
+  echo authored > "$repo/$authored"
+  git -C "$repo" add -A
+  test "$(git -C "$repo" diff --cached --name-only)" = "$authored"
+  git -C "$repo" rm -qf "$authored"
   branch=$(git -C "$repo" branch --show-current)
   expected="symphony/$project/test-owner-test-repo-$issue"
   test "$branch" = "$expected"

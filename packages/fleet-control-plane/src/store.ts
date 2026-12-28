@@ -9,7 +9,14 @@ export interface FleetStore {
   close(): void;
 }
 export function openFleetStore(dataDir: string): FleetStore {
-  const path = preparePersistence(dataDir);
+  let path: string;
+  try {
+    path = preparePersistence(dataDir);
+  } catch (error) {
+    throw new Error(`${dataDir}: ${(error as Error).message}`, {
+      cause: error,
+    });
+  }
   const database = new DatabaseSync(path);
   try {
     database.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");

@@ -48,7 +48,7 @@ gh-symphony project start --project-dir "$PWD" --once
 
 Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. If the workflow references a missing runtime or hook, fix it before starting. Run `doctor` again after starting for full project checks.
 
-For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land allows five minutes for checks to register. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
+For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land reads required check names from the PR base branch’s protection rules and rulesets on every poll. Missing checks, incomplete rules reads, unexplained GitHub blocks after approval and passing checks, and merge refusals citing missing checks share a five-minute registration window per head commit. Land defers expiry while checks run so dependent jobs can appear. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
 Land reads merge rules from the expected base branch tip. Standalone projects without a committed workflow use the host-rendered workflow. When upgrading, refresh separately maintained host workflows. Generated workflows embed the Land skill for `Land` and `Merging` so approval and CI checks still apply without either base file. Custom merge states need equivalent host instructions. The repository default branch applies when no base or Epic branch is specified.
 
@@ -567,6 +567,14 @@ the host publication transport can fetch the branch from the workspace. The
 orchestrator itself creates and removes directories without cloning repositories
 or maintaining Git worktrees.
 
+When a workflow combines Codex and Claude profiles, Symphony copies layered
+skills into both `.codex/skills/` and `.claude/skills/` in each issue workspace.
+If the directories link to the same location inside the checkout, Symphony
+prepares it once. Symphony excludes only injected skill names and its manifest
+from Git. Linked worktrees share exclusions for names injected in any of
+them. `git add -A` stages new skills and additions to tracked skills under
+other names.
+
 Workers already running in the project can read and transition tracker state
 while another issue’s `after_create` hook runs.
 
@@ -715,7 +723,7 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 ### Project Runtime
 
-Set `runtime.model` in `WORKFLOW.md` to select a model. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
+Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
 `gh-symphony setup` generates `WORKFLOW.md` and its support files in the cwd project folder. `project start --project-dir <path>` derives and refreshes runtime configuration from that folder on every start.
 
@@ -1177,9 +1185,22 @@ If GitHub cannot return an issue or its Project status is empty,
 preserves the affected workspace and retry count while processing readable
 issues.
 
+A run can finish successfully while its workspace still holds unpublished work.
+If the last push failed (`git_transport_failed`) or left uncommitted files
+(`unpublishedWorktree`), the daemon keeps the workspace. A later successful
+publish with a clean worktree allows terminal cleanup. Look for
+`workspace-cleanup-deferred` in the daemon log.
+
+A finished run rejects publish requests with `run_not_current`. Reopen the
+issue and move it to an active state so a new run can publish the work.
+For manual recovery, wait until no worker is using the workspace, inspect
+`git status`, commit any files you want to keep and push the branch. Verify
+the remote commit and back up any remaining files before removing the folder.
+
 When a tracker read hits a rate limit, `gh-symphony project status` shows
 the wait and its UTC deadline in the retry queue. The orchestrator resumes
 the read automatically without advancing the attempt or failure count.
+Each quota wait is capped at 65 minutes, including after a restart.
 
 Read orchestration state via the status API (`/api/v1/state`) rather than reading status files directly.
 
@@ -1455,6 +1476,10 @@ Run the private management plane independently of per-project web servers:
 ```bash
 gh-symphony control-plane run --config ./control-plane.yaml
 ```
+
+If startup rejects unsafe storage, check ownership and permissions at the
+reported data directory. The Environments page shows the managed project count after
+the current agent session reports a complete inventory.
 
 The [fleet configuration example](packages/fleet-control-plane/README.md#runnable-configuration-contract-c23)
 selects direct TLS or an explicit trusted HTTPS reverse proxy, with a default
