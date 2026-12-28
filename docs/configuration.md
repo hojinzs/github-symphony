@@ -241,10 +241,15 @@ event counts include repeat attempts for the same issue. A Codex usage pause
 applies only to dispatches and retries that select Codex. Claude and custom runs
 leave that pause in place.
 
-The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`,
+The orchestrator passes `SYMPHONY_RUNTIME_PROFILE`, `SYMPHONY_RUNTIME_KIND`,
+`SYMPHONY_RUNTIME_MODEL` (empty for an unset model),
 `SYMPHONY_AGENT_COMMAND`, `SYMPHONY_READ_TIMEOUT_MS` and `SYMPHONY_TURN_TIMEOUT_MS`
 to the worker. The worker looks up that profile in its own copy of `WORKFLOW.md`.
-A missing profile ID or a named profile removed before launch fails startup.
+Startup fails before agent launch if the ID is missing, the named profile was
+removed, or the kind or model differs from dispatch. This includes adding or
+removing a model on the default runtime. The failed attempt retains the original
+dispatch metadata. A worker launched by an older daemon that passes only the
+profile ID can check only whether that profile exists.
 
 For `codex-app-server`, the selected profile's `model` appends `-c` and one quoted `model="<value>"`
 argument to the launch command. Omitting it preserves the command arguments.

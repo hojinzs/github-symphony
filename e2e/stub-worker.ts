@@ -205,7 +205,10 @@ function emitOrchestratorEvent(event: string): void {
 
 function sleep(ms: number): Promise<void> {
   if (!Number.isFinite(ms)) {
-    return new Promise(() => {}); // never resolves (stall)
+    // An unresolved promise alone lets Node exit before the stop signal.
+    return new Promise(() => {
+      setInterval(() => {}, 60_000);
+    });
   }
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

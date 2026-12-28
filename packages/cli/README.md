@@ -161,7 +161,7 @@ Examples of generated validation guidance include `make test`, `just build`, `uv
 
 ### Customizing Agent Behavior
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session. Symphony suppresses a third visit to the same state during profile switches without file changes or commits. This limit is fixed. Tracker comments alone do not count as progress. Retries in the same state do not add visits. Update the issue to resume.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session. Symphony suppresses a third visit to the same state during profile switches without file changes or commits. This limit is fixed. Tracker comments alone do not count as progress. Retries in the same state do not add visits. Update the issue to resume.
 
 Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 
@@ -504,6 +504,10 @@ reason when available. In JSON these fields are `startCause` and
 one-shot run records `completed`. Signal shutdown records `operator_stop` for
 a matching stop request and `signal` otherwise. Other reasons include
 `lease_lost`, `fatal_startup` and `fatal_runtime`.
+
+After a graceful `project stop`, the next start resumes eligible issues at the
+same attempt and failure count, including retries interrupted in `before_run`.
+Independent worker failures still count. A forced stop skips graceful shutdown.
 
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI
