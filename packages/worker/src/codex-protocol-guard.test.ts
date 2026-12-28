@@ -37,6 +37,15 @@ describe("codex protocol guard", () => {
     ).toBe("port_exit: stdin EPIPE");
   });
 
+  it("allows the Codex child to exit while the worker pushes", () => {
+    expect(
+      shouldFailOnCodexChildExit({
+        terminationRequested: false,
+        runPhase: "finishing",
+      })
+    ).toBe(false);
+  });
+
   it("does not reclassify worker-requested or terminal child exits", () => {
     expect(
       shouldFailOnCodexChildExit({

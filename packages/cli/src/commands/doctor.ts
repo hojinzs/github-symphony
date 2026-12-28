@@ -1,3 +1,7 @@
+import {
+  checkRuntimeCommand,
+  checkRuntimeProfiles,
+} from "../runtime-readiness.js";
 import { trackerPayloadDiagnostics } from "../tracker-payload-diagnostics.js";
 import { inspectOtlp, otlpValidationRemediation } from "../otlp-diagnostics.js";
 import { constants } from "node:fs";
@@ -22,7 +26,6 @@ import {
   runClaudePreflight,
   isClaudeRuntimeCommand,
   resolveClaudeCommandBinary,
-  resolveRuntimeCommandBinary,
   type ClaudePreflightCheck,
 } from "@gh-symphony/runtime-claude";
 import {
@@ -68,6 +71,7 @@ import {
   buildProviderDeprecationDiagnostics,
   buildPriorityConfigDiagnostics,
   buildPriorityDriftDiagnostics,
+  buildRuntimeDiagnostics,
   buildStateConcurrencyDiagnostics,
 } from "../priority-diagnostics.js";
 import { inspectManagedProjectSelection } from "../project-selection.js";
@@ -107,12 +111,14 @@ type DoctorCheckId =
   | "workflow_source_identity"
   | "tracker_state_comment_body_retired"
   | "provider_deprecation"
+  | "runtime_auth"
   | "runtime_command"
   | "project_repository_link"
   | "smoke_issue"
   | "workflow_prompt_render"
   | "workflow_hooks"
   | "priority_mapping"
+  | "runtime_profile"
   | "state_concurrency"
   | "claude_binary"
   | "anthropic_api_key"
@@ -279,6 +285,7 @@ const DEFAULT_DEPENDENCIES: DoctorDependencies = {
 };
 
 const MINIMUM_NODE_MAJOR = 24;
+const CLAUDE_VERSION_TIMEOUT_MS = 5000;
 const MINIMUM_NODE_VERSION = `v${MINIMUM_NODE_MAJOR}.0.0`;
 const DOCTOR_USAGE =
   "Usage: gh-symphony doctor [--project-id <project-id>] [--project-dir <path>] [--fix] [--otlp-probe] [--smoke] [--issue <owner/repo#number|TEAM-123>] [--bundle [path]]";
@@ -743,29 +750,6 @@ async function checkGitInstallation(
       error:
         error instanceof Error ? error.message : "Unknown Git execution error.",
     };
-  }
-}
-
-async function checkRuntimeCommand(
-  command: string,
-  deps: DoctorDependencies
-): Promise<DoctorCheckResult> {
-  const binary = resolveRuntimeCommandBinary(command);
-  if (binary && (await commandExistsOnPath(binary, deps))) {
-    return passCheck(
-      "runtime_command",
-      "Runtime command detection",
-      `Configured runtime command is available: ${binary}.`,
-      { command, binary }
-    );
-  } else {
-    return failCheck(
-      "runtime_command",
-      "Runtime command detection",
-      `Configured runtime command could not be found on PATH: ${command}.`,
-      buildRuntimeInstallGuidance(binary, deps.platform),
-      { command, binary }
-    );
   }
 }
 
@@ -2060,16 +2044,18 @@ export async function runDoctorDiagnostics(
       : parsedArgs.projectDir
         ? join(parsedArgs.projectDir, "WORKFLOW.md")
         : null;
-  const workflow = await checkWorkflow(
-    process.cwd(),
-    deps,
-    externalWorkflowPath,
+  const workflowEnv =
     resolvedProjectConfig.kind === "resolved"
       ? resolveManagedProjectEnvironment(
           resolvedProjectConfig.projectConfig,
           runtimeRoot
         )
-      : process.env
+      : process.env;
+  const workflow = await checkWorkflow(
+    process.cwd(),
+    deps,
+    externalWorkflowPath,
+    workflowEnv
   );
 
   const ghHostname = githubGraphqlEndpoint?.ghHostname;
@@ -2181,6 +2167,72 @@ export async function runDoctorDiagnostics(
     );
   }
 
+  const hasProfiles =
+    workflow.status === "pass" &&
+    Object.keys(workflow.workflow.runtimeProfiles).length > 0;
+  if (workflow.status === "pass") {
+    if (hasProfiles) {
+      const cwd = dirname(workflow.workflowPath);
+      const parsed = workflow.workflow;
+      checks.push(
+        ...(await checkRuntimeProfiles(parsed, workflowEnv, cwd, deps))
+      );
+      let includeMcpConfig = true;
+      for (const [profile, runtime] of Object.entries({
+        default: parsed.runtime,
+        ...parsed.runtimeProfiles,
+      })) {
+        if (
+          runtime
+            ? runtime.kind !== "claude-print"
+            : !isClaudeRuntimeCommand(parsed.agentCommand)
+        )
+          continue;
+        const preflight = await runClaudePreflight(
+          {
+            cwd,
+            env: workflowEnv,
+            executable: runtime?.command,
+            versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
+            command: parsed.agentCommand,
+            includeMcpConfig,
+            authMode: runtime?.isolation.bare
+              ? "api-key-required"
+              : "local-or-api-key",
+          },
+          deps
+        );
+        includeMcpConfig = false;
+        for (const check of preflight.checks) {
+          // runtime_auth already covers keys, provider tokens and local logins.
+          if (check.id === "anthropic_api_key") continue;
+          checks.push(
+            toDoctorClaudeCheck(
+              check.id === "claude_mcp_config"
+                ? check
+                : {
+                    ...check,
+                    summary: `[${profile}] ${check.summary}`,
+                    details: { ...check.details, profile },
+                  }
+            )
+          );
+        }
+      }
+    }
+    for (const diagnostic of buildRuntimeDiagnostics(workflow.workflow)) {
+      checks.push(
+        warnCheck(
+          "runtime_profile",
+          diagnostic.title,
+          diagnostic.summary,
+          diagnostic.remediation,
+          diagnostic.details
+        )
+      );
+    }
+  }
+
   function buildReport(): DoctorReport {
     return {
       ok: checks.every((check) => check.status !== "fail"),
@@ -2215,7 +2267,9 @@ export async function runDoctorDiagnostics(
           workflow.workflow,
           deps
         )),
-        await checkRuntimeCommand(workflow.command, deps),
+        ...(hasProfiles
+          ? []
+          : [await checkRuntimeCommand(workflow.command, deps)]),
       ];
       const failures = workflowChecks.filter(
         (check) => check.status === "fail"
@@ -2224,7 +2278,9 @@ export async function runDoctorDiagnostics(
         checks.push(...failures);
         return buildReport();
       }
-      return { ...buildReport(), nextStep: "project start --once" };
+      const report = buildReport();
+      if (hasProfiles && !report.ok) return report;
+      return { ...report, nextStep: "project start --once" };
     }
 
     const recovery =
@@ -2654,13 +2710,16 @@ export async function runDoctorDiagnostics(
   }
 
   if (workflow.status === "pass") {
-    checks.push(await checkRuntimeCommand(workflow.command, deps));
+    if (!hasProfiles) {
+      checks.push(await checkRuntimeCommand(workflow.command, deps));
+    }
 
-    if (isClaudeRuntimeCommand(workflow.command)) {
+    if (!hasProfiles && isClaudeRuntimeCommand(workflow.command)) {
       const claudePreflight = await runClaudePreflight(
         {
           cwd: process.cwd(),
           env: process.env,
+          versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
           command: resolveClaudeCommandBinary(workflow.command) ?? undefined,
           includeGhAuth: false,
         },
@@ -2737,37 +2796,6 @@ export async function runDoctorDiagnostics(
   }
 
   return buildReport();
-}
-
-function buildRuntimeInstallGuidance(
-  binary: string | null | undefined,
-  platform: NodeJS.Platform
-): string {
-  if (binary === "codex") {
-    return [
-      "Install Codex CLI from https://developers.openai.com/codex/cli/",
-      "and ensure 'codex' is on PATH.",
-      "Then authenticate with 'codex login'. For a dedicated login, set the same CODEX_HOME for login and Symphony so the host can refresh it.",
-    ].join(" ");
-  }
-
-  if (binary === "claude" || binary === "claude-code") {
-    return [
-      "Install Claude Code from https://code.claude.com/docs/en/quickstart",
-      "and ensure the runtime binary is on PATH.",
-      "Then set ANTHROPIC_API_KEY or complete a local Claude login for non-bare runs.",
-    ].join(" ");
-  }
-
-  if (platform === "win32" && binary) {
-    return `Install '${binary}' using its official installation instructions and ensure the directory containing '${binary}.exe' is on PATH.`;
-  }
-
-  if (binary) {
-    return `Install '${binary}' using its official installation instructions and ensure it is available on PATH.`;
-  }
-
-  return "Install the configured runtime command using its official installation instructions and ensure it is available on PATH.";
 }
 
 function isInteractiveTerminal(
@@ -3190,6 +3218,7 @@ async function runDoctorFixes(
         );
         break;
       }
+      case "runtime_auth":
       case "claude_binary":
       case "anthropic_api_key":
       case "claude_mcp_config":

@@ -561,6 +561,12 @@ async function run() {
       `stub_prompt_phase_missing:${JSON.stringify(RENDERED_PROMPT.slice(0, 200))}`
     );
   }
+  if (
+    SCENARIO === "prompt-phase" &&
+    !RENDERED_PROMPT.includes("runtime=default/codex-app-server/.")
+  ) {
+    throw new Error("stub_prompt_runtime_missing");
+  }
   const retryAttempt =
     SCENARIO === "retry-attempt"
       ? /retry_attempt=(\d*)(?=[.\s]|$)/.exec(RENDERED_PROMPT)?.[1]

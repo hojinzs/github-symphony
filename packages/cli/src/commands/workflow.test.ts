@@ -1,7 +1,7 @@
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import workflowCommand, {
   resetWorkflowCommandDependenciesForTest,
   setWorkflowCommandDependenciesForTest,
@@ -68,7 +68,18 @@ runtime:
 {{ issue.identifier }}: {{ issue.title }}
 `;
 
+// Validation checks host readiness. Keep the existing validation fixtures
+// independent of the developer's Codex installation and login.
+beforeEach(async () => {
+  const bin = await mkdtemp(join(tmpdir(), "workflow-bin-"));
+  await writeFile(join(bin, "codex"), "", { mode: 0o755 });
+  vi.stubEnv("PATH", bin);
+  vi.stubEnv("OPENAI_API_KEY", "fixture");
+  return () => rm(bin, { recursive: true, force: true });
+});
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   resetWorkflowCommandDependenciesForTest();
   process.exitCode = undefined;
@@ -713,6 +724,40 @@ Prompt {{ issue.identifier }}
       "octo/hello-world#157: Add workflow validate and preview commands"
     );
     expect(stdout.output()).toContain("Attempt=2");
+  });
+
+  it("previews the runtime selected by the sample issue state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "workflow-preview-runtime-"));
+    const workflowPath = join(root, "WORKFLOW.md");
+    const workflow = SAMPLE_WORKFLOW.replace(
+      "codex:",
+      `runtime:
+  kind: codex-app-server
+runtimes:
+  review:
+    kind: claude-print
+    model: sonnet
+agent:
+  runtime_by_state:
+    In progress: review
+codex:`
+    ).replace(
+      "Attempt={{ attempt }}",
+      "{{ runtime.profile }}/{{ runtime.kind }}/{{ runtime.model }}"
+    );
+    await writeFile(workflowPath, workflow, "utf8");
+    const stdout = captureWrites(process.stdout);
+    try {
+      await workflowCommand(["preview", "--file", workflowPath], {
+        configDir: root,
+        verbose: false,
+        json: false,
+        noColor: false,
+      });
+    } finally {
+      stdout.restore();
+    }
+    expect(stdout.output()).toContain("review/claude-print/sonnet");
   });
 
   it("previews the normalized execution phase for planning states", async () => {

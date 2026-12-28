@@ -1,3 +1,4 @@
+import type { WorkflowRuntimeConfig } from "./config.js";
 import type { TrackedIssue } from "../contracts/tracker-adapter.js";
 import type {
   TrackedIssueContentType,
@@ -57,12 +58,18 @@ export type PromptPullRequestVariables = {
  * - `attempt` — null on the initial execution; otherwise the persisted execution
  *   attempt. Failure retries retain the execution sequence (the first is 2);
  *   continuation retries restart at 1.
+ * - `runtime` — public fields of the selected runtime profile
  * - `execution_phase` — lifecycle phase derived from the issue state
  */
 export type PromptVariables = {
   issue: PromptIssueVariables;
   pull_request_context: PromptPullRequestVariables;
   attempt: number | null;
+  runtime: {
+    profile: string;
+    kind: WorkflowRuntimeConfig["kind"];
+    model: string;
+  };
   execution_phase: WorkflowExecutionPhase | null;
 };
 
@@ -78,6 +85,10 @@ export function buildPromptVariables(
   issue: TrackedIssue,
   options: {
     attempt: number | null;
+    profile?: {
+      profileId: string;
+      runtime: Pick<WorkflowRuntimeConfig, "kind" | "model">;
+    } | null;
     executionPhase?: WorkflowExecutionPhase | null;
   }
 ): PromptVariables {
@@ -123,6 +134,11 @@ export function buildPromptVariables(
     },
     pull_request_context: pullRequestContext,
     attempt: options.attempt,
+    runtime: {
+      profile: options.profile?.profileId ?? "default",
+      kind: options.profile?.runtime.kind ?? "codex-app-server",
+      model: options.profile?.runtime.model ?? "",
+    },
     execution_phase: options.executionPhase ?? null,
   };
 }

@@ -9,8 +9,11 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
 ## Steps
 
 1. Start the Codex lifecycle regression container and Claude black-box container.
-2. Dispatch the Claude worker through two turns with host-side tracker tools.
-3. Spawn the real custom-child fixture once in default mode and once with the
+2. Dispatch the Claude worker through two turns with host-side tracker tools,
+   Codex and custom profiles, and synthetic credentials for all three runtimes.
+   Check both child environments for the expected `ANTHROPIC_API_KEY` and the
+   absence of `OPENAI_API_KEY` and the custom profile’s `TOOL_SECRET`.
+3. Spawn the real custom-child fixture twice in default mode and twice with the
    documented compatibility escape hatch.
 4. Dump the Claude and Codex stub invocations' complete child environments,
    compare literal expected names and assignments with the exported core
@@ -21,8 +24,14 @@ the worker host. It seeds a real local bare Git remote and an assigned branch.
 6. Advance the remote assigned branch independently, then run successful Claude
    and Codex agent lifecycles whose local commits can no longer fast-forward it.
 7. Start the built GitHub worker with no direct token or complete broker pair.
+8. Inspect Claude preflight and both Claude invocations, both Codex turn starts
+   in the measured-session fixture, and both custom turns in each mode.
 
 ## Expected
+
+- No invocation receives `SYMPHONY_ORCHESTRATOR_TOKEN` or `SYMPHONY_RUN_ID`.
+  Claude and Codex exclude the orchestrator URL. Custom children exclude the
+  tracker item ID and receive the current prompt on each turn.
 
 - The Claude child has none of the supplied GitHub, Linear, or broker secrets.
 - Every literal expected credential name is injected into the worker and absent
