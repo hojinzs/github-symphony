@@ -487,7 +487,13 @@ beforeEach(() => {
 });
 
 describe("runDoctorDiagnostics", () => {
-  it.each(["OPENAI_API_KEY", "CUSTOM_AGENT_AUTH", "GITHUB_GRAPHQL_TOKEN"])(
+  const sharedCredentials = [
+    "OPENAI_API_KEY",
+    "CUSTOM_AGENT_AUTH",
+    "PROFILE_AUTH",
+    "GITHUB_GRAPHQL_TOKEN",
+  ];
+  it.each(sharedCredentials)(
     "rejects shared %s exporter credentials before probing",
     async (name) => {
       const configDir = await mkdtemp(join(tmpdir(), "doctor-otlp-owner-"));
@@ -497,7 +503,29 @@ describe("runDoctorDiagnostics", () => {
       const workflowPath = join(repoDir, "WORKFLOW.md");
       await writeFile(
         workflowPath,
-        `---\ntracker:\n  kind: github-project\nruntime:\n  kind: custom\n  command: fake-agent\n  auth:\n    env: CUSTOM_AGENT_AUTH\nobservability:\n  otlp:\n    enabled: true\n    endpoint: http://127.0.0.1:4318\n    headers:\n      Authorization: $${name}\n---\nWork.\n`
+        `---
+tracker:
+  kind: github-project
+runtime:
+  kind: custom
+  command: fake-agent
+  auth:
+    env: CUSTOM_AGENT_AUTH
+runtimes:
+  review:
+    kind: custom
+    command: reviewer
+    auth:
+      env: PROFILE_AUTH
+observability:
+  otlp:
+    enabled: true
+    endpoint: http://127.0.0.1:4318
+    headers:
+      Authorization: $${name}
+---
+Work.
+`
       );
       vi.stubEnv(name, "private-export-sentinel");
       const request = vi.fn(async () => new Response(null, { status: 200 }));

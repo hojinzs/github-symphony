@@ -6,6 +6,45 @@ import {
 } from "./exporter-environment.js";
 
 describe("OT-09 exporter credential ownership", () => {
+  function namedProfiles(reference: string) {
+    return parseWorkflowMarkdown(
+      `---
+runtime:
+  kind: codex-app-server
+runtimes:
+  plan:
+    kind: custom
+    command: planner
+    auth:
+      env: PLAN_AUTH
+  review:
+    kind: custom
+    command: reviewer
+    auth:
+      env: REVIEW_AUTH
+observability:
+  otlp:
+    enabled: false
+    headers:
+      Authorization: $${reference}
+---
+Prompt`,
+      {}
+    );
+  }
+
+  it("rejects a credential owned only by an unselected named profile", () => {
+    expect(() =>
+      validateExporterCredentialNames(namedProfiles("REVIEW_AUTH"), [])
+    ).toThrow(/use a distinct exporter credential name/);
+  });
+
+  it("returns only the unrelated exporter reference for stripping", () => {
+    expect(
+      validateExporterCredentialNames(namedProfiles("EXPORT_AUTH"), [])
+    ).toEqual(new Set(["EXPORT_AUTH"]));
+  });
+
   it.each([false, true])(
     "strips all final sources when enabled=%s",
     (enabled) => {
