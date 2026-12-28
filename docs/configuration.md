@@ -780,6 +780,12 @@ that returns complete credentials can shadow Symphony's tenant-scoped helper.
 Treat `GIT_CONFIG_*` values from the process or project `.env` as trusted host
 configuration.
 
+Workspace Git inspections use a separate environment. The daemon passes only
+`LANG`, `LC_ALL`, `LC_CTYPE`, `PATH`, `PATHEXT`, `SYSTEMROOT`, `TMPDIR` and
+`WINDIR` from its environment. It sets `HOME` to the temporary directory,
+disables global and system Git configuration and turns off terminal prompts.
+Indexed host Git settings and credentials stay out of these checks.
+
 ### Agent Runtime Authentication
 
 These variables are inputs to the selected built-in runtime's authentication
