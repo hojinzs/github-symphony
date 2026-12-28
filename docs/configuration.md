@@ -774,7 +774,7 @@ profile's environment and prevent the runtime from starting.
 - Child directories: `HOME`, `USERPROFILE`, `GH_CONFIG_DIR`.
 - Worker context: `SYMPHONY_ASSIGNED_BRANCH`, `SYMPHONY_ISSUE_ID`,
   `SYMPHONY_ISSUE_IDENTIFIER`, `SYMPHONY_ISSUE_STATE`, `SYMPHONY_TRACKER_KIND`,
-  `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
+  `SYMPHONY_WORKER_SOCKET`, `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
   `TARGET_REPOSITORY_OWNER`, `TARGET_REPOSITORY_URL`.
 
 To share one otherwise excluded variable, name it in the selected Claude or
