@@ -11,6 +11,7 @@ import {
   type RepositoryRef,
   type WorkflowResolution,
 } from "@gh-symphony/core";
+import { workspaceGitArgs, workspaceGitEnvironment } from "./workspace-git.js";
 import { getSupportedTrackerKinds } from "./tracker-adapters.js";
 
 const defaultWorkflowConfigStore = new WorkflowConfigStore({
@@ -173,7 +174,8 @@ export function runGitCommand(args: string[]): Promise<void> {
 
 function runCommand(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(command, workspaceGitArgs(args), {
+      env: workspaceGitEnvironment(),
       stdio: "pipe",
     });
     let stderr = "";
@@ -236,8 +238,6 @@ async function readGitStatusPorcelain(
     [
       "-C",
       repositoryDirectory,
-      "-c",
-      "core.fsmonitor=false",
       "--no-optional-locks",
       "status",
       "--porcelain=v1",
@@ -268,7 +268,8 @@ function runCommandCapture(
   timeout?: number
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(command, workspaceGitArgs(args), {
+      env: workspaceGitEnvironment(),
       timeout,
       killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "pipe"],

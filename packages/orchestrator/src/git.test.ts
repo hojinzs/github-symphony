@@ -6,6 +6,7 @@ import {
   mkdir,
   readFile,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
@@ -80,6 +81,41 @@ describe("issue workspaces", () => {
       dirtyFiles: [destination, extra],
       summary: `R README.md -> ${destination}; ?? ${extra}`,
     });
+  });
+
+  it("keeps daemon credentials out of workspace clean filters during recovery", async () => {
+    const cwd = join(testDirectory, "repository");
+    execFileSync("git", ["init", "-q", cwd]);
+    await writeFile(join(cwd, ".gitattributes"), "tracked filter=probe\n");
+    await writeFile(join(cwd, "tracked"), "original\n");
+    execFileSync("git", ["add", "."], { cwd });
+    // A different size lets Git skip content comparison and the filter.
+    await writeFile(join(cwd, "tracked"), "modified\n");
+    await utimes(join(cwd, "tracked"), 1, 1);
+    execFileSync(
+      "git",
+      [
+        "config",
+        "filter.probe.clean",
+        'echo "${GH_TOKEN-unset} ${OPENAI_API_KEY-unset} ${OPERATOR_SECRET-unset}" > .git/probe && cat',
+      ],
+      { cwd }
+    );
+
+    vi.stubEnv("GH_TOKEN", "tracker");
+    vi.stubEnv("OPENAI_API_KEY", "provider");
+    vi.stubEnv("OPERATOR_SECRET", "operator");
+    try {
+      const status = await inspectIssueWorkspaceDirtyStatus({
+        issueWorkspacePath: testDirectory,
+      });
+      expect(status?.dirtyFiles).toContain("tracked");
+      expect((await readFile(join(cwd, ".git", "probe"), "utf8")).trim()).toBe(
+        "unset unset unset"
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.skipIf(process.platform === "win32")(
