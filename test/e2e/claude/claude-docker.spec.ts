@@ -101,6 +101,7 @@ const expectedVisibleContext = {
   SYMPHONY_ISSUE_IDENTIFIER: "test-owner/test-repo#872",
   SYMPHONY_ISSUE_STATE: "In progress",
   SYMPHONY_TRACKER_KIND: "github-project",
+  SYMPHONY_WORKER_SOCKET: "/tmp/fixture.sock",
   TARGET_REPOSITORY_CLONE_URL: "https://github.com/test-owner/test-repo.git",
   TARGET_REPOSITORY_NAME: "test-repo",
   TARGET_REPOSITORY_OWNER: "test-owner",
@@ -152,6 +153,7 @@ describe("Claude Docker E2E with stub claude binary", () => {
 const path = require("node:path");
 const env = process.env;
 fs.writeFileSync(process.argv[2], JSON.stringify({
+  workerKeys: Object.keys(env).filter(key => ["SYMPHONY_ORCHESTRATOR_TOKEN", "SYMPHONY_RUN_ID", "SYMPHONY_TRACKER_ITEM_ID"].includes(key)),
   customAuth: env.CUSTOM_AGENT_TOKEN ?? null,
   githubToken: env.GITHUB_TOKEN ?? null,
   linearApiKey: env.LINEAR_API_KEY ?? null,
@@ -183,6 +185,9 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
           HOME: hostHome,
           USERPROFILE: hostHome,
           GH_CONFIG_DIR: join(hostHome, ".config", "gh"),
+          SYMPHONY_ORCHESTRATOR_TOKEN: "worker-only",
+          SYMPHONY_RUN_ID: "worker-run",
+          SYMPHONY_TRACKER_ITEM_ID: "item",
           CUSTOM_AGENT_TOKEN: "custom-agent-token",
           GITHUB_TOKEN: "github-token",
           LINEAR_API_KEY: "linear-token",
@@ -198,34 +203,37 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
       });
 
       await adapter.prepare();
-      const result = await adapter.spawnTurn({ prompt: "custom E2E prompt" });
-      expect(result).toMatchObject({ result: "success" });
-      const child = JSON.parse(await readFile(outputPath, "utf8")) as Record<
-        string,
-        string | boolean | null
-      >;
+      for (const prompt of ["custom E2E prompt", "continue"]) {
+        const result = await adapter.spawnTurn({ prompt });
+        expect(result).toMatchObject({ result: "success" });
+        const child = JSON.parse(await readFile(outputPath, "utf8")) as Record<
+          string,
+          string | boolean | null
+        >;
 
-      expect(child).toMatchObject({
-        customAuth: "custom-agent-token",
-        home: join(runtimeDirectory, "child-home"),
-        userProfile: join(runtimeDirectory, "child-home"),
-        ghConfigDir: join(runtimeDirectory, "child-home", "gh"),
-        hostGhAuthVisible: false,
-        childGhAuthVisible: false,
-        gitIdentityVisible: true,
-        gitCredentialHelperVisible: false,
-        gitConfigInjectionVisible: false,
-        prompt: "custom E2E prompt",
-      });
-      const rawSecretValues = {
-        githubToken: "github-token",
-        linearApiKey: "linear-token",
-        githubBrokerSecret: "github-broker-secret",
-        agentBrokerSecret: "agent-broker-secret",
-        trackerSecret: "tracker-secret",
-      } as const;
-      for (const name of Object.keys(rawSecretValues)) {
-        expect(child[name]).toBeNull();
+        expect(child).toMatchObject({
+          customAuth: "custom-agent-token",
+          home: join(runtimeDirectory, "child-home"),
+          userProfile: join(runtimeDirectory, "child-home"),
+          ghConfigDir: join(runtimeDirectory, "child-home", "gh"),
+          hostGhAuthVisible: false,
+          childGhAuthVisible: false,
+          gitIdentityVisible: true,
+          gitCredentialHelperVisible: false,
+          gitConfigInjectionVisible: false,
+          prompt,
+          workerKeys: [],
+        });
+        const rawSecretValues = {
+          githubToken: "github-token",
+          linearApiKey: "linear-token",
+          githubBrokerSecret: "github-broker-secret",
+          agentBrokerSecret: "agent-broker-secret",
+          trackerSecret: "tracker-secret",
+        } as const;
+        for (const name of Object.keys(rawSecretValues)) {
+          expect(child[name]).toBeNull();
+        }
       }
     }
   );
@@ -297,6 +305,11 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
       `---
 tracker:
   kind: github-project
+  active_states: [Ready, In progress, Land]
+agent:
+  runtime_by_state:
+    Ready: plan
+    In progress: plan
 runtime:
   kind: codex-app-server
 runtimes:
@@ -304,6 +317,11 @@ runtimes:
     kind: claude-print
     command: claude
     model: worker-model
+  tool:
+    kind: custom
+    command: tool
+    auth:
+      env: TOOL_SECRET
 ---
 Worker prompt.
 `,
@@ -376,6 +394,8 @@ global.fetch = async (url, options) => {
       CLAUDE_STUB_CALL_HOST_MCP: "true",
       NODE_OPTIONS: `--require ${fetchMockPath}`,
       ANTHROPIC_API_KEY: "stub-anthropic-key",
+      OPENAI_API_KEY: "stub-openai-key",
+      TOOL_SECRET: "stub-tool-secret",
       GITHUB_GRAPHQL_TOKEN: "stub-token",
       GITHUB_TOKEN: "stub-github-token",
       GH_TOKEN: "stub-gh-token",
@@ -410,8 +430,8 @@ global.fetch = async (url, options) => {
       SYMPHONY_ISSUE_NATIVE_REF: JSON.stringify({
         itemId: "item-worker-claude",
       }),
-      SYMPHONY_ISSUE_STATE: "In progress",
-      SYMPHONY_MAX_TURNS: "2",
+      SYMPHONY_ISSUE_STATE: "Ready",
+      SYMPHONY_MAX_TURNS: "3",
       SYMPHONY_CONTINUATION_GUIDANCE: "Continue with the same Claude session.",
     };
     const dispatchedWorkflow = await readFile(workflowPath, "utf8");
@@ -438,7 +458,7 @@ global.fetch = async (url, options) => {
       expect(failure).not.toHaveProperty("runtimeKind");
     }
     await writeFile(workflowPath, dispatchedWorkflow);
-    const leaseServer = await createTurnLeaseServer();
+    const leaseServer = await createTurnLeaseServer(["In progress", "Land"]);
     let result: Awaited<ReturnType<typeof runWorkerProcess>>;
     try {
       result = await runWorkerProcess({
@@ -465,10 +485,15 @@ global.fetch = async (url, options) => {
       )
       .map((line) => JSON.parse(line) as Record<string, unknown>)
       .filter((event) => event.tokenUsage !== undefined);
+    assertFinalPushHeartbeats(result.stderr);
     expect(claudeTokenEvents.length).toBeGreaterThan(0);
     expect(claudeTokenEvents.at(-1)).toMatchObject({
       type: "heartbeat",
       gitSyncSucceeded: true,
+      sessionInfo: {
+        exitClassification: "runtime_profile_changed",
+        turnCount: 2,
+      },
     });
     for (const event of claudeTokenEvents)
       expect(event).toMatchObject({
@@ -482,11 +507,19 @@ global.fetch = async (url, options) => {
     expect(result.stderr).not.toContain("codex client protocol");
     const invocations = await readStubInvocations(logDir);
     // Claude preflight invokes the stub once before the adapter-launched child.
-    // Claude preflight invokes the stub once; SYMPHONY_MAX_TURNS=2 must
-    // produce exactly two worker turns and no third continuation turn.
+    // In progress keeps the plan session. Land selects default before turn three.
     expect(invocations.length).toBe(3);
+    for (const { environment } of invocations) {
+      expect(environment).not.toHaveProperty("GITHUB_GRAPHQL_TOKEN");
+      expect(environment).not.toHaveProperty("SYMPHONY_ORCHESTRATOR_TOKEN");
+      expect(environment).not.toHaveProperty("SYMPHONY_RUN_ID");
+      expect(environment).not.toHaveProperty("SYMPHONY_ORCHESTRATOR_URL");
+    }
     const workerInvocations = invocations.slice(-2);
-    for (const { argv } of workerInvocations) {
+    for (const { argv, environment } of workerInvocations) {
+      expect(environment.ANTHROPIC_API_KEY).toBe("stub-anthropic-key");
+      expect(environment).not.toHaveProperty("OPENAI_API_KEY");
+      expect(environment).not.toHaveProperty("TOOL_SECRET");
       const index = argv.indexOf("--model");
       expect(argv.slice(index, index + 2)).toEqual(["--model", "worker-model"]);
     }
@@ -601,15 +634,23 @@ global.fetch = async (url, options) => {
       `---
 tracker:
   kind: github-project
+  active_states: [Ready, In progress]
 runtime:
   kind: claude-print
 runtimes:
+  review:
+    kind: codex-app-server
+    command: codex app-server
+    model: alternate
   implement:
     kind: codex-app-server
     command: codex app-server
     model: 'team "a"\\fast'
 agent:
-  max_turns: 1
+  runtime_by_state:
+    Ready: implement
+    In progress: review
+  max_turns: 2
 ---
 Worker prompt.
 `,
@@ -635,7 +676,6 @@ lines.on("line", (line) => {
     send({ jsonrpc: "2.0", id: message.id, result: { turn: { id: "turn-stub" } } });
     setTimeout(() => {
       send({ jsonrpc: "2.0", method: "turn/completed", params: {} });
-      setTimeout(() => process.exit(0), 25);
     }, 10);
   }
 });
@@ -706,7 +746,7 @@ lines.on("line", (line) => {
           SYMPHONY_WORKFLOW_PATH: workflowPath,
           SYMPHONY_RENDERED_PROMPT: "Handle worker Codex issue.",
           SYMPHONY_RUN_ID: "run-worker-codex-transport-success",
-          SYMPHONY_MAX_TURNS: "1",
+          SYMPHONY_MAX_TURNS: "2",
           SYMPHONY_APPROVAL_POLICY: "never",
           SYMPHONY_THREAD_SANDBOX: "workspace-write",
           SYMPHONY_TURN_SANDBOX_POLICY: "dangerFullAccess",
@@ -719,11 +759,18 @@ lines.on("line", (line) => {
     }
 
     expect(successResult.exitCode, successResult.stderr).toBe(0);
+    expect(successResult.stderr).toContain(
+      '"exitClassification":"runtime_profile_changed"'
+    );
+    expect(successResult.stderr.match(/"type":"turn_started"/g)).toHaveLength(
+      1
+    );
     expect(JSON.parse(await readFile(argvPath, "utf8"))).toEqual([
       "app-server",
       "-c",
       String.raw`model="team \"a\"\\fast"`,
     ]);
+    assertFinalPushHeartbeats(successResult.stderr);
     expect(successResult.stderr).toContain(
       "host Git transport pushed feat/assigned"
     );
@@ -792,7 +839,10 @@ lines.on("line", (line) => {
     assertAgentChildEnvironment(
       childEnvironment,
       join(runtimeRoot, "child-home"),
-      expectedCodexVisibleContext
+      {
+        ...expectedCodexVisibleContext,
+        SYMPHONY_WORKER_SOCKET: expect.any(String),
+      }
     );
   });
 
@@ -821,6 +871,7 @@ lines.on("line", (line) => {
   if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "measured-thread" } } });
   if (message.method === "turn/start") {
     turn++;
+    fs.appendFileSync(${JSON.stringify(childEnvironmentPath + ".turns")}, JSON.stringify(Object.keys(process.env).filter(key => ["SYMPHONY_ORCHESTRATOR_TOKEN", "SYMPHONY_RUN_ID", "SYMPHONY_ORCHESTRATOR_URL"].includes(key))) + "\\n");
     send({ id: message.id, result: { turn: { id: "turn-" + turn } } });
     setTimeout(() => {
     send({ method: "item/agentMessage/delta", params: { delta: "started" } });
@@ -893,6 +944,11 @@ Worker prompt.
     expect(JSON.parse(await readFile(argvPath, "utf8"))).toEqual([
       "app-server",
     ]);
+    expect(
+      (await readFile(childEnvironmentPath + ".turns", "utf8"))
+        .trim()
+        .split("\n")
+    ).toEqual(["[]", "[]"]);
     const childEnv = JSON.parse(
       await readFile(childEnvironmentPath, "utf8")
     ) as NodeJS.ProcessEnv;
@@ -1394,6 +1450,30 @@ async function readOptional(path: string): Promise<string> {
   }
 }
 
+function assertFinalPushHeartbeats(stderr: string) {
+  const heartbeats = stderr
+    .split("\n")
+    .filter((line) => line.startsWith('{"type":"heartbeat"'))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(
+    heartbeats.filter(
+      (event) =>
+        event.runPhase === "succeeded" && event.gitSyncSucceeded !== true
+    )
+  ).toEqual([]);
+  // The worker announces final sync, then the timer fires during receive-pack.
+  expect(
+    heartbeats.filter(
+      (event) =>
+        event.runPhase === "finishing" && event.gitSyncSucceeded === false
+    ).length
+  ).toBeGreaterThanOrEqual(2);
+  expect(heartbeats.at(-1)).toMatchObject({
+    runPhase: "succeeded",
+    gitSyncSucceeded: true,
+  });
+}
+
 async function createAuthenticatedGitServer(
   projectRoot: string,
   token: string
@@ -1483,7 +1563,11 @@ async function createAuthenticatedGitServer(
         }
         responded = true;
         response.writeHead(status, headers);
-        response.end(output.subarray(separator + 4));
+        const finish = () => response.end(output.subarray(separator + 4));
+        // Hold the push response beyond one 10-second worker heartbeat.
+        if (requestUrl.pathname.endsWith("/git-receive-pack"))
+          setTimeout(finish, 11_000);
+        else finish();
       });
       request.pipe(backend.stdin);
     }
@@ -1545,7 +1629,7 @@ function runWorkerProcess(options: {
   });
 }
 
-async function createTurnLeaseServer(): Promise<{
+async function createTurnLeaseServer(states: string[] = []): Promise<{
   url: string;
   close: () => Promise<void>;
 }> {
@@ -1569,7 +1653,7 @@ async function createTurnLeaseServer(): Promise<{
         JSON.stringify({
           ok: true,
           outcome: "confirmed",
-          state: "In progress",
+          state: states.shift() ?? "In progress",
           routable: true,
           routableReason: null,
         })

@@ -216,7 +216,15 @@ Each dispatch, including a retry or restart, selects a profile from the issue's
 current state using `agent.runtime_by_state`. The choice stays fixed for that
 run. Unmapped states use `default`, meaning the top-level `runtime` or legacy
 `codex` settings. The example below runs `plan` for Ready and `default` for
-In progress. Per-profile concurrency limits are validated but not enforced yet.
+In progress.
+
+After each successful turn, the worker checks the confirmed, routable active
+state against the same workflow. States mapped to the same profile can share
+a session. Selecting a different profile, including a model-only change,
+ends the run successfully with `runtime_profile_changed` in
+`runtimeSession.exitClassification` and a matching event in `events.ndjson`.
+The usual continuation retry selects the current profile and starts a fresh
+session. The branch and workpad carry context across the boundary.
 
 The orchestrator records `runtimeProfile`, `runtimeKind` and `model` in
 `run.json` and the `run-dispatched` event. Each retry emits its own event, so
@@ -253,6 +261,18 @@ agent:
     plan: 1
 ```
 
+The example allows one running `plan` agent and three running `default` agents
+within the project. Global and per-state limits still apply. Omit a profile
+to leave it without a separate cap. Declare `runtime` to enable the `default`
+profile limit.
+
+Each running agent counts against its recorded profile until it stops, even
+if its issue changes state. A due retry checks the profile for the current
+state. When that profile is full, the issue record shows
+`holdReason: runtime_concurrency_limit`. The retry keeps its attempt, due
+time and failure budget. Candidates and retries wait for the selected
+profile without switching to another one.
+
 Both `runtimes` and `agent.runtime_by_state` require a top-level `runtime`.
 Its reserved name is `default`. Other names must match `^[a-z0-9][a-z0-9-]*$`.
 Profiles use the same schema as `runtime`. A missing or null
@@ -275,7 +295,40 @@ Unknown routing targets fail validation. State names are trimmed and lowercased.
 Inactive states and earlier duplicate mappings produce `state_runtime_entry_ignored`.
 Unmapped states resolve to `default`. Limits for unknown profiles or values
 other than positive YAML integers produce `runtime_concurrency_entry_ignored`
-and are discarded.
+and are discarded. Both `doctor` and `workflow validate` report these warnings
+with the ignored entry path and reason. In JSON, look for `details.code` and
+`details.path` in doctor checks or validation warnings.
+
+`gh-symphony repo explain` reads `WORKFLOW.md` in the current directory or
+the path supplied with `--file`. It lists the resolved profile, kind, model
+and `max_concurrent_agents_by_runtime` limit for each active state.
+An unset limit means there is no profile-specific cap. The global and
+per-state limits still apply. With `--json`, the `states` array uses
+`null` for an unset model or limit.
+
+`workflow validate` checks local binary and credential availability. With
+named profiles, both `doctor` and `workflow validate` check every profile,
+including `default` and unused profiles. Look for `details.profile` in
+`doctor --json` checks or `workflow validate --json` under `checks.runtimes`.
+A missing prerequisite fails `doctor`. Workflow validation reports it as
+`warn` and exits successfully when the workflow itself is valid. Doctor uses
+the managed project environment. Validation reads `.env` beside the workflow.
+Process variables take precedence except for `CODEX_HOME`, which uses the
+first nonblank value from the project file and then the shell. A key in the
+shell alone can pass diagnostics even if the worker never receives it.
+Relative executable paths resolve from
+the workflow directory. Single-runtime doctor output is unchanged.
+
+Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`
+(default `~/.codex/auth.json`). Bare Claude requires `ANTHROPIC_API_KEY`. Non-bare
+profiles also accept a local login in `~/.claude/.credentials.json`,
+`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or `AWS_BEARER_TOKEN_BEDROCK`.
+When macOS Keychain or a configured cloud provider could supply credentials,
+doctor warns if it cannot verify them offline. Doctor probes each Claude
+binary with `--version` and checks the shared `.mcp.json` once. Custom
+commands need the variable named by `auth.env` when configured.
+These checks inspect credential presence without contacting providers or
+refreshing logins. They do not verify whether a token has expired.
 
 ## WORKFLOW.md Front-matter Validation
 
@@ -523,6 +576,22 @@ gate: configure a Liquid conditional in the prompt when planning runs must not
 implement. Existing prompts that do not reference the variable keep their
 current behavior.
 
+### Runtime prompt variables
+
+Dispatch selects a runtime for the current issue state. A retry can select a
+different profile if the state changes. `workflow preview` uses the preview
+issue's state for the same selection.
+
+- `{{ runtime.profile }}` is the selected profile ID or `default` when no route matches.
+- `{{ runtime.kind }}` is the selected runtime's kind (`codex-app-server`, `claude-print`, or `custom`). Legacy `codex` workflows use `codex-app-server`.
+- `{{ runtime.model }}` is the configured model or an empty string when unset.
+
+```liquid
+{% if runtime.kind == "claude-print" %}
+Use the Claude skill invocation syntax.
+{% endif %}
+```
+
 ### GitHub Project provider profile
 
 For `tracker.kind: github-project`, configure GitHub-specific settings in
@@ -618,28 +687,23 @@ precedence:
 | 3        | Symphony-injected context        | Worker identity, issue metadata, runtime settings |
 
 The worker, workflow hooks, and coding-agent child are three distinct
-environment boundaries. The coding-agent child does not inherit the merged
-worker environment. Every built-in runtime and, by default, every custom runtime
-constructs its child environment separately, according to the following
-contract. The custom compatibility-mode exception is documented below.
+environment boundaries. Codex and default custom commands start from
+allowlists. Claude and custom commands with environment inheritance enabled
+start from the worker environment and filter it before launch.
 
-| Source                             | Agent-child result                                                                                                                                                                                                                                                      |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Portable runtime variables         | Codex copies its runtime-safe process allowlist, including `LC_*` locale variables. Claude and default custom runtimes copy fixed portable allowlists that include `LANG` but not `LC_*`.                                                                               |
-| Symphony run context               | Only the non-secret names in the [agent-visible Symphony context](#agent-visible-symphony-context) are copied.                                                                                                                                                          |
-| Runtime-managed values             | `HOME`, `USERPROFILE`, and `GH_CONFIG_DIR` point into the private child home. Codex and Claude also receive a private `DOCKER_CONFIG`; runtime authentication is added only through the selected built-in provider contract or `runtime.auth.env` for a custom runtime. |
-| Credentials and host configuration | Tracker-declared secrets, broker controls, Git/SSH credential plumbing, operator `gh` configuration, and Docker registry configuration are always stripped or replaced with private runtime paths.                                                                      |
+| Source                             | Agent-child result                                                                                                                                                                                                                |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Portable runtime variables         | Codex copies its runtime-safe process allowlist, including `LC_*` locale variables. Default custom commands include `LANG`. Claude and inheriting custom commands can also receive other locale variables.                        |
+| Symphony run context               | Only the non-secret names in the [agent-visible Symphony context](#agent-visible-symphony-context) are copied.                                                                                                                    |
+| Runtime-managed values             | `HOME`, `USERPROFILE`, and `GH_CONFIG_DIR` point into the private child home. Codex and Claude also receive a private `DOCKER_CONFIG`; provider access follows the [runtime authentication rules](#agent-runtime-authentication). |
+| Credentials and host configuration | Tracker-declared secrets, broker controls, Git/SSH credential plumbing, and operator `gh` configuration are stripped or replaced. Custom compatibility mode can inherit `DOCKER_CONFIG`.                                          |
 
-A value placed in the project `.env` therefore reaches the worker host and can
-reach an approved hook only when the hook rules above allow it, but it does
-**not** automatically reach the coding-agent child. The worker needs host-side
-configuration for orchestration, tracker tools, and Git transport, while the
-child is a separate least-privilege boundary. There is no declarative
-general-purpose channel for forwarding project `.env` entries to an agent
-child.
+Project `.env` entries can reach Claude and inheriting custom commands,
+including undeclared secrets. Keep unrelated secrets out of the worker
+environment. See [agent runtime authentication](#agent-runtime-authentication)
+for the names filtered across profiles.
 
-Tracker credentials are the narrow exception to the general process-environment
-allowlist: at dispatch, the tracker adapter resolves a tenant-scoped credential
+At dispatch, the tracker adapter resolves a tenant-scoped credential
 from the project `.env` first and the daemon environment second, then injects it
 only into the worker host environment. The credential remains excluded from the
 coding-agent child. GitHub tracker polling and host-owned tools require
@@ -718,6 +782,58 @@ allowlist.
 | `ANTHROPIC_API_KEY` | unset   | CLI setup/doctor, Claude preflight/runtime | User-facing          | Direct Claude credential. Required for bare Claude runtimes.                                                                             |
 | `CODEX_HOME`        | unset   | Codex runtime launcher                     | User-facing/advanced | Host-side source for Codex `auth.json`. The child always receives a workspace-contained `CODEX_HOME`; host configuration is not exposed. |
 
+The worker applies these rules to the selected runtime on every turn.
+
+- Codex receives only the four OpenAI variables above for direct provider access.
+- Claude drops the four OpenAI variables and credentials declared by the
+  default runtime or named profiles. Claude retains its own sign-in variables
+  even when another profile declares them.
+- Custom commands receive only their declared `auth.env` credential by default.
+  With environment inheritance enabled, they exclude other profiles' declared
+  credentials, the four OpenAI variables when Codex is configured, and the
+  Claude sign-in variables below when Claude is configured. A standalone
+  custom command with inheritance enabled keeps its provider settings.
+
+The following Claude sign-in variables are shared across Claude profiles.
+
+| Provider  | Variables                                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anthropic | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`                                                                      |
+| Bedrock   | `AWS_BEARER_TOKEN_BEDROCK`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_SHARED_CREDENTIALS_FILE` |
+| Vertex    | `GOOGLE_APPLICATION_CREDENTIALS`                                                                                                            |
+| Foundry   | `ANTHROPIC_FOUNDRY_API_KEY`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_FEDERATED_TOKEN_FILE`                      |
+
+Other provider settings such as `ANTHROPIC_BASE_URL` pass through unless
+another profile declares them. `auth.env` accepts one variable name.
+
+For every runtime kind, `runtime.auth.env` and `runtimes.<name>.auth.env` reject
+the following names. Declaring one as a credential could remove it from another
+profile's environment and prevent the runtime from starting.
+
+- Process and terminal variables: `COLORTERM`, `LANG`, `PATH`, `SHELL`, `SYSTEMROOT`,
+  `TEMP`, `TERM`, `TMP`, `TMPDIR`, `USER`.
+- Child directories: `HOME`, `USERPROFILE`, `GH_CONFIG_DIR`.
+- Worker context: `SYMPHONY_ASSIGNED_BRANCH`, `SYMPHONY_ISSUE_ID`,
+  `SYMPHONY_ISSUE_IDENTIFIER`, `SYMPHONY_ISSUE_STATE`, `SYMPHONY_TRACKER_KIND`,
+  `SYMPHONY_WORKER_SOCKET`, `TARGET_REPOSITORY_CLONE_URL`, `TARGET_REPOSITORY_NAME`,
+  `TARGET_REPOSITORY_OWNER`, `TARGET_REPOSITORY_URL`.
+
+To share one otherwise excluded variable, name it in the selected Claude or
+custom profile. For example, a Claude tool that calls OpenAI can use this
+configuration when the worker already has the key.
+
+```yaml
+runtime:
+  kind: claude-print
+  auth:
+    env: OPENAI_API_KEY
+```
+
+Use the variable name, never its value. This does not bypass tracker, broker
+or host credential restrictions. Claude and custom compatibility mode can
+still inherit unrelated worker variables. Declare each custom credential on
+its owning profile so the worker can identify it.
+
 When a direct provider API key is absent, the non-bare Codex and Claude
 runtimes copy only the provider login needed by the selected agent into a
 private child home. Codex stages `auth.json`; Claude stages only
@@ -785,12 +901,13 @@ names during workflow loading, so the result is the same in the orchestrator
 and the dispatched worker.
 
 `runtime.isolation.inherit_environment: true` is a compatibility escape hatch
-for commands that cannot yet operate under the explicit contract. It restores
-the non-credential worker environment, but still overrides `HOME` and
+for commands that cannot yet operate under the explicit contract. It inherits
+worker variables, including undeclared secrets, subject to the runtime
+credential filters above. It overrides `HOME` and
 `GH_CONFIG_DIR` and removes tracker credentials, broker/authentication controls,
 and host Git credential-helper settings. Compatibility mode does not install a
 private `DOCKER_CONFIG`; an operator-provided value can therefore be inherited
-from the non-credential worker environment. Starting with the #812 runtime
+from the worker environment. Starting with the #812 runtime
 context fix, compatibility inheritance no longer passes raw tracker or broker
 credentials through to the custom agent; commands that relied on those inherited
 values must declare a dedicated least-privilege provider credential with
@@ -881,17 +998,44 @@ Every Codex, Claude, and custom coding-agent child receives the same explicit,
 non-secret run context. The allowlist is defined by
 `AGENT_VISIBLE_SYMPHONY_CONTEXT_ENVIRONMENT_NAMES` in `@gh-symphony/core`:
 
-| Variable                      | Agent-visible meaning                           |
-| ----------------------------- | ----------------------------------------------- |
-| `SYMPHONY_ASSIGNED_BRANCH`    | Immutable branch assigned to this run.          |
-| `SYMPHONY_ISSUE_ID`           | Tracker-native issue ID.                        |
-| `SYMPHONY_ISSUE_IDENTIFIER`   | Human-readable issue identifier.                |
-| `SYMPHONY_ISSUE_STATE`        | Tracker state captured for dispatch.            |
-| `SYMPHONY_TRACKER_KIND`       | Active tracker kind.                            |
-| `TARGET_REPOSITORY_CLONE_URL` | Repository clone URL with URL userinfo removed. |
-| `TARGET_REPOSITORY_OWNER`     | Repository owner.                               |
-| `TARGET_REPOSITORY_NAME`      | Repository name.                                |
-| `TARGET_REPOSITORY_URL`       | Repository browser URL.                         |
+| Variable                      | Agent-visible meaning                                          |
+| ----------------------------- | -------------------------------------------------------------- |
+| `SYMPHONY_ASSIGNED_BRANCH`    | Immutable branch assigned to this run.                         |
+| `SYMPHONY_ISSUE_ID`           | Tracker-native issue ID.                                       |
+| `SYMPHONY_ISSUE_IDENTIFIER`   | Human-readable issue identifier.                               |
+| `SYMPHONY_ISSUE_STATE`        | Tracker state captured for dispatch.                           |
+| `SYMPHONY_TRACKER_KIND`       | Active tracker kind.                                           |
+| `SYMPHONY_WORKER_SOCKET`      | Local socket for this run when the worker has API credentials. |
+| `TARGET_REPOSITORY_CLONE_URL` | Repository clone URL with URL userinfo removed.                |
+| `TARGET_REPOSITORY_OWNER`     | Repository owner.                                              |
+| `TARGET_REPOSITORY_NAME`      | Repository name.                                               |
+| `TARGET_REPOSITORY_URL`       | Repository browser URL.                                        |
+
+Only the listed `SYMPHONY_*` names pass through to agent processes, including
+on resumed turns and with custom `inherit_environment: true`. This keeps
+`SYMPHONY_ORCHESTRATOR_TOKEN`, `SYMPHONY_ORCHESTRATOR_URL`, `SYMPHONY_RUN_ID`,
+tracker binding and item IDs, recovery metadata, policy and turn limits with
+the worker. Use names outside the reserved Symphony namespace for custom
+authentication. Codex and Claude receive prompts through their protocols.
+The custom adapter sets `SYMPHONY_RENDERED_PROMPT` from the current turn and
+`SYMPHONY_AGENT_MODEL` only when a model is configured, after filtering.
+
+The worker creates a Unix socket in a private temporary directory. The
+`/gh-project` and `/push` skills can request only `POST /api/v1/tracker-state`
+and `POST /api/v1/assigned-branch/publish` through it. The worker sets the
+destination, run ID and token. Existing skills should remove both Symphony
+headers and use the socket with the same request body. For example, read
+the current issue state with
+
+```bash
+curl --fail-with-body --silent --show-error --unix-socket "$SYMPHONY_WORKER_SOCKET" \
+  -X POST http://localhost/api/v1/tracker-state \
+  -H 'Content-Type: application/json' --data '{"type":"state-read"}'
+```
+
+Anyone with socket access can request those two operations for this run.
+Environment filtering prevents accidental inheritance. It is not a security
+boundary when the agent and worker run as the same operating system user.
 
 Tracker-declared secret environment names and reserved broker/authentication
 variables are removed after environment composition, even if a runtime enables
@@ -1125,8 +1269,9 @@ along with `OTEL_EXPORTER_OTLP_*HEADERS`, `*CLIENT_KEY`, and
 project environment policy stays unchanged; no agent OTEL inheritance is added.
 
 Exporter auth references must use distinct names from agent, tracker, and reserved
-child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and
-`runtime.auth.env`. A shared name is rejected visibly before OTLP value resolution,
+child-boundary credentials, including `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `runtime.auth.env`, and
+every `runtimes.<id>.auth.env`, including unselected profiles. The orchestrator
+and `doctor` reject a shared name before OTLP value resolution,
 even when export is disabled or vetoed by `OTEL_SDK_DISABLED`. Disabled policies
 need no exporter values for ownership checks or stripping. Existing agent and
 tracker credentials remain available to their established consumers. This adds no

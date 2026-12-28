@@ -425,33 +425,36 @@ describe("buildCodexRuntimePlan", () => {
     }
   });
 
-  it("forwards run-scoped orchestrator context to the agent environment", () => {
+  it("strips worker context even from explicit launch overrides", () => {
     const plan = buildCodexRuntimePlan({
       projectId: "workspace-123",
       workingDirectory: "/tmp/workspace-123",
-      orchestratorUrl: "http://127.0.0.1:4680",
-      orchestratorRunId: "run-abc",
-      orchestratorToken: "token-secret",
-      agentEnv: {
-        OPENAI_API_KEY: "sk-ready-runtime",
+      extraEnv: {
+        SYMPHONY_ORCHESTRATOR_URL: "http://127.0.0.1:4680",
+        SYMPHONY_RUN_ID: "run-abc",
+        SYMPHONY_TRACKER_ITEM_ID: "item",
+        SYMPHONY_RENDERED_PROMPT: "private",
+        SYMPHONY_ORCHESTRATOR_TOKEN: "token-secret",
       },
     });
-
-    expect(plan.env.SYMPHONY_ORCHESTRATOR_URL).toBe("http://127.0.0.1:4680");
-    expect(plan.env.SYMPHONY_RUN_ID).toBe("run-abc");
-    expect(plan.env.SYMPHONY_ORCHESTRATOR_TOKEN).toBe("token-secret");
+    for (const key of [
+      "SYMPHONY_ORCHESTRATOR_URL",
+      "SYMPHONY_RUN_ID",
+      "SYMPHONY_TRACKER_ITEM_ID",
+      "SYMPHONY_RENDERED_PROMPT",
+      "SYMPHONY_ORCHESTRATOR_TOKEN",
+    ]) {
+      expect(plan.env).not.toHaveProperty(key);
+    }
   });
 
-  it("omits run-scoped orchestrator context when it is absent or empty", () => {
-    process.env.SYMPHONY_ORCHESTRATOR_TOKEN = "process-secret";
+  it("keeps process-only worker credentials out of the child", () => {
+    vi.stubEnv("SYMPHONY_ORCHESTRATOR_TOKEN", "process-secret");
 
     try {
       const plan = buildCodexRuntimePlan({
         projectId: "workspace-123",
         workingDirectory: "/tmp/workspace-123",
-        orchestratorUrl: "",
-        orchestratorRunId: "",
-        orchestratorToken: "",
         agentEnv: {
           OPENAI_API_KEY: "sk-ready-runtime",
         },
@@ -461,7 +464,7 @@ describe("buildCodexRuntimePlan", () => {
       expect(plan.env.SYMPHONY_RUN_ID).toBeUndefined();
       expect(plan.env.SYMPHONY_ORCHESTRATOR_TOKEN).toBeUndefined();
     } finally {
-      delete process.env.SYMPHONY_ORCHESTRATOR_TOKEN;
+      vi.unstubAllEnvs();
     }
   });
 

@@ -3,7 +3,8 @@
 > **CLI migration:** `The 'repo' command has been removed. Use 'gh-symphony
 project start --project-dir <path>'.` See the
 > [CLI migration note](packages/cli/README.md#repository-command-migration),
-> including how to stop daemons before upgrading.
+> including how to stop daemons before upgrading. The local
+> `repo explain` command remains available for inspecting workflow profiles.
 
 [![CI](https://github.com/hojinzs/github-symphony/actions/workflows/ci.yml/badge.svg)](https://github.com/hojinzs/github-symphony/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@gh-symphony/cli?logo=npm)](https://www.npmjs.com/package/@gh-symphony/cli)
@@ -330,7 +331,8 @@ Optional `observability.otlp` workflow policy defaults to disabled. Set
 the audited CLI pipeline. Ambient `OTEL_*` settings alone do not activate export.
 The orchestrator validates enabled transport settings before dispatch and excludes
 exporter credentials from workers and hooks. Exporter auth references must use
-separate names from agent/tracker credentials, even when OTLP is disabled.
+separate names from tracker credentials and all runtime credentials, including
+unselected named profiles, even when OTLP is disabled.
 Durable local events and committed status remain authoritative; publication
 failures cannot fail a tick or mark coordination unhealthy. CLI startup supplies
 the internal capability and release version after clean-install/performance gates;
@@ -531,6 +533,10 @@ Flat tracker keys such as `tracker.priority_field` are rejected in this major re
 
 Before upgrading to 3.x, run `gh-symphony doctor` or `gh-symphony workflow validate` in the checkout. Both warn when `WORKFLOW.md` or a local `gh-project` or `land` skill still sends `comment_body`. If two different issues trigger consecutive rejections, `gh-symphony project status` and `/api/v1/state` report a dispatch pause. Remove the field, publish comments separately after confirmed transitions, then restart the project.
 
+Use `gh-symphony repo explain [--file <path>] [--json]` to inspect the profile, kind, model and concurrency limit for each active state in `WORKFLOW.md`. This local command works before installing the runtimes. The old issue argument and other retired `repo` commands still show the migration message.
+
+`workflow validate` checks local runtime binaries and credentials. With named profiles, `doctor` and `workflow validate` check the default and every profile, even unused ones. A missing binary or required credential fails `doctor`. It produces a warning in `workflow validate`, so CI can validate a workflow without installing or signing in to an agent. Ignored mappings and limits only produce warnings.
+
 `gh-symphony workflow validate` reports local configuration errors, including `workflow_deprecated_key` for removed flat tracker keys, plus warnings for ignored per-state concurrency entries. Each concurrency warning names the ignored `agent.max_concurrent_agents_by_state` path and reason, while valid entries in the same map remain active. With `--json`, `workflow validate` includes both `error.code` and `error.path`. `gh-symphony doctor` additionally checks live Project/repository drift and prints a provider migration block for removed flat keys.
 
 ### Token-Only Setup
@@ -726,7 +732,9 @@ If `gh-symphony project status` reports a convergence lock, it names the affecte
 
 ### Project Runtime
 
-Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent.
+Use `agent.runtime_by_state` in `WORKFLOW.md` to select a named entry in `runtimes` at dispatch. A retry uses the current issue state. Unmapped states use the default runtime. If the selected runtime’s kind or model changes before startup, the worker fails that attempt before launching an agent. If a turn ends in an active state that selects another profile, even one that changes only the model, the run ends with `runtime_profile_changed`. The retry starts a fresh session.
+
+Set `agent.max_concurrent_agents_by_runtime` to cap running agents per profile, including `default`. When a profile is full, candidates and retries wait for that profile while other profiles can still dispatch.
 
 Set `runtime.model` in `WORKFLOW.md` to select a model. Model names in both the default runtime and named profiles cannot start with `-` or contain control characters. Claude receives `--model <value>`. Custom commands can read `SYMPHONY_AGENT_MODEL` when a model is configured.
 
@@ -947,6 +955,9 @@ Available template variables:
 | `{{issue.number}}`      | Issue number                             |
 | `{{attempt}}`           | Retry attempt number (null on first run) |
 | `{{execution_phase}}`   | `planning`, `implementation`, or null    |
+| `{{runtime.profile}}`   | Selected profile ID or `default`         |
+| `{{runtime.kind}}`      | Runtime kind, e.g. `claude-print`        |
+| `{{runtime.model}}`     | Configured model or an empty string      |
 | `{{guidelines}}`        | Prompt guidelines from WORKFLOW.md       |
 
 `tracker.provider.planning_states` classifies matching states as `planning`; it does not
@@ -1191,10 +1202,11 @@ preserves the affected workspace and retry count while processing readable
 issues.
 
 A run can finish successfully while its workspace still holds unpublished work.
-If the last push failed (`git_transport_failed`) or left uncommitted files
-(`unpublishedWorktree`), the daemon keeps the workspace. A later successful
-publish with a clean worktree allows terminal cleanup. Look for
-`workspace-cleanup-deferred` in the daemon log.
+The daemon keeps the workspace if the worker stops during its final push
+(`git_sync_pending`), the push fails (`git_transport_failed`), or uncommitted
+files remain (`unpublishedWorktree`). This protection survives a daemon restart.
+A later successful publish with a clean worktree allows terminal cleanup.
+Look for `workspace-cleanup-deferred` in the daemon log.
 
 A finished run rejects publish requests with `run_not_current`. Reopen the
 issue and move it to an active state so a new run can publish the work.
@@ -1255,12 +1267,26 @@ skipped when the orchestrator can determine the credential is missing, and
 When no direct provider API key is configured, a non-bare runtime stages only
 the provider login into this private home. It stages sanitized Codex `auth.json` or Claude's
 `claudeAiOauth` entry without `mcpOAuth`. Host agent configuration and GitHub
-CLI credentials remain outside the child boundary. A custom command can receive
-only the provider key named by `runtime.auth.env`. The documented
-`runtime.isolation.inherit_environment: true` migration escape hatch instead
-forwards the full worker environment (including raw credentials), so it is an
-intentional repository-local divergence from the upstream child-isolation
-requirements and should be removed after compatibility work.
+CLI credentials remain outside the child boundary.
+
+Claude excludes OpenAI variables and credentials declared by the default
+runtime or named profiles, except for Claude provider sign-in variables.
+Custom commands receive only their declared provider key by default. To share
+one key explicitly, set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
+on the Claude or custom profile. Choose a dedicated credential name. Workflow
+validation rejects reserved names such as `PATH` and `HOME` for all runtimes.
+Custom `runtime.isolation.inherit_environment: true`
+can expose undeclared secrets. It filters declared credentials from other
+profiles and built-in credentials for configured providers. Standalone custom
+commands retain inherited provider settings. Tracker and broker filters still apply.
+
+Codex, Claude and custom agents receive only the documented Symphony context
+and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
+`SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
+headers using the [worker socket example](docs/configuration.md#agent-visible-symphony-context).
+Environment filtering is not a security boundary when the worker and agent
+share an operating system user.
 
 Codex supports only `approval_policy: never` and uses the
 `danger-full-access` thread sandbox; Claude uses `bypassPermissions`.

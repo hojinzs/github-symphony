@@ -1,3 +1,4 @@
+import { startWorkerSocket } from "./worker-socket.js";
 import { usageLimitError } from "./usage-limit.js";
 import { type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -6,6 +7,7 @@ import {
   classifySessionExit,
   DEFAULT_AGENT_INPUT_REQUIRED_REASON,
   parseWorkflowMarkdown,
+  resolveRuntimeForState,
   resolveWorkflowRuntimeCommand,
   type AgentEvent,
   type AgentRuntimeAdapter,
@@ -63,7 +65,6 @@ import {
   applyGitTransportAttempt,
   shouldSynchronizeAssignedBranch,
   trySynchronizeAssignedBranch,
-  type GitTransportAttempt,
 } from "./git-transport.js";
 import {
   findCwdBoundaryViolation,
@@ -580,6 +581,7 @@ async function startAssignedRun() {
       launcherEnv
     );
     runtimeState.runtimeKind = workflow.runtime?.kind ?? "codex-app-server";
+    const checkTurn = createTurnGate(parsedWorkflow, launcherEnv);
     const route = resolveWorkerRuntimeRoute(workflow);
     const runtimeCommand = resolveWorkflowRuntimeCommand(
       workflow.runtime,
@@ -616,9 +618,16 @@ async function startAssignedRun() {
       planningStates: workflow.lifecycle.planningStates,
       activeStates: workflow.lifecycle.activeStates,
     });
+    const workerSocket = await startWorkerSocket(launcherEnv);
+    launcherEnv.SYMPHONY_WORKER_SOCKET = workerSocket?.socket;
+    if (workerSocket) process.once("exit", workerSocket.close);
     runtimeState.runPhase = "launching_agent";
     if (route === "runtime-adapter") {
-      await runNonCodexRuntimeAdapterLifecycle(workflow, launcherEnv);
+      await runNonCodexRuntimeAdapterLifecycle(
+        workflow,
+        launcherEnv,
+        checkTurn
+      );
       return;
     }
 
@@ -653,7 +662,7 @@ async function startAssignedRun() {
     void runCodexClientProtocol(childProcess, plan, launcherEnv, {
       continuationGuidance: workflow.continuationGuidance,
       policySettings: codexLaunch.policySettings,
-      activeStates: workflow.lifecycle.activeStates,
+      checkTurn,
     });
 
     childProcess.once(
@@ -702,9 +711,49 @@ async function startAssignedRun() {
   }
 }
 
+// Resolve against the original default, before selectWorkerWorkflow substitutes
+// the launch runtime. A profile ID pins all fields, including the model.
+function createTurnGate(workflow: WorkflowDefinition, env: NodeJS.ProcessEnv) {
+  let failures = 0;
+  let warned = false;
+  const threshold = resolveRefreshFailureThreshold(
+    env.SYMPHONY_REFRESH_FAILURE_THRESHOLD
+  );
+  return async (lastTurn: boolean, converging = false) => {
+    const refresh = await refreshTrackerState(
+      env,
+      workflow.lifecycle.activeStates
+    );
+    warned = reportTrackerRefresh(refresh, "tracker state refresh", warned);
+    if (refresh.state === "active" && refresh.stateName) {
+      const next = resolveRuntimeForState(workflow, refresh.stateName);
+      if (next && next.profileId !== env.SYMPHONY_RUNTIME_PROFILE) {
+        return "runtime_profile_changed";
+      }
+    }
+    if (lastTurn) return "max-turns-reached";
+    const gate = resolveTrackerRefreshGate(
+      refresh.state,
+      failures,
+      threshold,
+      converging ? "convergence" : "between-turn"
+    );
+    failures = gate.count;
+    if (gate.action === "fail-closed") {
+      failWorkerTurnGate(
+        "orchestrator_unavailable",
+        `tracker refresh failed ${failures} consecutive times`
+      );
+      throw new Error("orchestrator_unavailable");
+    }
+    return gate.action;
+  };
+}
+
 async function runNonCodexRuntimeAdapterLifecycle(
   workflow: WorkflowDefinition,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  checkTurn: ReturnType<typeof createTurnGate>
 ): Promise<void> {
   const renderedPrompt = env.SYMPHONY_RENDERED_PROMPT;
   if (!renderedPrompt) {
@@ -746,8 +795,7 @@ async function runNonCodexRuntimeAdapterLifecycle(
   runtimeAdapter = adapter as AgentRuntimeAdapter;
 
   let terminalFailure: string | null = null;
-  let consecutiveRefreshFailures = 0;
-  let unsupportedRefreshWarningLogged = false;
+  let profileChanged = false;
   const unsubscribe = adapter.onEvent((event) => {
     const agentEvent = event as AgentEvent;
     handleNonCodexRuntimeEvent(agentEvent);
@@ -787,32 +835,6 @@ async function runNonCodexRuntimeAdapterLifecycle(
     for (let turn = 0; turn < maxTurns; turn += 1) {
       terminalFailure = null;
       const turnCount = turn + 1;
-      if (turn > 0) {
-        const trackerRefresh = await refreshTrackerState(
-          env,
-          workflow.lifecycle.activeStates
-        );
-        unsupportedRefreshWarningLogged = reportTrackerRefresh(
-          trackerRefresh,
-          "tracker state refresh",
-          unsupportedRefreshWarningLogged
-        );
-        const refreshGate = resolveTrackerRefreshGate(
-          trackerRefresh.state,
-          consecutiveRefreshFailures,
-          resolveRefreshFailureThreshold(env.SYMPHONY_REFRESH_FAILURE_THRESHOLD)
-        );
-        consecutiveRefreshFailures = refreshGate.count;
-        if (refreshGate.action === "complete") break;
-        if (refreshGate.action === "fail-closed") {
-          failWorkerTurnGate(
-            "orchestrator_unavailable",
-            `tracker refresh failed ${consecutiveRefreshFailures} consecutive times`
-          );
-          throw new Error("orchestrator_unavailable");
-        }
-      }
-
       await requireTurnLease(env, turnCount, maxTurns);
       turnTelemetry = {
         startedAt: new Date().toISOString(),
@@ -853,7 +875,10 @@ async function runNonCodexRuntimeAdapterLifecycle(
       }
       emitTurnCompletedEvent(turnTelemetry);
       if (terminalFailure) break;
-      if (turnCount === maxTurns) maxTurnsReached = true;
+      const action = await checkTurn(turnCount === maxTurns);
+      profileChanged = action === "runtime_profile_changed";
+      if (profileChanged || action === "complete") break;
+      maxTurnsReached = action === "max-turns-reached";
     }
 
     runtimeState.status = terminalFailure ? "failed" : "completed";
@@ -865,15 +890,17 @@ async function runNonCodexRuntimeAdapterLifecycle(
     if (runtimeState.run) {
       runtimeState.run.lastError = terminalFailure;
     }
-    runtimeState.sessionInfo.exitClassification = classifySessionExit({
-      runPhase: runtimeState.runPhase,
-      userInputRequired:
-        terminalFailure === DEFAULT_AGENT_INPUT_REQUIRED_REASON ||
-        terminalFailure?.startsWith("turn_input_required:") === true,
-      budgetExceeded: false,
-      convergenceDetected: false,
-      maxTurnsReached,
-    });
+    runtimeState.sessionInfo.exitClassification = profileChanged
+      ? "runtime_profile_changed"
+      : classifySessionExit({
+          runPhase: runtimeState.runPhase,
+          userInputRequired:
+            terminalFailure === DEFAULT_AGENT_INPUT_REQUIRED_REASON ||
+            terminalFailure?.startsWith("turn_input_required:") === true,
+          budgetExceeded: false,
+          convergenceDetected: false,
+          maxTurnsReached,
+        });
     if (
       shouldSynchronizeAssignedBranch({
         userInputRequired:
@@ -882,14 +909,7 @@ async function runNonCodexRuntimeAdapterLifecycle(
         terminalFailure: terminalFailure !== null,
       })
     ) {
-      recordGitTransportAttempt(
-        await trySynchronizeAssignedBranch({
-          cwd: env.WORKING_DIRECTORY!,
-          assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-          remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-          env,
-        })
-      );
+      await synchronizeFinalBranch(env.WORKING_DIRECTORY!, env);
     }
 
     if (terminalFailure) {
@@ -906,14 +926,7 @@ async function runNonCodexRuntimeAdapterLifecycle(
       runtimeState.run.lastError = message;
     }
     classifyWorkerFailure();
-    recordGitTransportAttempt(
-      await trySynchronizeAssignedBranch({
-        cwd: env.WORKING_DIRECTORY!,
-        assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-        remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-        env,
-      })
-    );
+    await synchronizeFinalBranch(env.WORKING_DIRECTORY!, env);
     emitTurnFailedEvent(turnTelemetry, message);
   } finally {
     unsubscribe();
@@ -1150,7 +1163,7 @@ async function runCodexClientProtocol(
   options: {
     continuationGuidance: string | null;
     policySettings: CodexPolicySettings;
-    activeStates: string[];
+    checkTurn: ReturnType<typeof createTurnGate>;
   }
 ): Promise<void> {
   const renderedPrompt = env.SYMPHONY_RENDERED_PROMPT;
@@ -1210,8 +1223,7 @@ async function runCodexClientProtocol(
   let turnTerminalFailurePhase: TurnTerminalFailurePhase | null = null;
   let activeTurnTelemetry: ActiveTurnTelemetry | null = null;
   let consecutiveNonProductiveTurns = 0;
-  let consecutiveRefreshFailures = 0;
-  let unsupportedRefreshWarningLogged = false;
+  let profileChanged = false;
   let convergenceDetected = false;
   let terminationRequested = false;
   let resetTurnTimeout: (() => void) | null = null;
@@ -1791,46 +1803,6 @@ async function runCodexClientProtocol(
       runtimeState.runPhase = "streaming_turn";
       const isFirstTurn = turn === 0;
 
-      if (!isFirstTurn) {
-        const trackerRefresh = await refreshTrackerState(
-          env,
-          options.activeStates
-        );
-        unsupportedRefreshWarningLogged = reportTrackerRefresh(
-          trackerRefresh,
-          "tracker state refresh",
-          unsupportedRefreshWarningLogged
-        );
-        const trackerState = trackerRefresh.state;
-
-        const refreshGate = resolveTrackerRefreshGate(
-          trackerState,
-          consecutiveRefreshFailures,
-          resolveRefreshFailureThreshold(env.SYMPHONY_REFRESH_FAILURE_THRESHOLD)
-        );
-        consecutiveRefreshFailures = refreshGate.count;
-        if (refreshGate.action === "complete") {
-          runtimeState.runPhase = "finishing";
-          runtimeState.executionPhase = resolveFinalExecutionPhase({
-            currentPhase: runtimeState.executionPhase,
-            trackerState: "non-actionable",
-            userInputRequired: false,
-          });
-          process.stderr.write(
-            "[worker] issue no longer actionable — exiting multi-turn loop\n"
-          );
-          break;
-        }
-
-        if (refreshGate.action === "fail-closed") {
-          failWorkerTurnGate(
-            "orchestrator_unavailable",
-            `tracker refresh failed ${consecutiveRefreshFailures} consecutive times`
-          );
-          throw new Error("orchestrator_unavailable");
-        }
-      }
-
       await requireTurnLease(env, turnCount, maxTurns);
       runtimeState.sessionInfo.turnCount = turnCount;
 
@@ -1907,6 +1879,9 @@ async function runCodexClientProtocol(
 
       // Check if we should continue with another turn
       if (turn + 1 >= maxTurns) {
+        profileChanged =
+          (await options.checkTurn(true)) === "runtime_profile_changed";
+        if (profileChanged) break;
         maxTurnsReached = true;
         process.stderr.write(
           `[worker] max_turns (${maxTurns}) reached for this worker session — exiting\n`
@@ -1957,61 +1932,29 @@ async function runCodexClientProtocol(
         consecutiveNonProductiveTurns = 0;
       }
 
-      if (consecutiveNonProductiveTurns >= maxNonProductiveTurns) {
-        const trackerRefresh = await refreshTrackerState(
-          env,
-          options.activeStates
+      const action = await options.checkTurn(
+        false,
+        consecutiveNonProductiveTurns >= maxNonProductiveTurns
+      );
+      profileChanged = action === "runtime_profile_changed";
+      if (profileChanged) break;
+      if (action === "complete") {
+        runtimeState.executionPhase = resolveFinalExecutionPhase({
+          currentPhase: runtimeState.executionPhase,
+          trackerState: "non-actionable",
+          userInputRequired: false,
+        });
+        process.stderr.write(
+          "[worker] issue no longer actionable — exiting multi-turn loop\n"
         );
-        unsupportedRefreshWarningLogged = reportTrackerRefresh(
-          trackerRefresh,
-          "convergence threshold tracker confirmation",
-          unsupportedRefreshWarningLogged
+        break;
+      }
+      if (action === "defer") {
+        process.stderr.write(
+          "[worker] convergence deferred because canonical tracker state is unavailable\n"
         );
-        const trackerState = trackerRefresh.state;
-        const refreshGate = resolveTrackerRefreshGate(
-          trackerState,
-          consecutiveRefreshFailures,
-          resolveRefreshFailureThreshold(
-            env.SYMPHONY_REFRESH_FAILURE_THRESHOLD
-          ),
-          "convergence"
-        );
-        consecutiveRefreshFailures = refreshGate.count;
-        if (
-          refreshGate.action === "converge" &&
-          trackerRefresh.state === "unsupported"
-        ) {
-          process.stderr.write(
-            "[worker] convergence tracker confirmation unavailable (capability unsupported) — accepting local convergence signal\n"
-          );
-        }
-        if (refreshGate.action === "complete") {
-          runtimeState.runPhase = "finishing";
-          runtimeState.executionPhase = resolveFinalExecutionPhase({
-            currentPhase: runtimeState.executionPhase,
-            trackerState: "non-actionable",
-            userInputRequired: false,
-          });
-          process.stderr.write(
-            "[worker] canonical tracker item is no longer actionable — preserving API-side lifecycle progress\n"
-          );
-          break;
-        }
-
-        if (refreshGate.action === "fail-closed") {
-          failWorkerTurnGate(
-            "orchestrator_unavailable",
-            `tracker refresh failed ${consecutiveRefreshFailures} consecutive times`
-          );
-          throw new Error("orchestrator_unavailable");
-        }
-        if (refreshGate.action === "defer") {
-          process.stderr.write(
-            "[worker] convergence deferred because canonical tracker state is unavailable\n"
-          );
-          continue;
-        }
-
+      }
+      if (action === "converge") {
         convergenceDetected = true;
         if (runtimeState.run) {
           runtimeState.run.lastError = turnProgress.reason
@@ -2023,9 +1966,6 @@ async function runCodexClientProtocol(
         );
         break;
       }
-
-      // The next iteration refreshes state and acquires a fresh lease before
-      // another turn can start.
     }
 
     process.stderr.write(
@@ -2039,27 +1979,22 @@ async function runCodexClientProtocol(
       : userInputRequired
         ? "failed"
         : (turnTerminalFailurePhase ?? "succeeded");
-    runtimeState.sessionInfo.exitClassification = classifySessionExit({
-      runPhase: runtimeState.runPhase,
-      userInputRequired,
-      budgetExceeded: false,
-      convergenceDetected,
-      maxTurnsReached,
-    });
+    runtimeState.sessionInfo.exitClassification = profileChanged
+      ? "runtime_profile_changed"
+      : classifySessionExit({
+          runPhase: runtimeState.runPhase,
+          userInputRequired,
+          budgetExceeded: false,
+          convergenceDetected,
+          maxTurnsReached,
+        });
     if (
       shouldSynchronizeAssignedBranch({
         userInputRequired,
         terminalFailure: turnTerminalFailurePhase !== null,
       })
     ) {
-      recordGitTransportAttempt(
-        await trySynchronizeAssignedBranch({
-          cwd: plan.cwd,
-          assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-          remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-          env,
-        })
-      );
+      await synchronizeFinalBranch(plan.cwd, env);
     }
     stopOrchestratorHeartbeatTimer();
     emitOrchestratorHeartbeat();
@@ -2117,14 +2052,7 @@ async function runCodexClientProtocol(
       activeTurnTelemetry = null;
     }
 
-    recordGitTransportAttempt(
-      await trySynchronizeAssignedBranch({
-        cwd: plan.cwd,
-        assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-        remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-        env,
-      })
-    );
+    await synchronizeFinalBranch(plan.cwd, env);
 
     stopOrchestratorHeartbeatTimer();
     emitOrchestratorHeartbeat();
@@ -2140,7 +2068,10 @@ async function runCodexClientProtocol(
   }
 }
 
-function recordGitTransportAttempt(attempt: GitTransportAttempt): 0 | 1 {
+async function synchronizeFinalBranch(
+  cwd: string,
+  env: NodeJS.ProcessEnv
+): Promise<void> {
   const transportState = {
     status: runtimeState.status,
     runPhase:
@@ -2152,8 +2083,21 @@ function recordGitTransportAttempt(attempt: GitTransportAttempt): 0 | 1 {
     unpublishedWorktree: runtimeState.run?.unpublishedWorktree ?? null,
     exitClassification: runtimeState.sessionInfo.exitClassification,
   };
+  // Keep the terminal outcome local until Git returns. A restart can
+  // leave this heartbeat as the only durable record of the push.
+  runtimeState.runPhase = "finishing";
+  runtimeState.status = "running";
+  runtimeState.sessionInfo.exitClassification = null;
+  gitSyncSucceeded = false;
+  emitOrchestratorHeartbeat();
+  const attempt = await trySynchronizeAssignedBranch({
+    cwd,
+    assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
+    remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
+    env,
+  });
   gitSyncSucceeded = attempt.ok;
-  const exitCode = applyGitTransportAttempt(transportState, attempt);
+  applyGitTransportAttempt(transportState, attempt);
   runtimeState.status = transportState.status;
   runtimeState.runPhase = transportState.runPhase;
   runtimeState.sessionInfo.exitClassification =
@@ -2162,7 +2106,6 @@ function recordGitTransportAttempt(attempt: GitTransportAttempt): 0 | 1 {
     runtimeState.run.lastError = transportState.lastError;
     runtimeState.run.unpublishedWorktree = transportState.unpublishedWorktree;
   }
-  return exitCode;
 }
 
 function applyTokenUsageUpdate(
