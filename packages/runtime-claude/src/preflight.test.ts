@@ -24,6 +24,25 @@ function execSuccess(command: string, args: readonly string[] = []): Buffer {
 }
 
 describe("Claude runtime preflight", () => {
+  it("limits binary lookup and --version to executable search variables", async () => {
+    const exec = vi.fn(execSuccess);
+    vi.stubEnv("OPENAI_API_KEY", "other-profile");
+    vi.stubEnv("GH_SYMPHONY_HTTP_TOKEN", "operator-only");
+    try {
+      await runClaudePreflight(
+        { cwd: process.cwd(), includeMcpConfig: false },
+        { execFileSync: exec as never, platform: "linux" }
+      );
+      const options = expect.objectContaining({
+        env: { PATH: process.env.PATH },
+      });
+      expect(exec).toHaveBeenCalledWith("which", ["claude"], options);
+      expect(exec).toHaveBeenCalledWith("claude", ["--version"], options);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("leaves the worker version probe unbounded by default", async () => {
     const exec = vi.fn(execSuccess);
     await runClaudePreflight(

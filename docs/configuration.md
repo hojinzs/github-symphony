@@ -986,6 +986,12 @@ non-secret run context. The allowlist is defined by
 | `TARGET_REPOSITORY_NAME`      | Repository name.                                               |
 | `TARGET_REPOSITORY_URL`       | Repository browser URL.                                        |
 
+The operator API reads `GH_SYMPHONY_HTTP_TOKEN` from the managed project’s
+`.env`, with the process environment taking precedence. All runtime profiles
+exclude this variable, including custom commands with environment inheritance.
+Claude binary lookup and `claude --version` receive only `PATH` and, on Windows,
+`SystemRoot` and `PATHEXT`. They receive no profile credentials.
+
 Only the listed `SYMPHONY_*` names pass through to agent processes, including
 on resumed turns and with custom `inherit_environment: true`. This keeps
 `SYMPHONY_ORCHESTRATOR_TOKEN`, `SYMPHONY_ORCHESTRATOR_URL`, `SYMPHONY_RUN_ID`,

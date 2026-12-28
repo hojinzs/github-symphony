@@ -1279,6 +1279,9 @@ commands retain inherited provider settings. Tracker and broker filters still ap
 
 Codex, Claude and custom agents receive only the documented Symphony context
 and runtime inputs. The worker keeps the orchestrator token, URL and run ID.
+Set `GH_SYMPHONY_HTTP_TOKEN` in the managed project’s `.env` or override it
+in the process environment. The operator API uses this token. Agent processes
+never inherit it, even with custom environment inheritance enabled.
 Generated `/gh-project` and `/push` skills use `curl --unix-socket` with
 `SYMPHONY_WORKER_SOCKET`. Update existing copies that still send authentication
 headers using the [worker socket example](docs/configuration.md#agent-visible-symphony-context).
