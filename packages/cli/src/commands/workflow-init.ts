@@ -228,6 +228,7 @@ async function runInitRuntimePreflight(
     process.env.GITHUB_GRAPHQL_TOKEN.trim().length > 0;
   const report = await runClaudePreflight({
     cwd: process.cwd(),
+    projectDir: process.cwd(),
     env: process.env,
     command:
       resolveClaudeCommandBinary(resolveRuntimeCommand(runtime)) ??

@@ -1043,9 +1043,12 @@ inheritance enabled.
 
 Claude binary lookup and `claude --version` receive `PATH`, `HOME`, `VOLTA_HOME`,
 `ASDF_DATA_DIR`, `ASDF_CLAUDE_VERSION`, `MISE_DATA_DIR` and `MISE_CONFIG_DIR`.
+Set custom version manager directories and `ASDF_CLAUDE_VERSION` in the project
+`.env` for workers and export them in the shell for `doctor` and `workflow init`.
 Windows also passes `USERPROFILE`, `SystemRoot` and `PATHEXT`. Profile
 credentials are excluded. If a shim exits unsuccessfully, preflight reports
-the exit status and a redacted excerpt of its standard error.
+the exit status and a redacted excerpt of its standard error (or standard output
+if standard error is empty).
 
 For wrappers that need other variables, set `runtime.command` to the absolute
 path of the real Claude executable (for example, `/opt/claude/bin/claude`).

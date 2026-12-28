@@ -1,4 +1,4 @@
-import { redactObservabilityText } from "@gh-symphony/core";
+import { readEnvFile, redactObservabilityText } from "@gh-symphony/core";
 import { stripVTControlCharacters } from "node:util";
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
@@ -39,6 +39,8 @@ export type ClaudePreflightDependencies = {
 export type ClaudePreflightOptions = {
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  /** Read project .env values only to redact failed shim diagnostics. */
+  projectDir?: string;
   /**
    * Either a raw runtime command (for example "bash -lc 'claude -p'")
    * or a pre-resolved Claude CLI binary name/path (for example "claude",
@@ -80,9 +82,7 @@ export async function runClaudePreflight(
     "claude";
   const checks: ClaudePreflightCheck[] = [];
 
-  checks.push(
-    checkClaudeBinary(command, options.cwd, deps, env, options.versionTimeoutMs)
-  );
+  checks.push(checkClaudeBinary(command, options.cwd, deps, env, options));
   checks.push(checkClaudeAuthentication(env, options));
   if (options.includeMcpConfig !== false)
     checks.push(await checkWorkspaceMcpConfig(options.cwd, deps));
@@ -145,19 +145,53 @@ function fail(
   return { id, title, status: "fail", summary, remediation, details };
 }
 
+function normalizeDiagnostic(value: string): string {
+  return stripVTControlCharacters(value).replace(/\p{Cc}/gu, "");
+}
+
 function shimDiagnostic(
-  stderr: unknown,
-  profileEnv: NodeJS.ProcessEnv
+  output: unknown,
+  profileEnv: NodeJS.ProcessEnv,
+  projectDir?: string
 ): string {
-  if (typeof stderr !== "string" && !Buffer.isBuffer(stderr)) return "";
-  let text = stripVTControlCharacters(stderr.toString());
-  // A shim can also read credentials from disk and print them without labels.
+  if (typeof output !== "string" && !Buffer.isBuffer(output)) return "";
+  let text = normalizeDiagnostic(output.toString());
+  const secrets = new Set<string>();
+  function remember(raw: string) {
+    const value = normalizeDiagnostic(raw.trim());
+    if (value.length < 4) return;
+    secrets.add(value);
+    secrets.add(encodeURIComponent(value));
+  }
+
+  // A shim can read the original file even when a shell variable overrides it.
+  if (projectDir) {
+    try {
+      for (const value of Object.values(
+        readEnvFile(join(projectDir, ".env"))
+      )) {
+        remember(value);
+      }
+    } catch {
+      // Keep the exit status, but don't echo output we can't safely filter.
+      return "";
+    }
+  }
   for (const env of new Set([process.env, profileEnv])) {
     for (const [name, value] of Object.entries(env)) {
-      if (value && /token|secret|key|password|credential|auth/i.test(name)) {
-        text = text.replaceAll(value, "[REDACTED]");
+      if (
+        value &&
+        /token|secret|key|pass(?:word|wd)?|credential|auth(?!or_)|cookie|webhook|url|(?:^|_)pat(?:_|$)/i.test(
+          name
+        )
+      ) {
+        remember(value);
       }
     }
+  }
+  // Replace longer credentials first so a shared prefix cannot expose a suffix.
+  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
+    text = text.replaceAll(secret, "[REDACTED]");
   }
   return redactObservabilityText(text)
     .replace(/\s+/g, " ")
@@ -170,7 +204,7 @@ function checkClaudeBinary(
   cwd: string,
   deps: Pick<ClaudePreflightDependencies, "execFileSync" | "platform">,
   profileEnv: NodeJS.ProcessEnv,
-  versionTimeoutMs?: number
+  { versionTimeoutMs, projectDir }: ClaudePreflightOptions
 ): ClaudePreflightCheck {
   const executable = resolveExecutableCommand(command, cwd);
   try {
@@ -225,9 +259,26 @@ function checkClaudeBinary(
         { command: executable, timeoutMs: versionTimeoutMs }
       );
     }
-    const failure = error as { status?: number | null; stderr?: unknown };
+    const failure = error as {
+      status?: number | null;
+      stderr?: unknown;
+      stdout?: unknown;
+      code?: string;
+    };
+    if (failure?.code === "ENOBUFS") {
+      return fail(
+        "claude_binary",
+        "Claude CLI binary",
+        `${executable} --version exceeded the output limit.`,
+        "Check the shim output or set runtime.command to the absolute Claude binary path."
+      );
+    }
     if (typeof failure?.status === "number") {
-      const diagnostic = shimDiagnostic(failure.stderr, profileEnv);
+      const diagnostic = shimDiagnostic(
+        failure.stderr || failure.stdout,
+        profileEnv,
+        projectDir
+      );
       return fail(
         "claude_binary",
         "Claude CLI binary",

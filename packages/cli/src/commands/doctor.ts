@@ -66,7 +66,10 @@ import {
 } from "../github/gh-auth.js";
 import type { GlobalOptions } from "../index.js";
 import { resolveRuntimeRoot } from "../orchestrator-runtime.js";
-import { resolveManagedProjectEnvironment } from "../managed-project-environment.js";
+import {
+  resolveManagedProjectDirectory,
+  resolveManagedProjectEnvironment,
+} from "../managed-project-environment.js";
 import {
   buildProviderDeprecationDiagnostics,
   buildPriorityConfigDiagnostics,
@@ -2044,6 +2047,13 @@ export async function runDoctorDiagnostics(
       : parsedArgs.projectDir
         ? join(parsedArgs.projectDir, "WORKFLOW.md")
         : null;
+  const projectDir =
+    resolvedProjectConfig.kind === "resolved"
+      ? resolveManagedProjectDirectory(
+          resolvedProjectConfig.projectConfig,
+          runtimeRoot
+        )
+      : (parsedArgs.projectDir ?? process.cwd());
   const workflowEnv =
     resolvedProjectConfig.kind === "resolved"
       ? resolveManagedProjectEnvironment(
@@ -2192,6 +2202,7 @@ export async function runDoctorDiagnostics(
           {
             cwd,
             env: workflowEnv,
+            projectDir,
             executable: runtime?.command,
             versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
             command: parsed.agentCommand,
@@ -2720,7 +2731,8 @@ export async function runDoctorDiagnostics(
       const claudePreflight = await runClaudePreflight(
         {
           cwd: process.cwd(),
-          env: process.env,
+          env: workflowEnv,
+          projectDir,
           versionTimeoutMs: CLAUDE_VERSION_TIMEOUT_MS,
           command: resolveClaudeCommandBinary(workflow.command) ?? undefined,
           includeGhAuth: false,

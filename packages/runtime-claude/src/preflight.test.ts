@@ -116,6 +116,82 @@ echo "claude 1.2.3"
     );
   });
 
+  it.each([
+    [
+      "sensitive process names",
+      {
+        DATABASE_URL: "db-private",
+        APP_PASS: "pass-private",
+        APP_PASSWD: "passwd-private",
+        APP_PAT: "pat-private",
+        COOKIE: "cookie-private",
+        CHAT_WEBHOOK_URL: "hook-private",
+        GIT_AUTHOR_NAME: "e",
+      },
+      "db-private pass-private passwd-private pat-private cookie-private hook-private",
+    ],
+    [
+      "overlapping values",
+      { A_TOKEN: "abcd1234", B_TOKEN: "abcd1234-REMAINDER" },
+      "abcd1234-REMAINDER",
+    ],
+    [
+      "encoded and split values",
+      { APP_TOKEN: "abc/def" },
+      "abc%2Fdef abc/\ndef",
+    ],
+  ] as const)(
+    "redacts %s in shim diagnostics",
+    async (_, variables, output) => {
+      try {
+        for (const [name, value] of Object.entries(variables))
+          vi.stubEnv(name, value);
+        const report = await runClaudePreflight(
+          {
+            cwd: process.cwd(),
+            executable: "/bin/claude",
+            includeMcpConfig: false,
+          },
+          {
+            execFileSync: (() => {
+              throw { status: 1, stderr: "mise error " + output };
+            }) as never,
+          }
+        );
+        expect(report.checks[0]?.summary).toMatch(
+          /mise error (?:\[REDACTED\] ?)+$/
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it.each([
+    [
+      { status: 1, stdout: "mise: invalid version", stderr: "" },
+      "mise: invalid version",
+    ],
+    [{ code: "ENOBUFS", stderr: "truncated" }, "exceeded the output limit"],
+  ] as const)(
+    "reports %s without a misleading PATH error",
+    async (failure, expected) => {
+      const report = await runClaudePreflight(
+        {
+          cwd: process.cwd(),
+          executable: "/bin/claude",
+          includeMcpConfig: false,
+        },
+        {
+          execFileSync: (() => {
+            throw failure;
+          }) as never,
+        }
+      );
+      expect(report.checks[0]?.summary).toContain(expected);
+    }
+  );
+
   it("leaves the worker version probe unbounded by default", async () => {
     const exec = vi.fn(execSuccess);
     await runClaudePreflight(
