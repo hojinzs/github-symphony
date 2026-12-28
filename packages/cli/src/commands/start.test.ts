@@ -1756,11 +1756,16 @@ Handle {{issue.identifier}}.\n`,
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
-  it("serves status API routes and refresh over HTTP when --http is enabled", async () => {
+  it("authenticates status and refresh with the managed project .env token", async () => {
+    delete process.env.GH_SYMPHONY_HTTP_TOKEN;
     const configDir = await createConfigFixture({
       activeProject: "tenant-a",
       projects: [createProject("tenant-a", "acme", "platform")],
     });
+    await writeFile(
+      join(configDir, "projects", "tenant-a", ".env"),
+      `GH_SYMPHONY_HTTP_TOKEN=${HTTP_API_TOKEN}\n`
+    );
     const lock = {
       lockPath: join(configDir, ".lock"),
       ownerToken: "owner",

@@ -77,7 +77,7 @@ describe("ClaudePrintRuntimeAdapter", () => {
     );
   });
 
-  it("keeps Claude provider settings and only the explicitly shared Codex key", async () => {
+  it("keeps Claude provider settings and both explicitly shared keys", async () => {
     const { child, stdout, stderr } = createStubChild();
     const provider = {
       ANTHROPIC_API_KEY: "api-key",
@@ -92,11 +92,20 @@ describe("ClaudePrintRuntimeAdapter", () => {
     const adapter = new ClaudePrintRuntimeAdapter(
       {
         workingDirectory: "/workspace",
-        authEnvKey: "OPENAI_API_KEY",
+        authEnvKeys: ["OPENAI_API_KEY", "SHARED_ID"],
+        profileAuthNames: [
+          "SHARED_ID",
+          "CUSTOM_ID",
+          "CUSTOM_TOKEN",
+          "AWS_SESSION_TOKEN",
+        ],
         env: {
           ...provider,
           OPENAI_API_KEY: "shared",
           OPENAI_PROJECT: "private",
+          SHARED_ID: "shared-id",
+          CUSTOM_ID: "id",
+          CUSTOM_TOKEN: "token",
         },
       },
       {
@@ -113,8 +122,14 @@ describe("ClaudePrintRuntimeAdapter", () => {
     );
 
     await adapter.spawnTurn({ messages: [] });
-    expect(spawned).toMatchObject({ ...provider, OPENAI_API_KEY: "shared" });
+    expect(spawned).toMatchObject({
+      ...provider,
+      OPENAI_API_KEY: "shared",
+      SHARED_ID: "shared-id",
+    });
     expect(spawned).not.toHaveProperty("OPENAI_PROJECT");
+    expect(spawned).not.toHaveProperty("CUSTOM_ID");
+    expect(spawned).not.toHaveProperty("CUSTOM_TOKEN");
   });
 
   it("strips tracker credentials from the adapter declaration", async () => {

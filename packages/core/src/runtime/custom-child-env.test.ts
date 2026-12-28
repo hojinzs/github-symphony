@@ -60,6 +60,25 @@ describe("buildCustomRuntimeChildEnvironment", () => {
     }
   });
 
+  it("keeps the operator token out of inherited and explicit custom auth", () => {
+    const options = {
+      childHome: "/runtime/child-home",
+      source: { GH_SYMPHONY_HTTP_TOKEN: "operator-only" },
+    };
+    expect(
+      buildCustomRuntimeChildEnvironment({
+        ...options,
+        inheritEnvironment: true,
+      })
+    ).not.toHaveProperty("GH_SYMPHONY_HTTP_TOKEN");
+    expect(() =>
+      buildCustomRuntimeChildEnvironment({
+        ...options,
+        authEnvKey: "GH_SYMPHONY_HTTP_TOKEN",
+      })
+    ).toThrow(/reserved/);
+  });
+
   it("keeps private home and strips credentials in compatibility mode", () => {
     const env = buildCustomRuntimeChildEnvironment({
       childHome: "/runtime/child-home",
@@ -146,7 +165,7 @@ describe("buildCustomRuntimeChildEnvironment", () => {
           SYMPHONY_TRACKER_SECRET_ENVIRONMENT_NAMES: '["CUSTOM_AGENT_TOKEN"]',
         },
         input: { CUSTOM_AGENT_TOKEN: "custom-token" },
-        authEnvKey: "CUSTOM_AGENT_TOKEN",
+        authEnvKeys: ["AGENT_ID", "CUSTOM_AGENT_TOKEN"],
       })
     ).toThrow(
       "Custom runtime auth environment variable CUSTOM_AGENT_TOKEN is reserved"

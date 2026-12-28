@@ -1,7 +1,6 @@
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtemp } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import {
   formatClaudePreflightText,
@@ -24,6 +23,67 @@ function execSuccess(command: string, args: readonly string[] = []): Buffer {
 }
 
 describe("Claude runtime preflight", () => {
+  it("limits binary lookup and --version to search and shim paths", async () => {
+    const exec = vi.fn(execSuccess);
+    const paths = {
+      PATH: process.env.PATH,
+      HOME: "/home/operator",
+      VOLTA_HOME: "/tools/volta",
+      ASDF_DATA_DIR: "/tools/asdf",
+    };
+    for (const [key, value] of Object.entries(paths)) vi.stubEnv(key, value);
+    vi.stubEnv("OPENAI_API_KEY", "other-profile");
+    vi.stubEnv("GH_SYMPHONY_HTTP_TOKEN", "operator-only");
+    try {
+      await runClaudePreflight(
+        { cwd: process.cwd(), includeMcpConfig: false },
+        { execFileSync: exec as never, platform: "linux" }
+      );
+      const options = expect.objectContaining({
+        env: paths,
+      });
+      expect(exec).toHaveBeenCalledWith("which", ["claude"], options);
+      expect(exec).toHaveBeenCalledWith("claude", ["--version"], options);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "runs a Claude shim with custom manager paths",
+    async () => {
+      const cwd = await realpath(await mkdtemp(join(tmpdir(), "claude-shim-")));
+      try {
+        await writeFile(
+          join(cwd, "claude"),
+          `#!/bin/sh
+test "$1" = "--version" &&
+test "$HOME" = "$PWD" &&
+test "$VOLTA_HOME" = "$PWD/volta" &&
+test "$ASDF_DATA_DIR" = "$PWD/asdf" || exit 1
+echo "claude 1.2.3"
+`,
+          { mode: 0o755 }
+        );
+        vi.stubEnv("PATH", cwd + ":" + process.env.PATH);
+        vi.stubEnv("HOME", cwd);
+        vi.stubEnv("VOLTA_HOME", join(cwd, "volta"));
+        vi.stubEnv("ASDF_DATA_DIR", join(cwd, "asdf"));
+        const report = await runClaudePreflight({
+          cwd,
+          command: "claude",
+          includeMcpConfig: false,
+        });
+        expect(
+          report.checks.find((check) => check.id === "claude_binary")?.status
+        ).toBe("pass");
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("leaves the worker version probe unbounded by default", async () => {
     const exec = vi.fn(execSuccess);
     await runClaudePreflight(
