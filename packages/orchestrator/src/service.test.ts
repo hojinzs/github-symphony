@@ -652,7 +652,13 @@ describe("OrchestratorService", () => {
       }
     ).reconcileProject(projectConfig);
 
-    expect(reconcileRun).toHaveBeenCalledWith(projectConfig, activeRun, [], {});
+    expect(reconcileRun).toHaveBeenCalledWith(
+      projectConfig,
+      activeRun,
+      [],
+      {},
+      []
+    );
     expect(store.loadRuns).toHaveBeenCalledOnce();
     expect(store.loadAllRuns).not.toHaveBeenCalled();
     expect(snapshot.activeRuns[0]).toMatchObject({
@@ -3372,6 +3378,7 @@ Retry hook validation.
       unref: vi.fn(),
     });
     let currentTime = new Date("2026-03-08T00:05:00.000Z");
+    const killImpl = vi.fn();
     const service = new OrchestratorService(store, projectConfig, {
       fetchImpl: vi
         .fn()
@@ -3380,8 +3387,8 @@ Retry hook validation.
         )
         .mockResolvedValue(createTrackerResponseWithState(repository, "Todo")),
       spawnImpl: spawnImpl as never,
-      isProcessRunning: (pid) => pid === 4410,
-      sendSignal: vi.fn(),
+      isProcessRunning: (pid) => pid === 4410 && !killImpl.mock.calls.length,
+      killImpl,
       now: () => currentTime,
     });
 
@@ -3740,6 +3747,7 @@ Retry hook validation.
       unref: vi.fn(),
     });
     let currentTime = new Date("2026-03-08T00:05:00.000Z");
+    const killImpl = vi.fn();
     const service = new OrchestratorService(store, projectConfig, {
       fetchImpl: vi
         .fn()
@@ -3748,8 +3756,8 @@ Retry hook validation.
         )
         .mockResolvedValue(createTrackerResponseWithState(repository, "Todo")),
       spawnImpl: spawnImpl as never,
-      isProcessRunning: (pid) => pid === 4410,
-      sendSignal: vi.fn(),
+      isProcessRunning: (pid) => pid === 4410 && !killImpl.mock.calls.length,
+      killImpl,
       now: () => currentTime,
     });
 
@@ -7126,6 +7134,127 @@ Prefer focused changes.
     );
   });
 
+  async function oldWorkerFixture() {
+    process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
+    const root = await mkdtemp(join(tmpdir(), "old-worker-"));
+    const repository = await createRepositoryFixture(root, "acme", "platform", {
+      rawWorkflow: runtimeLimitWorkflow(),
+    });
+    const store = new OrchestratorFsStore(root);
+    const config = createProjectConfig(root, repository);
+    await store.saveProjectConfig(config);
+    const issue = {
+      id: "issue-1",
+      identifier: "acme/platform#1",
+      state: "Ready",
+    };
+    const items = [issue];
+    const spawnImpl = vi.fn().mockReturnValue({ pid: 4310, unref: vi.fn() });
+    const killImpl = vi.fn();
+    const clock = { now: Date.now(), alive: true };
+    const identity = vi.fn(() => "original");
+    const restart = (ownerToken = "1000:original") =>
+      new OrchestratorService(store, config, {
+        ownerToken,
+        isOwnerProcessRunning: () => false,
+        concurrency: 3,
+        fetchImpl: vi.fn(async () =>
+          createTrackerResponseWithItems(repository, items)
+        ),
+        spawnImpl,
+        killImpl,
+        isProcessRunning: () => clock.alive,
+        getProcessStartIdentity: identity,
+        now: () => new Date(clock.now),
+      });
+    const service = restart();
+    await service.runOnce();
+    const [run] = await store.loadAllRuns();
+    async function reserveShutdownRetry() {
+      await store.saveRun({
+        ...run!,
+        status: "retrying",
+        nextRetryAt: new Date(clock.now).toISOString(),
+      });
+    }
+    return {
+      service,
+      restart,
+      items,
+      issue,
+      clock,
+      spawnImpl,
+      killImpl,
+      identity,
+      reserveShutdownRetry,
+    };
+  }
+
+  it("holds a reactivated issue until its old worker exits", async () => {
+    const { service, restart, issue, clock, spawnImpl, killImpl } =
+      await oldWorkerFixture();
+    issue.state = "Review";
+    await service.runOnce();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGTERM");
+    issue.state = "Ready";
+    const restarted = restart();
+    const waiting = await restarted.runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    expect(waiting.warnings).toContainEqual(
+      expect.stringContaining("acme/platform#1 is waiting for the old worker")
+    );
+    clock.alive = false;
+    await restarted.runOnce();
+    expect(spawnImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops an old worker left running by a killed daemon", async () => {
+    const { restart, clock, killImpl, spawnImpl } = await oldWorkerFixture();
+    const replacement = restart("1001:new");
+    await replacement.recover();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGTERM");
+    clock.now += 10000;
+    await replacement.runOnce();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it("charges an old worker with a shutdown retry to its runtime limit", async () => {
+    const { restart, reserveShutdownRetry, items, spawnImpl } =
+      await oldWorkerFixture();
+    await reserveShutdownRetry();
+    items.push({
+      id: "issue-2",
+      identifier: "acme/platform#2",
+      state: "Ready",
+    });
+    await restart().runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it("escalates an old worker after the original shutdown grace and waits for exit", async () => {
+    const { restart, reserveShutdownRetry, clock, killImpl, spawnImpl } =
+      await oldWorkerFixture();
+    await reserveShutdownRetry();
+    clock.now += 9999;
+    await restart().recover();
+    expect(killImpl).not.toHaveBeenCalled();
+    clock.now++;
+    await restart().recover();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks the old worker identity immediately before SIGKILL", async () => {
+    const { restart, reserveShutdownRetry, clock, killImpl, identity } =
+      await oldWorkerFixture();
+    await reserveShutdownRetry();
+    clock.now += 10000;
+    identity.mockReturnValueOnce("original").mockReturnValue("reused");
+    await restart().recover();
+    expect(killImpl).not.toHaveBeenCalled();
+  });
+
   it("tracks active worker pids and escalates to SIGKILL during shutdown", async () => {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(join(tmpdir(), "orchestrator-shutdown-"));
@@ -7159,6 +7288,7 @@ Prefer focused changes.
         pid: 4101,
         unref: vi.fn(),
       }) as never,
+      getProcessStartIdentity: () => "original",
       killImpl,
       publishAssignedBranch,
       isProcessRunning: (pid) => livePids.has(pid),
@@ -17491,7 +17621,9 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
           .mockResolvedValue(createEmptyTrackerResponse()) as never,
         now: () => currentTime,
         killImpl,
-        isProcessRunning: vi.fn().mockReturnValue(processRunning),
+        isProcessRunning: (pid) =>
+          processRunning &&
+          !killImpl.mock.calls.some(([stopped]) => stopped === pid),
         publishAssignedBranch,
       });
 
@@ -17910,7 +18042,7 @@ Handle archived item reconciliation.`,
         .mockResolvedValue(createEmptyTrackerResponse()) as never,
       now: () => new Date("2026-03-08T00:05:00.000Z"),
       killImpl,
-      isProcessRunning: vi.fn().mockReturnValue(true),
+      isProcessRunning: () => !killImpl.mock.calls.length,
       publishAssignedBranch,
     });
 
@@ -18683,7 +18815,7 @@ Handle Linear issue.`,
         .mockResolvedValue(createEmptyTrackerResponse()) as never,
       now: () => new Date("2026-03-08T00:05:00.000Z"),
       killImpl,
-      isProcessRunning: vi.fn().mockReturnValue(true),
+      isProcessRunning: () => !killImpl.mock.calls.length,
     });
     service.setOwnerToken("owner-a");
     expect(await store.loadRun("run-1")).toMatchObject({
