@@ -62,7 +62,6 @@ import {
   applyGitTransportAttempt,
   shouldSynchronizeAssignedBranch,
   trySynchronizeAssignedBranch,
-  type GitTransportAttempt,
 } from "./git-transport.js";
 import {
   findCwdBoundaryViolation,
@@ -876,14 +875,7 @@ async function runNonCodexRuntimeAdapterLifecycle(
         terminalFailure: terminalFailure !== null,
       })
     ) {
-      recordGitTransportAttempt(
-        await trySynchronizeAssignedBranch({
-          cwd: env.WORKING_DIRECTORY!,
-          assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-          remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-          env,
-        })
-      );
+      await synchronizeFinalBranch(env.WORKING_DIRECTORY!, env);
     }
 
     if (terminalFailure) {
@@ -900,14 +892,7 @@ async function runNonCodexRuntimeAdapterLifecycle(
       runtimeState.run.lastError = message;
     }
     classifyWorkerFailure();
-    recordGitTransportAttempt(
-      await trySynchronizeAssignedBranch({
-        cwd: env.WORKING_DIRECTORY!,
-        assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-        remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-        env,
-      })
-    );
+    await synchronizeFinalBranch(env.WORKING_DIRECTORY!, env);
     emitTurnFailedEvent(turnTelemetry, message);
   } finally {
     unsubscribe();
@@ -2046,14 +2031,7 @@ async function runCodexClientProtocol(
         terminalFailure: turnTerminalFailurePhase !== null,
       })
     ) {
-      recordGitTransportAttempt(
-        await trySynchronizeAssignedBranch({
-          cwd: plan.cwd,
-          assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-          remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-          env,
-        })
-      );
+      await synchronizeFinalBranch(plan.cwd, env);
     }
     stopOrchestratorHeartbeatTimer();
     emitOrchestratorHeartbeat();
@@ -2111,14 +2089,7 @@ async function runCodexClientProtocol(
       activeTurnTelemetry = null;
     }
 
-    recordGitTransportAttempt(
-      await trySynchronizeAssignedBranch({
-        cwd: plan.cwd,
-        assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
-        remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
-        env,
-      })
-    );
+    await synchronizeFinalBranch(plan.cwd, env);
 
     stopOrchestratorHeartbeatTimer();
     emitOrchestratorHeartbeat();
@@ -2134,7 +2105,10 @@ async function runCodexClientProtocol(
   }
 }
 
-function recordGitTransportAttempt(attempt: GitTransportAttempt): 0 | 1 {
+async function synchronizeFinalBranch(
+  cwd: string,
+  env: NodeJS.ProcessEnv
+): Promise<void> {
   const transportState = {
     status: runtimeState.status,
     runPhase:
@@ -2146,8 +2120,21 @@ function recordGitTransportAttempt(attempt: GitTransportAttempt): 0 | 1 {
     unpublishedWorktree: runtimeState.run?.unpublishedWorktree ?? null,
     exitClassification: runtimeState.sessionInfo.exitClassification,
   };
+  // Keep the terminal outcome local until Git returns. A restart can
+  // leave this heartbeat as the only durable record of the push.
+  runtimeState.runPhase = "finishing";
+  runtimeState.status = "running";
+  runtimeState.sessionInfo.exitClassification = null;
+  gitSyncSucceeded = false;
+  emitOrchestratorHeartbeat();
+  const attempt = await trySynchronizeAssignedBranch({
+    cwd,
+    assignedBranch: env.SYMPHONY_ASSIGNED_BRANCH ?? "",
+    remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
+    env,
+  });
   gitSyncSucceeded = attempt.ok;
-  const exitCode = applyGitTransportAttempt(transportState, attempt);
+  applyGitTransportAttempt(transportState, attempt);
   runtimeState.status = transportState.status;
   runtimeState.runPhase = transportState.runPhase;
   runtimeState.sessionInfo.exitClassification =
@@ -2156,7 +2143,6 @@ function recordGitTransportAttempt(attempt: GitTransportAttempt): 0 | 1 {
     runtimeState.run.lastError = transportState.lastError;
     runtimeState.run.unpublishedWorktree = transportState.unpublishedWorktree;
   }
-  return exitCode;
 }
 
 function applyTokenUsageUpdate(

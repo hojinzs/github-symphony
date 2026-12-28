@@ -52,5 +52,6 @@ export type IssueWorkspaceRecord = {
   createdAt: string;
   updatedAt: string;
   lastError: string | null;
+  gitSyncPending?: boolean;
   unpublishedWorktree?: UnpublishedWorktree | null;
 };
