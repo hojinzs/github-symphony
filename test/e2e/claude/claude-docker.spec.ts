@@ -155,6 +155,8 @@ const env = process.env;
 fs.writeFileSync(process.argv[2], JSON.stringify({
   workerKeys: Object.keys(env).filter(key => ["SYMPHONY_ORCHESTRATOR_TOKEN", "SYMPHONY_RUN_ID", "SYMPHONY_TRACKER_ITEM_ID"].includes(key)),
   customAuth: env.CUSTOM_AGENT_TOKEN ?? null,
+  secondAuth: env.CUSTOM_AGENT_ID ?? null,
+  foreignAuth: env.OTHER_AGENT_TOKEN ?? null,
   githubToken: env.GITHUB_TOKEN ?? null,
   linearApiKey: env.LINEAR_API_KEY ?? null,
   githubBrokerSecret: env.GITHUB_TOKEN_BROKER_SECRET ?? null,
@@ -179,7 +181,12 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
         args: [commandPath, outputPath],
         runtimeDirectory,
         inheritEnvironment,
-        authEnvKey: "CUSTOM_AGENT_TOKEN",
+        authEnvKeys: ["CUSTOM_AGENT_TOKEN", "CUSTOM_AGENT_ID"],
+        profileAuthNames: [
+          "CUSTOM_AGENT_TOKEN",
+          "CUSTOM_AGENT_ID",
+          "OTHER_AGENT_TOKEN",
+        ],
         env: {
           PATH: process.env.PATH,
           HOME: hostHome,
@@ -189,6 +196,8 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
           SYMPHONY_RUN_ID: "worker-run",
           SYMPHONY_TRACKER_ITEM_ID: "item",
           CUSTOM_AGENT_TOKEN: "custom-agent-token",
+          CUSTOM_AGENT_ID: "custom-agent-id",
+          OTHER_AGENT_TOKEN: "other-token",
           GITHUB_TOKEN: "github-token",
           LINEAR_API_KEY: "linear-token",
           GITHUB_TOKEN_BROKER_SECRET: "github-broker-secret",
@@ -213,6 +222,8 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
 
         expect(child).toMatchObject({
           customAuth: "custom-agent-token",
+          secondAuth: "custom-agent-id",
+          foreignAuth: null,
           home: join(runtimeDirectory, "child-home"),
           userProfile: join(runtimeDirectory, "child-home"),
           ghConfigDir: join(runtimeDirectory, "child-home", "gh"),
