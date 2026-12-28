@@ -304,6 +304,11 @@ runtimes:
     kind: claude-print
     command: claude
     model: worker-model
+  tool:
+    kind: custom
+    command: tool
+    auth:
+      env: TOOL_SECRET
 ---
 Worker prompt.
 `,
@@ -376,6 +381,8 @@ global.fetch = async (url, options) => {
       CLAUDE_STUB_CALL_HOST_MCP: "true",
       NODE_OPTIONS: `--require ${fetchMockPath}`,
       ANTHROPIC_API_KEY: "stub-anthropic-key",
+      OPENAI_API_KEY: "stub-openai-key",
+      TOOL_SECRET: "stub-tool-secret",
       GITHUB_GRAPHQL_TOKEN: "stub-token",
       GITHUB_TOKEN: "stub-github-token",
       GH_TOKEN: "stub-gh-token",
@@ -439,6 +446,7 @@ global.fetch = async (url, options) => {
       )
       .map((line) => JSON.parse(line) as Record<string, unknown>)
       .filter((event) => event.tokenUsage !== undefined);
+    assertFinalPushHeartbeats(result.stderr);
     expect(claudeTokenEvents.length).toBeGreaterThan(0);
     expect(claudeTokenEvents.at(-1)).toMatchObject({
       type: "heartbeat",
@@ -460,7 +468,10 @@ global.fetch = async (url, options) => {
     // produce exactly two worker turns and no third continuation turn.
     expect(invocations.length).toBe(3);
     const workerInvocations = invocations.slice(-2);
-    for (const { argv } of workerInvocations) {
+    for (const { argv, environment } of workerInvocations) {
+      expect(environment.ANTHROPIC_API_KEY).toBe("stub-anthropic-key");
+      expect(environment).not.toHaveProperty("OPENAI_API_KEY");
+      expect(environment).not.toHaveProperty("TOOL_SECRET");
       const index = argv.indexOf("--model");
       expect(argv.slice(index, index + 2)).toEqual(["--model", "worker-model"]);
     }
@@ -698,6 +709,7 @@ lines.on("line", (line) => {
       "-c",
       String.raw`model="team \"a\"\\fast"`,
     ]);
+    assertFinalPushHeartbeats(successResult.stderr);
     expect(successResult.stderr).toContain(
       "host Git transport pushed feat/assigned"
     );
@@ -1368,6 +1380,30 @@ async function readOptional(path: string): Promise<string> {
   }
 }
 
+function assertFinalPushHeartbeats(stderr: string) {
+  const heartbeats = stderr
+    .split("\n")
+    .filter((line) => line.startsWith('{"type":"heartbeat"'))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(
+    heartbeats.filter(
+      (event) =>
+        event.runPhase === "succeeded" && event.gitSyncSucceeded !== true
+    )
+  ).toEqual([]);
+  // The worker announces final sync, then the timer fires during receive-pack.
+  expect(
+    heartbeats.filter(
+      (event) =>
+        event.runPhase === "finishing" && event.gitSyncSucceeded === false
+    ).length
+  ).toBeGreaterThanOrEqual(2);
+  expect(heartbeats.at(-1)).toMatchObject({
+    runPhase: "succeeded",
+    gitSyncSucceeded: true,
+  });
+}
+
 async function createAuthenticatedGitServer(
   projectRoot: string,
   token: string
@@ -1457,7 +1493,11 @@ async function createAuthenticatedGitServer(
         }
         responded = true;
         response.writeHead(status, headers);
-        response.end(output.subarray(separator + 4));
+        const finish = () => response.end(output.subarray(separator + 4));
+        // Hold the push response beyond one 10-second worker heartbeat.
+        if (requestUrl.pathname.endsWith("/git-receive-pack"))
+          setTimeout(finish, 11_000);
+        else finish();
       });
       request.pipe(backend.stdin);
     }

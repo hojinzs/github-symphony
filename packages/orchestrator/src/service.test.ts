@@ -12039,6 +12039,106 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     };
   }
 
+  it.each([
+    ["first run", null, false],
+    ["reopened run", "git_transport_failed: offline", false],
+    ["legacy success phase", "git_transport_failed: offline", false],
+    ["clean sync", "git_transport_failed: offline", true],
+  ] as const)(
+    "recovers a final push heartbeat after restart (%s)",
+    async (_case, lastError, synced) => {
+      const { service, store, projectConfig } =
+        await createSuccessfulFinalizationFixture("Done", { processId: 4205 });
+      const run = (await store.loadRun("run-1"))!;
+      const workspaceKey = deriveIssueWorkspaceKey(
+        { adapter: "github-project", issueSubjectId: run.issueId },
+        run.issueIdentifier
+      );
+      const workspacePath = resolveIssueWorkspaceDirectory(
+        store.projectDir(run.projectId),
+        workspaceKey
+      );
+      const repositoryPath = join(workspacePath, "repository");
+      await mkdir(repositoryPath, { recursive: true });
+      await store.saveIssueWorkspace({
+        workspaceKey,
+        projectId: run.projectId,
+        adapter: "github-project",
+        issueSubjectId: run.issueId,
+        issueIdentifier: run.issueIdentifier,
+        workspacePath,
+        repositoryPath,
+        status: "active",
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt,
+        lastError,
+      });
+      await store.saveRun({
+        ...run,
+        issueWorkspaceKey: workspaceKey,
+        issueState: "Done",
+        trackerProgressConfirmedState: "Done",
+        runPhase: "streaming_turn",
+      });
+      const beat = (gitSyncSucceeded: boolean) =>
+        service["applyWorkerChannelEvent"](run.runId, {
+          type: "heartbeat",
+          issueId: run.issueId,
+          lastEventAt: run.updatedAt,
+          tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          rateLimits: null,
+          sessionInfo: null,
+          executionPhase: null,
+          runPhase:
+            gitSyncSucceeded || _case === "legacy success phase"
+              ? "succeeded"
+              : "finishing",
+          gitSyncSucceeded,
+          lastError: null,
+        });
+      await beat(false);
+      expect(
+        await store.loadIssueWorkspace(run.projectId, workspaceKey)
+      ).toMatchObject({ gitSyncPending: true, lastError });
+      if (synced) await beat(true);
+
+      // The daemon lost the worker's exit notification. Only disk state survives.
+      const adapter = trackerAdapters.resolveTrackerAdapter(
+        projectConfig.tracker
+      );
+      vi.mocked(trackerAdapters.resolveTrackerAdapter).mockReturnValue({
+        ...adapter,
+        listIssuesByStates: vi.fn().mockResolvedValue([
+          {
+            id: run.issueId,
+            identifier: run.issueIdentifier,
+            state: "Done",
+            tracker: { adapter: "github-project" },
+            repository: run.repository,
+          },
+        ]),
+      });
+      const restarted = new OrchestratorService(store, projectConfig, {
+        isProcessRunning: () => false,
+        now: () => new Date(run.updatedAt),
+      });
+      await restarted["performStartupCleanup"]();
+      if (synced) {
+        await expect(access(repositoryPath)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        return;
+      }
+      await access(repositoryPath);
+      await restarted.runOnce();
+      await restarted["performStartupCleanup"]();
+      await access(repositoryPath);
+      expect(
+        (await store.loadIssueWorkspace(run.projectId, workspaceKey))?.lastError
+      ).toBe(lastError);
+    }
+  );
+
   it("classifies an active tracker state and schedules continuation after a successful worker exit", async () => {
     const { store, service } =
       await createSuccessfulFinalizationFixture("Todo");
