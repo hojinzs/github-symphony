@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run inside the isolated Compose image with --init to reap detached workers.
+# Use --init except for ORPHAN_AGENT=zombie, which needs a non-reaping PID 1.
 set -euo pipefail
 git clone /e2e/repos/test-owner/test-repo /tmp/project
 cd /tmp/project
@@ -88,9 +88,21 @@ fi
 kill -0 "$pid"
 echo "reached: old worker still alive after reactivation"
 test "$(find /tmp/config -name run.json | wc -l)" -eq 1
-"${cli[@]}" status | grep -F "test-owner/test-repo#1 is waiting for the old worker"
+workspace=$(jq -er .workingDirectory "$run")
+hint="test-owner/test-repo#1 is waiting for the old worker process group ${leader:-$pid} to exit. Workspace: $workspace. To stop the group, run kill -- -${leader:-$pid}"
+echo "reached: checking group and workspace in text and JSON"
+"${cli[@]}" status | grep -F -- "$hint"
+"${cli[@]}" status --json | jq -e --arg hint "$hint" '.warnings | index($hint) != null'
 for _ in {1..80}; do
-  if ! kill -0 "$pid" 2>/dev/null && [[ $(find /tmp/config -name run.json | wc -l) -gt 1 ]]; then
+  if [[ ${ORPHAN_AGENT:-0} == zombie ]]; then
+    if awk -v group="$leader" '$3 == "Z" && $5 == group { found=1 } END { exit !found }' "/proc/$pid/stat"; then
+      echo "reached: unreaped zombie $pid in group $leader"
+      if find /tmp/config -name run.json ! -path "$run" -exec jq -e '.processId > 0 and .issueIdentifier == "test-owner/test-repo#1"' {} \; | grep -q true; then
+        echo "PASS: dispatch resumed with a zombie in the old group"
+        exit 0
+      fi
+    fi
+  elif ! kill -0 "$pid" 2>/dev/null && [[ $(find /tmp/config -name run.json | wc -l) -gt 1 ]]; then
     echo "PASS: worker group exited and dispatch resumed"
     exit 0
   fi

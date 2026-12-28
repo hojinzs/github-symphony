@@ -534,7 +534,9 @@ same attempt and failure count, including retries interrupted in `before_run`.
 Independent worker failures still count. A forced stop skips graceful shutdown.
 
 When an issue becomes active again or the daemon restarts, `project status`
-shows the issue and PID of any old worker still exiting. Its workspace and
+shows the issue, workspace and old worker process group in both text and JSON.
+After verifying the group, use the displayed `kill -- -N` command to signal the
+whole group even if its leader has exited. The workspace and
 concurrency slots stay reserved, including during stall recovery. After ten
 seconds, the next poll sends SIGKILL to the group if the leader still matches
 its recorded identity. If the leader died before or after SIGTERM, a child
@@ -807,7 +809,9 @@ again as described in the [CLI migration note](#repository-command-migration).
 
 On restart, the daemon releases stale claims left during first-run preparation
 or cancellation, including claims from 3.0.3. Eligible issues can start again
-without manual queue edits. A surviving worker keeps its slot.
+without manual queue edits. After a crash, the restarted daemon stops
+any verified worker still running from the previous daemon and starts the issue
+again if it remains eligible. Unreaped zombies do not block recovery.
 
 If the daemon stops during a queued retry, the next start resumes eligible
 retries. Time offline before worker launch does not count toward execution

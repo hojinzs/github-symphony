@@ -303,6 +303,9 @@ the tracker adapter:
   to shutdown retry or completion time for older records. Before SIGKILL,
   reconciliation checks group liveness, owner protection and the leader’s
   start identity. Linux uses boot ID and start ticks from procfs when available.
+  A group signal probe includes unreaped children. Linux procfs and BSD
+  `ps` state checks exclude zombies from child identities and release a group
+  only when all observed members are zombies and the scan succeeded.
   Existing ps records retain their format. While the leader matches, polls
   persist changes to child PIDs and start identities in the detached group.
   The daemon saves the stop time and children before SIGTERM, then merges

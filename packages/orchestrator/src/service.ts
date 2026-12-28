@@ -125,6 +125,7 @@ import { OrchestratorFsStore } from "./fs-store.js";
 import {
   getLinuxProcessStartIdentity,
   getWorkerGroupMembers,
+  isZombieOnlyWorkerGroup,
   getProcessStartIdentity,
   isProcessRunning as isDirectProcessRunning,
 } from "./lock.js";
@@ -2933,7 +2934,7 @@ export class OrchestratorService {
             )
             .map(
               (run) =>
-                `${run.issueIdentifier} is waiting for the old worker (PID ${run.processId}) to exit.`
+                `${run.issueIdentifier} is waiting for the old worker process group ${run.processId} to exit. Workspace: ${run.workingDirectory}. To stop the group, run kill -- -${run.processId}`
             ),
           ...((await pause?.warning(now.getTime())) ?? []),
           ...Array.from(this.retiredPayloads.values())
@@ -7426,7 +7427,7 @@ export class OrchestratorService {
     // has exited.
     try {
       process.kill(-processId, 0);
-      return true;
+      return !isZombieOnlyWorkerGroup(processId);
     } catch {
       return false;
     }

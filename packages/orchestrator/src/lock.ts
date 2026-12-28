@@ -428,7 +428,7 @@ function linuxProcessStat(pid: number) {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   // comm (field 2) may contain spaces and parentheses.
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  return { group: Number(fields[2]), ticks: fields[19] };
+  return { state: fields[0], group: Number(fields[2]), ticks: fields[19] };
 }
 
 function linuxIdentity(ticks: string | undefined): string | null {
@@ -445,41 +445,78 @@ export function getLinuxProcessStartIdentity(pid: number): string | null {
   }
 }
 
-/** Read group and start time from the same process observation. */
+/** A successful group signal probe also counts unreaped zombies. Only
+ * override it when we positively observe a zombie-only group. */
+export function isZombieOnlyWorkerGroup(group: number): boolean {
+  if (process.platform === "linux") {
+    // Avoid scanning procfs on every poll of a running leader.
+    try {
+      const leader = linuxProcessStat(group);
+      if (leader.group === group && leader.state !== "Z") return false;
+    } catch {
+      // A child can outlive its group leader.
+    }
+  }
+  return inspectWorkerGroup(group).zombieOnly;
+}
+
 export function getWorkerGroupMembers(group: number) {
+  return inspectWorkerGroup(group).members;
+}
+
+/** Read state, group and start time from the same process observation. */
+function inspectWorkerGroup(group: number) {
   const members: { pid: number; identity: string }[] = [];
+  let zombie = false;
+  let liveOrUnknown = false;
   if (process.platform === "linux") {
     let entries: string[];
     try {
       entries = readdirSync("/proc");
     } catch {
-      return members;
+      return { members, zombieOnly: false };
     }
     for (const entry of entries) {
       const pid = Number(entry);
-      if (!Number.isInteger(pid) || pid === group) continue;
+      if (!Number.isInteger(pid)) continue;
       try {
         const stat = linuxProcessStat(pid);
         if (stat.group !== group) continue;
+        if (stat.state === "Z") {
+          zombie = true;
+          continue;
+        }
+        liveOrUnknown = true;
+        if (pid === group) continue;
         const identity = linuxIdentity(stat.ticks);
         if (identity) members.push({ pid, identity });
-      } catch {
-        // Processes can exit between listing and reading stat.
+      } catch (error) {
+        // A process may have exited since readdir. Other errors leave
+        // membership unknown, so retain the signal probe's result.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+          liveOrUnknown = true;
       }
     }
   } else {
-    const result = spawnSync("ps", ["-axo", "pid=,pgid=,lstart="], {
+    const result = spawnSync("ps", ["-axo", "pid=,pgid=,stat=,lstart="], {
       encoding: "utf8",
     });
-    if (result.status !== 0) return members;
+    if (result.status !== 0) return { members, zombieOnly: false };
     for (const line of result.stdout.split("\n")) {
-      const [id, pgid, ...start] = line.trim().split(/\s+/);
+      const [id, pgid, state, ...start] = line.trim().split(/\s+/);
+      if (Number(pgid) !== group) continue;
+      // BSD ps appends flags to the state (for example Z+).
+      if (state?.startsWith("Z")) {
+        zombie = true;
+        continue;
+      }
+      liveOrUnknown = true;
       const pid = Number(id);
-      if (Number(pgid) === group && pid !== group && start.length)
+      if (pid !== group && start.length)
         members.push({ pid, identity: start.join(" ") });
     }
   }
-  return members;
+  return { members, zombieOnly: zombie && !liveOrUnknown };
 }
 
 export function getProcessStartIdentity(pid: number): string | null {
