@@ -195,7 +195,7 @@ let runtimeAdapter: AgentRuntimeAdapter | null = null;
 let shutdownPromise: Promise<void> | null = null;
 let orchestratorChannelDrainPending = false;
 const pendingOrchestratorChannelPayloads: string[] = [];
-let gitSyncSucceeded = false;
+let gitSyncHead: string | undefined;
 let orchestratorHeartbeatTimer: NodeJS.Timeout | null = null;
 const MAX_PENDING_ORCHESTRATOR_CHANNEL_PAYLOADS = 16;
 const ORCHESTRATOR_CHANNEL_FLUSH_TIMEOUT_MS = 250;
@@ -365,7 +365,8 @@ function emitOrchestratorHeartbeat(): void {
 
   const payload: OrchestratorChannelEvent = {
     type: "heartbeat",
-    gitSyncSucceeded,
+    gitSyncSucceeded: gitSyncHead !== undefined,
+    gitSyncHead,
     issueId,
     lastEventAt: runtimeState.lastEventAt,
     runtimeKind: runtimeState.runtimeKind,
@@ -2130,7 +2131,7 @@ async function synchronizeFinalBranch(
   runtimeState.runPhase = "finishing";
   runtimeState.status = "running";
   runtimeState.sessionInfo.exitClassification = null;
-  gitSyncSucceeded = false;
+  gitSyncHead = undefined;
   emitOrchestratorHeartbeat();
   const attempt = await trySynchronizeAssignedBranch({
     cwd,
@@ -2138,7 +2139,7 @@ async function synchronizeFinalBranch(
     remoteUrl: env.TARGET_REPOSITORY_CLONE_URL ?? "",
     env,
   });
-  gitSyncSucceeded = attempt.ok;
+  gitSyncHead = attempt.ok ? attempt.result.head : undefined;
   applyGitTransportAttempt(transportState, attempt);
   runtimeState.status = transportState.status;
   runtimeState.runPhase = transportState.runPhase;

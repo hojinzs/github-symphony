@@ -448,7 +448,7 @@ grep -qi "test-owner/test-repo#102.*convergence lock.*change the tracker state" 
 run_pids=""
 for project in project-alpha project-beta; do
   (cd "$PROJECT_ROOT/$project" && \
-    GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
+    exec env GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH="$FIXTURE" \
     node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" project start \
       > "/tmp/$project.log" 2>&1) &
   run_pids="$run_pids $!"
@@ -610,5 +610,29 @@ if grep -q "Issue identity preflight failed" $alpha_logs; then
   exit 1
 fi
 for pid in $run_pids; do kill "$pid" 2>/dev/null || true; done
+for pid in $run_pids; do wait "$pid" || true; done
+
+# Replay startup after losing the worker before its exit push. The beta
+# worker confirmed Done mid-turn, so reconciliation skips its redundant push.
+beta_run=$(find "$CONFIG_DIR/projects/$beta_id/runs" -name run.json | head -1)
+jq --arg stamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "
+  .status = \"running\" | .runPhase = \"streaming_turn\" |
+  .issueState = \"Done\" | .trackerProgressConfirmedState = \"Done\" |
+  .trackerProgressConfirmedAt = \$stamp | .completedAt = null
+" "$beta_run" > /tmp/interrupted.json
+mv /tmp/interrupted.json "$beta_run"
+jq "map(select(.id == \"standalone-beta\") | .state = \"Done\")" "$FIXTURE" > /tmp/done.json
+restart_beta() {
+  (cd "$PROJECT_ROOT/project-beta" &&
+    GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/tmp/done.json \
+    node /app/packages/cli/dist/index.js --config "$CONFIG_DIR" project start --once)
+}
+beta_head=$(git -C "$beta_repo" rev-parse HEAD)
+restart_beta > /tmp/restart.log 2>&1 || { cat /tmp/restart.log; exit 1; }
+cat /tmp/restart.log
+echo "reached: check retention of pre-push commit on Done"
+test -d "$beta_repo/.git"
+test "$(git -C "$beta_repo" rev-parse HEAD)" = "$beta_head"
+grep -q "workspace-cleanup-deferred.*reason=git_unpublished_commits" /tmp/restart.log
 echo "standalone-project Docker E2E passed"
 '

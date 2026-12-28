@@ -1199,6 +1199,9 @@ A run can finish successfully while its workspace still holds unpublished work.
 The daemon keeps the workspace if the worker stops during its final push
 (`git_sync_pending`), the push fails (`git_transport_failed`), or uncommitted
 files remain (`unpublishedWorktree`). This protection survives a daemon restart.
+If the worker stops before its final push, the daemon also checks the checkout.
+It keeps local commits (`git_unpublished_commits`), tracked or untracked changes
+(`git_unpublished_worktree`), and checkouts it cannot inspect (`git_inspection_failed`).
 A later successful publish with a clean worktree allows terminal cleanup.
 Look for `workspace-cleanup-deferred` in the daemon log.
 

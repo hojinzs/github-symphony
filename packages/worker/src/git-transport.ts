@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -70,6 +70,46 @@ export function applyGitTransportAttempt(
   state.exitClassification = "error";
   writeStderr(`[worker] host Git transport failed: ${attempt.error}\n`);
   return 1;
+}
+
+// The host pushes from a temporary bare repository, so a successful push
+// need not advance any remote-tracking ref in the worker checkout.
+export async function inspectGitWorkBeforeRemoval(
+  cwd: string,
+  publishedHead?: string
+): Promise<
+  | "git_unpublished_worktree"
+  | "git_unpublished_commits"
+  | "git_inspection_failed"
+  | null
+> {
+  try {
+    await lstat(join(cwd, ".git"));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? null
+      : "git_inspection_failed";
+  }
+  const env = buildWorkspaceGitEnvironment(process.env, tmpdir());
+  try {
+    if (await readUnpublishedWorktreeChanges(cwd, env)) {
+      return "git_unpublished_worktree";
+    }
+    const head = (
+      await runGit(cwd, env, ["rev-parse", "--verify", "HEAD"])
+    ).trim();
+    if (head === publishedHead) return null;
+    const local = await runGit(cwd, env, [
+      "rev-list",
+      "--max-count=1",
+      head,
+      "--not",
+      "--remotes=origin",
+    ]);
+    return local.trim() ? "git_unpublished_commits" : null;
+  } catch {
+    return "git_inspection_failed";
+  }
 }
 
 export async function synchronizeAssignedBranch(options: {

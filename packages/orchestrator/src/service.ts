@@ -92,6 +92,7 @@ import {
 } from "@gh-symphony/core";
 import {
   buildHostGitEnvironment,
+  inspectGitWorkBeforeRemoval,
   trySynchronizeAssignedBranch,
   type GitTransportAttempt,
 } from "@gh-symphony/worker/git-transport";
@@ -734,10 +735,14 @@ export class OrchestratorService {
           ...unpublished,
         }
       : null;
-    await this.persistAssignedBranchPublishResult(run, {
-      lastEvent: "assigned-branch-published",
-      unpublishedWorktree,
-    });
+    await this.persistAssignedBranchPublishResult(
+      run,
+      {
+        lastEvent: "assigned-branch-published",
+        unpublishedWorktree,
+      },
+      attempt.result.head
+    );
     return {
       ok: true,
       outcome: "published",
@@ -751,7 +756,8 @@ export class OrchestratorService {
   private async persistAssignedBranchPublishResult(
     run: OrchestratorRunRecord,
     result: Pick<OrchestratorRunRecord, "lastEvent"> &
-      Pick<Partial<OrchestratorRunRecord>, "lastError" | "unpublishedWorktree">
+      Pick<Partial<OrchestratorRunRecord>, "lastError" | "unpublishedWorktree">,
+    publishedHead?: string
   ): Promise<void> {
     await this.withRunWrite(run.runId, async () => {
       const latest =
@@ -774,7 +780,8 @@ export class OrchestratorService {
         now,
         result.lastEvent === "assigned-branch-published"
           ? "confirmed"
-          : "unconfirmed"
+          : "unconfirmed",
+        publishedHead
       );
     });
   }
@@ -3050,7 +3057,8 @@ export class OrchestratorService {
 
   private async saveLifecycleRun(
     run: OrchestratorRunRecord,
-    publication?: "completion" | "worker-sync" | "sync-pending"
+    publication?: "completion" | "worker-sync" | "sync-pending",
+    publishedHead?: string
   ): Promise<void> {
     const save = async (record: OrchestratorRunRecord) => {
       if (publication === "sync-pending") {
@@ -3072,7 +3080,8 @@ export class OrchestratorService {
           this.projectConfig,
           record,
           this.now(),
-          publication === "worker-sync" ? "confirmed" : "unconfirmed"
+          publication === "worker-sync" ? "confirmed" : "unconfirmed",
+          publishedHead
         );
       }
     };
@@ -5296,7 +5305,8 @@ export class OrchestratorService {
           : event.gitSyncSucceeded === false &&
               (event.runPhase === "finishing" || event.runPhase === "succeeded")
             ? "sync-pending"
-            : undefined
+            : undefined,
+        event.gitSyncHead
       );
       return;
     }
@@ -7304,6 +7314,18 @@ export class OrchestratorService {
       return;
     }
 
+    // A dead worker may never have reached its final sync heartbeat.
+    const reason = await inspectGitWorkBeforeRemoval(
+      workspaceRecord.repositoryPath,
+      workspaceRecord.publishedHead
+    );
+    if (reason) {
+      this.writeStderr(
+        `[workspace-cleanup-deferred] ${issue.identifier} reason=${reason}`
+      );
+      return;
+    }
+
     // Transition to cleanup_pending
     const pendingRecord: IssueWorkspaceRecord = {
       ...workspaceRecord,
@@ -7389,7 +7411,8 @@ export class OrchestratorService {
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord,
     now: Date,
-    sync: "confirmed" | "unconfirmed" | "pending"
+    sync: "confirmed" | "unconfirmed" | "pending",
+    publishedHead?: string
   ): Promise<void> {
     const workspace = await this.loadWorkspaceForIssue(
       tenant.projectId,
@@ -7417,6 +7440,7 @@ export class OrchestratorService {
     const unpublishedWorktree = run.unpublishedWorktree ?? null;
     if (
       !workspace.gitSyncPending &&
+      (!publishedHead || publishedHead === workspace.publishedHead) &&
       workspace.lastError === lastError &&
       isDeepStrictEqual(
         workspace.unpublishedWorktree ?? null,
@@ -7430,6 +7454,7 @@ export class OrchestratorService {
       updatedAt: now.toISOString(),
       lastError,
       gitSyncPending: false,
+      publishedHead: publishedHead ?? workspace.publishedHead,
       unpublishedWorktree,
     });
   }
