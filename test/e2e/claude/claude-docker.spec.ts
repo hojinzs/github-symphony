@@ -74,6 +74,7 @@ const expectedCredentialEnvironmentNames = [
   "AGENT_CREDENTIAL_BROKER_URL",
   "AGENT_CREDENTIAL_BROKER_SECRET",
   "AGENT_CREDENTIAL_CACHE_PATH",
+  "GH_SYMPHONY_HTTP_TOKEN",
   "GITHUB_GIT_HOST",
   "GITHUB_GIT_USERNAME",
   "GIT_ASKPASS",
@@ -153,7 +154,7 @@ describe("Claude Docker E2E with stub claude binary", () => {
 const path = require("node:path");
 const env = process.env;
 fs.writeFileSync(process.argv[2], JSON.stringify({
-  workerKeys: Object.keys(env).filter(key => ["SYMPHONY_ORCHESTRATOR_TOKEN", "SYMPHONY_RUN_ID", "SYMPHONY_TRACKER_ITEM_ID"].includes(key)),
+  workerKeys: Object.keys(env).filter(key => ["GH_SYMPHONY_HTTP_TOKEN", "SYMPHONY_ORCHESTRATOR_TOKEN", "SYMPHONY_RUN_ID", "SYMPHONY_TRACKER_ITEM_ID"].includes(key)),
   customAuth: env.CUSTOM_AGENT_TOKEN ?? null,
   githubToken: env.GITHUB_TOKEN ?? null,
   linearApiKey: env.LINEAR_API_KEY ?? null,
@@ -185,6 +186,7 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
           HOME: hostHome,
           USERPROFILE: hostHome,
           GH_CONFIG_DIR: join(hostHome, ".config", "gh"),
+          GH_SYMPHONY_HTTP_TOKEN: "operator-only",
           SYMPHONY_ORCHESTRATOR_TOKEN: "worker-only",
           SYMPHONY_RUN_ID: "worker-run",
           SYMPHONY_TRACKER_ITEM_ID: "item",
@@ -396,6 +398,7 @@ global.fetch = async (url, options) => {
       ANTHROPIC_API_KEY: "stub-anthropic-key",
       OPENAI_API_KEY: "stub-openai-key",
       TOOL_SECRET: "stub-tool-secret",
+      GH_SYMPHONY_HTTP_TOKEN: "operator-only",
       GITHUB_GRAPHQL_TOKEN: "stub-token",
       GITHUB_TOKEN: "stub-github-token",
       GH_TOKEN: "stub-gh-token",
@@ -505,17 +508,24 @@ global.fetch = async (url, options) => {
     expect(result.stderr).toContain('"type":"turn_completed"');
     expect(result.stderr).not.toContain("sending codex initialize");
     expect(result.stderr).not.toContain("codex client protocol");
-    const invocations = await readStubInvocations(logDir);
-    // Claude preflight invokes the stub once before the adapter-launched child.
+    // The version probe does not inherit CLAUDE_STUB_LOG_DIR.
+    const probes = await readStubInvocations(join(workspace, ".claude-stub"));
+    expect(probes).toHaveLength(1);
+    expect(probes[0]?.argv).toEqual(["--version"]);
+    for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TOOL_SECRET"]) {
+      expect(probes[0]?.environment).not.toHaveProperty(key);
+    }
+    const workerInvocations = await readStubInvocations(logDir);
     // In progress keeps the plan session. Land selects default before turn three.
-    expect(invocations.length).toBe(3);
+    expect(workerInvocations).toHaveLength(2);
+    const invocations = [...probes, ...workerInvocations];
     for (const { environment } of invocations) {
+      expect(environment).not.toHaveProperty("GH_SYMPHONY_HTTP_TOKEN");
       expect(environment).not.toHaveProperty("GITHUB_GRAPHQL_TOKEN");
       expect(environment).not.toHaveProperty("SYMPHONY_ORCHESTRATOR_TOKEN");
       expect(environment).not.toHaveProperty("SYMPHONY_RUN_ID");
       expect(environment).not.toHaveProperty("SYMPHONY_ORCHESTRATOR_URL");
     }
-    const workerInvocations = invocations.slice(-2);
     for (const { argv, environment } of workerInvocations) {
       expect(environment.ANTHROPIC_API_KEY).toBe("stub-anthropic-key");
       expect(environment).not.toHaveProperty("OPENAI_API_KEY");
@@ -729,6 +739,7 @@ lines.on("line", (line) => {
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH ?? ""}`,
+          GH_SYMPHONY_HTTP_TOKEN: "operator-only",
           CODEX_PROJECT_ID: "e2e-project",
           OPENAI_API_KEY: "stub-openai-key",
           GITHUB_GRAPHQL_TOKEN: "stub-token",
@@ -798,6 +809,7 @@ lines.on("line", (line) => {
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH ?? ""}`,
+          GH_SYMPHONY_HTTP_TOKEN: "operator-only",
           CODEX_PROJECT_ID: "e2e-project",
           OPENAI_API_KEY: "stub-openai-key",
           GITHUB_GRAPHQL_TOKEN: "stub-token",

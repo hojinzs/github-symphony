@@ -20395,7 +20395,7 @@ Prefer focused changes.
       await store.saveProjectConfig(projectConfig);
       await writeFile(
         join(store.projectDir(projectConfig.projectId), ".env"),
-        "STAGING_API_HOST=https://staging.example.com\nFILE_ONLY=from-project-env\n",
+        "STAGING_API_HOST=https://staging.example.com\nFILE_ONLY=from-project-env\nGH_SYMPHONY_HTTP_TOKEN=operator-only\n",
         "utf8"
       );
 
@@ -20417,6 +20417,7 @@ Prefer focused changes.
       expect(spawnEnv?.SYMPHONY_ISSUE_SUBJECT_ID).toBe("issue-1");
       expect(spawnEnv?.SYMPHONY_ISSUE_WORKSPACE_KEY).toBeTruthy();
       expect(spawnEnv?.GITHUB_GRAPHQL_TOKEN).toBe("test-token");
+      expect(spawnEnv).not.toHaveProperty("GH_SYMPHONY_HTTP_TOKEN");
       expect(spawnEnv?.SSH_AUTH_SOCK).toBeUndefined();
     } finally {
       if (originalStagingApiHost === undefined) {
