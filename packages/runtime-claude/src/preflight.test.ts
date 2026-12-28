@@ -118,6 +118,47 @@ echo "claude 1.2.3"
 
   it.each([
     [
+      "mise.toml",
+      "mise ERROR TOML parse error at line 3, column 12\n" +
+        '2 | DB_PASS = "dummy-before"\n3 | MYSQL_PWD = dummy-broken\n' +
+        '4 | SLACK_WEBHOOK_URL = "https://example.invalid/dummy-after"',
+    ],
+    [
+      "template",
+      "mise ERROR Failed to render template: postgres://user:dummy-password@db/{{ env.UNSET }}",
+    ],
+    [
+      "JSON",
+      'mise ERROR invalid type: string "dummy-json", expected a map at line 1 column 12',
+    ],
+    [
+      "YAML",
+      "mise ERROR invalid type: sequence, expected a string\n  - dummy-yaml",
+    ],
+    ["TOML", "mise ERROR failed to parse env.toml\n1 | VALUE = dummy-toml"],
+  ])("omits source from mise %s errors", async (_, stderr) => {
+    const report = await runClaudePreflight(
+      {
+        cwd: process.cwd(),
+        executable: "/bin/claude",
+        includeMcpConfig: false,
+      },
+      {
+        execFileSync: (() => {
+          throw { status: 1, stderr };
+        }) as never,
+      }
+    );
+    expect(JSON.stringify(report)).not.toMatch(
+      /dummy-|DB_PASS|MYSQL_PWD|SLACK_WEBHOOK_URL|env\.UNSET/
+    );
+    expect(formatClaudePreflightText(report)).toContain(
+      "exited with status 1. mise failed. Check configuration, env files and templates."
+    );
+  });
+
+  it.each([
+    [
       "inline comment",
       "DATABASE_URL=postgres://u:private@db/x y # primary",
       "postgres://u:private@db/x y",

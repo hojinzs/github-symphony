@@ -155,9 +155,10 @@ function shimDiagnostic(
   projectDir?: string
 ): string {
   if (typeof output !== "string" && !Buffer.isBuffer(output)) return "";
+  const raw = output.toString();
   // mise may quote malformed input from any dotenv file, including values
   // that our parser never sees. Hide the payload even if stderr ends early.
-  let text = normalizeDiagnostic(output.toString()).replace(
+  let text = normalizeDiagnostic(raw).replace(
     /Error parsing line: '.*?(?=', error at line index|$)/gis,
     "Error parsing line: '[REDACTED]"
   );
@@ -198,10 +199,29 @@ function shimDiagnostic(
   for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
     text = text.replaceAll(secret, "[REDACTED]");
   }
-  return redactObservabilityText(text)
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 512);
+  const diagnostic = redactObservabilityText(text).replace(/\s+/g, " ").trim();
+  if (/\bmise\b/i.test(stripVTControlCharacters(raw))) {
+    return miseDiagnostic(diagnostic);
+  }
+  return diagnostic.slice(0, 512);
+}
+
+// mise can echo entire templates, neighbouring lines and arbitrary typed
+// values. Only forward known messages whose payload has been fully masked.
+function miseDiagnostic(text: string): string {
+  const version = text.match(/^mise: (?:no version selected|invalid version)/i);
+  if (version) return version[0];
+  if (
+    /^mise ERROR Error parsing line: '\[REDACTED\](?:', error at line index: \d+)?$/i.test(
+      text
+    ) ||
+    /^mise ERROR (?:parsing (?:line: )?)?\[REDACTED\](?: (?:and )?\[REDACTED\])*$/i.test(
+      text
+    )
+  ) {
+    return text.slice(0, 512);
+  }
+  return "mise failed. Check configuration, env files and templates.";
 }
 
 function checkClaudeBinary(
