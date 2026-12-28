@@ -315,7 +315,7 @@ export function buildHostGitEnvironment(
   };
 }
 
-function buildWorkspaceGitEnvironment(
+export function buildWorkspaceGitEnvironment(
   sourceEnv: NodeJS.ProcessEnv,
   home: string
 ): NodeJS.ProcessEnv {
