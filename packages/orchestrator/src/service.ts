@@ -1498,7 +1498,6 @@ export class OrchestratorService {
           await this.saveLifecycleRun({
             ...run,
             status: "retrying",
-            processId: null,
             nextRetryAt: now,
             updatedAt: now,
           });
@@ -4416,6 +4415,11 @@ export class OrchestratorService {
     }
 
     if (this.isRunProcessRunning(run)) {
+      // A stop reservation still owns the workspace until the group exits.
+      // Keep it retryable even if another daemon starts during SIGTERM.
+      if (run.status === "retrying") {
+        return { issueRecords, recovered: false };
+      }
       const retryPolicy = await this.loadRetryPolicy(
         tenant,
         run.repository,
@@ -4493,6 +4497,21 @@ export class OrchestratorService {
     }
     if (run.processId) {
       this.retireWorkerPid(run.processId);
+      // Only a stopped retry still carries a PID. Finalize it before any
+      // retry deferral, then persist the cleared PID with the recovery note.
+      if (run.status === "retrying") {
+        await this.runAfterRunHook(tenant, run);
+        run = {
+          ...run,
+          processId: null,
+          recovery: await this.classifyIncompleteTurnDirtyWorkspace(
+            tenant,
+            run,
+            now
+          ),
+        };
+        await this.saveLifecycleRun(run);
+      }
     }
 
     // Older dispatchers stamped preparation before spawning the worker.
@@ -6470,7 +6489,7 @@ export class OrchestratorService {
       ...restarted,
       attempt: run.attempt,
       retryKind: run.retryKind ?? "recovery",
-      issueWorkspaceKey: run.issueWorkspaceKey,
+      issueWorkspaceKey: run.issueWorkspaceKey ?? restarted.issueWorkspaceKey,
       threadId: null,
       cumulativeTurnCount: resolvePersistedCumulativeTurnCount(run),
       lastTurnSummary: run.lastTurnSummary ?? null,

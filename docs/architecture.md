@@ -259,7 +259,9 @@ the tracker adapter:
   conforms to the upstream retry-safety model; its restart-persistent storage
   follows the repository-local persistence divergence documented below.
 - During graceful shutdown the orchestrator reserves the same attempt for
-  workers it signals. It observes process exit independently of stderr closure
+  workers it signals. The reservation retains the process ID until the worker
+  group exits. Reconciliation runs `after_run` and records unfinished work
+  before clearing that ID and allowing another worker to start. It observes process exit independently of stderr closure
   so a prior failure follows normal backoff. Dispatch retains the queued
   retry through `before_run` and persists a retryable run before spawn. This
   uses the existing local persistence extension to Symphony §14.3.

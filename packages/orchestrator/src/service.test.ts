@@ -12716,6 +12716,67 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     return { ...fixture, killImpl, queued };
   }
 
+  it.each([
+    { runPhase: "failed" as const },
+    { runPhase: "succeeded" as const },
+    { workerExitCode: 1 },
+    { workerExitSignal: "SIGKILL" as const },
+  ])("preserves a recorded outcome on shutdown: %j", async (outcome) => {
+    const { service, store, spawnImpl } = await createDueRetryFixture(
+      () => false
+    );
+    await service.runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+    const run = (await store.loadRun(owner!.currentRunId!))!;
+    await store.saveRun({ ...run, ...outcome });
+    await service.shutdown();
+    expect(await store.loadRun(run.runId)).toMatchObject({
+      ...outcome,
+      status: "running",
+    });
+  });
+
+  it.each([true, false])(
+    "finalizes operator shutdown before retry (worker survives daemon: %s)",
+    async (survives) => {
+      const { service, store, projectConfig, fetchImpl, spawnImpl } =
+        await createDueRetryFixture(() => false);
+      await service.runOnce();
+      const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
+      const run = (await store.loadRun(owner!.currentRunId!))!;
+      await writeFile(join(run.workingDirectory, "partial.txt"), "unfinished");
+      await service.shutdown();
+      spawnImpl.mockClear();
+      let live = survives;
+      const hook = vi.spyOn(coreModule, "executeWorkspaceHook");
+      const afterRuns = () =>
+        hook.mock.calls.filter(([input]) => input.kind === "after_run");
+      const restarted = new OrchestratorService(store, projectConfig, {
+        fetchImpl,
+        spawnImpl: spawnImpl as never,
+        isProcessRunning: (pid) => live && pid === 4105,
+        now: () => new Date(Date.parse(run.updatedAt) + 1000),
+      });
+      if (live) {
+        await restarted.recover();
+        expect(spawnImpl).not.toHaveBeenCalled();
+        expect(afterRuns()).toHaveLength(0);
+        live = false;
+      }
+      await restarted.recover();
+      expect(afterRuns()).toHaveLength(1);
+      expect(spawnImpl).toHaveBeenCalledOnce();
+      const [next] = await store.loadProjectIssueOrchestrations("tenant-1");
+      expect(next?.failureRetryCount).toBe(0);
+      expect(await store.loadRun(next!.currentRunId!)).toMatchObject({
+        attempt: 1,
+        status: "running",
+        recovery: { runId: run.runId, dirtyFiles: ["partial.txt"] },
+      });
+    }
+  );
+
   it("terminates surviving descendants without forgiving the leader failure", async () => {
     let alive = true;
     const { service, store, spawnImpl, killImpl } = await createDueRetryFixture(
