@@ -67,7 +67,7 @@ export interface CommandService extends Pick<
     identity: AgentSessionCredential,
     request: ResultRequest
   ): Promise<Acknowledgment>;
-  recover(): void;
+  recover(environmentId?: UUID): void;
   transferOwnership(
     identity: AgentSessionCredential,
     commandId: UUID
@@ -211,13 +211,14 @@ export function createCommandService(
     }
     return command;
   }
-  function recover() {
-    for (const row of db
-      .prepare(
-        "SELECT * FROM lifecycle_commands WHERE state IN ('accepted','executing')"
-      )
-      .all())
-      expire(record(row));
+  function recover(environmentId?: UUID) {
+    const active =
+      "SELECT * FROM lifecycle_commands WHERE state IN ('accepted','executing')";
+    const rows =
+      environmentId === undefined
+        ? db.prepare(active).all()
+        : db.prepare(`${active} AND environment_id=?`).all(environmentId);
+    for (const row of rows) expire(record(row));
   }
   function verify(identity: AgentSessionCredential) {
     parse(uuidSchema, identity.environmentId);
@@ -584,8 +585,8 @@ export function createCommandService(
         };
       });
     },
-    recover() {
-      store.transaction(recover);
+    recover(environmentId) {
+      store.transaction(() => recover(environmentId));
     },
     transferOwnership(identity, id) {
       return store.transaction(() => {

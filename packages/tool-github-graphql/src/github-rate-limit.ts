@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
-import { TrackerRateLimitError } from "@gh-symphony/core";
+import {
+  MAX_TRACKER_RATE_LIMIT_WAIT_MS,
+  TrackerRateLimitError,
+} from "@gh-symphony/core";
 
 const DEFAULT_SOFT_THRESHOLD = 100;
 const DEFAULT_HARD_THRESHOLD = 0;
 const DEFAULT_MAX_WAIT_MS = 60_000;
+// Bound deferred retries separately from the shorter inline wait budget.
+const MAX_RETRY_AFTER_MS = 60 * 60 * 1_000;
 const DEFAULT_RETRY_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_MS = 1_000;
 
@@ -119,7 +124,15 @@ export class GitHubGraphQLRateLimitPolicy {
         this.options.retryAttempts ?? DEFAULT_RETRY_ATTEMPTS;
       for (let retry = 0; retry < retryAttempts; retry += 1) {
         const result = await attempt();
-        this.states.set(tokenKey, result.rateLimits);
+        // An exhausted cache entry without a deadline would reject every future poll.
+        if (
+          result.rateLimits?.remaining === 0 &&
+          resolveResetAtMs(result.rateLimits) === null
+        ) {
+          this.states.delete(tokenKey);
+        } else {
+          this.states.set(tokenKey, result.rateLimits);
+        }
         if (result.ok || !result.rateLimited) {
           return result;
         }
@@ -360,7 +373,14 @@ function extractGitHubRateLimitHeaders(
   const limit = parseIntegerHeader(headers.get("x-ratelimit-limit"));
   const remaining = parseIntegerHeader(headers.get("x-ratelimit-remaining"));
   const used = parseIntegerHeader(headers.get("x-ratelimit-used"));
-  const reset = parseIntegerHeader(headers.get("x-ratelimit-reset"));
+  const seconds = parseIntegerHeader(headers.get("x-ratelimit-reset"));
+  const reset =
+    seconds !== null && Number.isFinite(new Date(seconds * 1000).getTime())
+      ? Math.min(
+          seconds,
+          Math.floor((Date.now() + MAX_TRACKER_RATE_LIMIT_WAIT_MS) / 1000)
+        )
+      : null;
   const resource = headers.get("x-ratelimit-resource");
 
   if (
@@ -416,11 +436,10 @@ export function parseGitHubRetryAfterMs(
     return null;
   }
   const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return seconds * 1_000;
-  }
-  const retryAtMs = Date.parse(value);
-  return Number.isFinite(retryAtMs) ? Math.max(0, retryAtMs - now) : null;
+  const delayMs =
+    seconds >= 0 ? seconds * 1_000 : Math.max(0, Date.parse(value) - now);
+  // Positive overflow also saturates at the cap.
+  return Number.isNaN(delayMs) ? null : Math.min(delayMs, MAX_RETRY_AFTER_MS);
 }
 
 function resolveResetAtMs(

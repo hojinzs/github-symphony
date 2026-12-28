@@ -6,8 +6,22 @@ import {
 import {
   resolveClaudePreflightAuthMode,
   shouldExposeLinearGraphQLTool,
+  selectWorkerWorkflow,
   resolveWorkerRuntimeRoute,
 } from "./runtime-routing.js";
+
+it.each([undefined, "", "removed", "constructor"])(
+  "rejects missing or unknown dispatch profile %s",
+  (profileId) => {
+    expect(() =>
+      selectWorkerWorkflow(DEFAULT_WORKFLOW_DEFINITION, profileId)
+    ).toThrow(
+      profileId
+        ? /Unknown runtime profile.*WORKFLOW.md/
+        : /Missing SYMPHONY_RUNTIME_PROFILE/
+    );
+  }
+);
 
 describe("resolveWorkerRuntimeRoute", () => {
   it("keeps legacy codex fallback on the Codex app-server route", () => {
