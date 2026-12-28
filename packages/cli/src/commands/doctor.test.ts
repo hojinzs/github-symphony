@@ -1802,6 +1802,60 @@ Prompt body`
     }
   );
 
+  it.each([false, true])(
+    "reads credentials beside the workflow before registration (named=%s)",
+    async (named) => {
+      const { repoDir, pathEnv } = await createWorkflowFixture();
+      const command = join(pathEnv, "fake-agent");
+      const profiles = named
+        ? `runtimes:
+  ship:
+    kind: custom
+    command: ${command}
+    auth:
+      env: [DOCTOR_SHIP_ID, DOCTOR_SHIP_KEY]
+`
+        : "";
+      await writeFile(
+        join(repoDir, "WORKFLOW.md"),
+        `---
+tracker:
+  kind: github-project
+runtime:
+  kind: custom
+  command: ${command}
+  auth:
+    env: DOCTOR_DEFAULT_KEY
+${profiles}---
+Prompt`
+      );
+      const keys = ["DOCTOR_DEFAULT_KEY", "DOCTOR_SHIP_ID", "DOCTOR_SHIP_KEY"];
+      await writeFile(
+        join(repoDir, ".env"),
+        keys.map((key) => `${key}=sentinel-${key}`).join("\n")
+      );
+      for (const key of keys) vi.stubEnv(key, undefined);
+      try {
+        const report = await withCwd(repoDir, () =>
+          runDoctorDiagnostics(
+            baseOptions(join(repoDir, "missing")),
+            [],
+            authDependencies({ pathEnv })
+          )
+        );
+        expect(report.ok).toBe(true);
+        expect(
+          report.checks
+            .filter((check) => check.id === "runtime_auth")
+            .map((check) => check.details?.profile)
+        ).toEqual(named ? ["default", "ship"] : ["default"]);
+        expect(JSON.stringify(report)).not.toContain("sentinel-");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
   it("keeps missing authentication fatal before project registration", async () => {
     const configDir = await mkdtemp(join(tmpdir(), "doctor-config-"));
     const { repoDir, pathEnv } = await createWorkflowFixture();
@@ -1822,7 +1876,11 @@ Prompt body`
       status: "fail",
       remediation: expect.stringContaining("gh auth login"),
     });
-    expect(report.checks.map((check) => check.id)).toEqual([
+    expect(
+      report.checks
+        .filter((check) => !check.details?.withheld)
+        .map((check) => check.id)
+    ).toEqual([
       "node_runtime",
       "git_installation",
       "gh_installation",

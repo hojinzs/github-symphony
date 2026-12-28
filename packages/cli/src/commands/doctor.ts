@@ -68,7 +68,10 @@ import {
 } from "../github/gh-auth.js";
 import type { GlobalOptions } from "../index.js";
 import { resolveRuntimeRoot } from "../orchestrator-runtime.js";
-import { resolveManagedProjectEnvironment } from "../managed-project-environment.js";
+import {
+  resolveManagedProjectEnvironment,
+  resolveWorkflowEnvironment,
+} from "../managed-project-environment.js";
 import {
   buildProviderDeprecationDiagnostics,
   buildPriorityConfigDiagnostics,
@@ -2052,7 +2055,7 @@ export async function runDoctorDiagnostics(
           resolvedProjectConfig.projectConfig,
           runtimeRoot
         )
-      : process.env;
+      : resolveWorkflowEnvironment(parsedArgs.projectDir ?? process.cwd());
   const workflow = await checkWorkflow(
     process.cwd(),
     deps,

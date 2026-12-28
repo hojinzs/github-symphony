@@ -319,13 +319,15 @@ named profiles, both `doctor` and `workflow validate` check every profile,
 including `default` and unused profiles. Look for `details.profile` in
 `doctor --json` checks or `workflow validate --json` under `checks.runtimes`.
 A missing prerequisite fails `doctor`. Workflow validation reports it as
-`warn` and exits successfully when the workflow itself is valid. Doctor uses
-the managed project environment. Validation reads `.env` beside the workflow.
+`warn` and exits successfully when the workflow itself is valid. Before registration, both
+commands read `.env` beside the workflow. After registration, `doctor` uses
+the managed project environment.
 Process variables take precedence except for `CODEX_HOME`, which uses the
 first nonblank value from the project file and then the shell. A key in the
 shell alone can pass diagnostics even if the worker never receives it.
-Relative executable paths resolve from
-the workflow directory. Single-runtime doctor output is unchanged.
+Relative executable paths resolve from the workflow directory. Even without
+named profiles, `doctor` checks a custom command and its credentials when
+`runtime.auth.env` is set. It lists withheld credentials by name only.
 
 Codex needs `OPENAI_API_KEY` or a local login in `CODEX_HOME/auth.json`
 (default `~/.codex/auth.json`). Bare Claude requires `ANTHROPIC_API_KEY`. Non-bare
