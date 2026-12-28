@@ -1600,9 +1600,24 @@ export class OrchestratorService {
     const activeRuns = allRuns.filter((run) =>
       isActiveRunRecordStatus(run.status)
     );
-    // A crash can separate retiring a retry (or recording a restart
-    // failure) from committing its successor or updating the queue.
     const activeIssues = new Set(activeRuns.map((run) => run.issueId));
+    // Older daemons persisted a claim before workspace preparation. A run
+    // saved before its queue update still takes precedence over that claim.
+    for (const record of issueRecords) {
+      if (
+        record.state === "claimed" &&
+        !record.currentRunId &&
+        !activeIssues.has(record.issueId)
+      ) {
+        issueRecords = releaseIssueOrchestration(
+          issueRecords,
+          record.issueId,
+          now
+        );
+      }
+    }
+    // A crash can separate cancellation, retry retirement or a failed
+    // restart from the corresponding queue update.
     const owners = new Map(
       issueRecords.map((record) => [record.currentRunId, record])
     );
@@ -1618,6 +1633,14 @@ export class OrchestratorService {
         run.status === "suppressed" &&
         (owner.state === "retry_queued" || owner.state === "running")
       ) {
+        if (run.runPhase === "canceled_by_reconciliation") {
+          issueRecords = await this.releaseRunIssueOrchestration(
+            issueRecords,
+            run,
+            now
+          );
+          continue;
+        }
         const state = this.legacyFailureRetrySuppressedState(run);
         const count = Number(
           run.lastError

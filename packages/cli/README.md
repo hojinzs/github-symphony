@@ -764,6 +764,10 @@ Older daemons omit `SYMPHONY_RUNTIME_PROFILE`, so new workers fail to start even
 for workflows without profiles. Check the installed version and start the daemons
 again as described in the [CLI migration note](#repository-command-migration).
 
+On restart, the daemon releases stale claims left during first-run preparation
+or cancellation, including claims from 3.0.3. Eligible issues can start again
+without manual queue edits. A surviving worker keeps its slot.
+
 If the daemon stops during a queued retry, the next start resumes eligible
 retries. Time offline before worker launch does not count toward execution
 time. An exhausted retry releases its slot and stays stopped until a
