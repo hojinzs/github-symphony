@@ -1633,7 +1633,15 @@ export class OrchestratorService {
         run.status === "suppressed" &&
         (owner.state === "retry_queued" || owner.state === "running")
       ) {
-        if (run.runPhase === "canceled_by_reconciliation") {
+        const state = this.legacyFailureRetrySuppressedState(run);
+        // releaseRetryingRun preserves the failed push diagnostic on cancellation.
+        if (
+          run.runPhase === "canceled_by_reconciliation" ||
+          (owner.state === "retry_queued" &&
+            run.runPhase === "failed" &&
+            isGitTransportFailure(run) &&
+            !state)
+        ) {
           issueRecords = await this.releaseRunIssueOrchestration(
             issueRecords,
             run,
@@ -1641,7 +1649,6 @@ export class OrchestratorService {
           );
           continue;
         }
-        const state = this.legacyFailureRetrySuppressedState(run);
         const count = Number(
           run.lastError
             ?.split(

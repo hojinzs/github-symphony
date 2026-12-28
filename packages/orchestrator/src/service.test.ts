@@ -13039,9 +13039,13 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     return { ...fixture, killImpl, queued, retryIssue };
   }
 
-  it.each(["running", "retry_queued"] as const)(
-    "releases a split cancellation from %s before redispatch",
-    async (state) => {
+  it.each([
+    ["running", "canceled_by_reconciliation"],
+    ["retry_queued", "canceled_by_reconciliation"],
+    ["retry_queued", "failed"],
+  ] as const)(
+    "releases a split cancellation from %s (%s) before redispatch",
+    async (state, runPhase) => {
       const { store, service, queued, spawnImpl, fetchImpl } =
         await createDueRetryFixture();
       const [owner] = await store.loadProjectIssueOrchestrations("tenant-1");
@@ -13056,7 +13060,11 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       await store.saveRun({
         ...queued,
         status: "suppressed",
-        runPhase: "canceled_by_reconciliation",
+        runPhase,
+        lastError:
+          runPhase === "failed"
+            ? "git_transport_failed: push"
+            : queued.lastError,
         nextRetryAt: null,
         processId: null,
         completedAt: queued.updatedAt,

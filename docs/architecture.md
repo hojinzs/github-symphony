@@ -272,8 +272,10 @@ the tracker adapter:
   follows the repository-local persistence divergence documented below.
 - Before counting slots, reconciliation releases legacy `claimed` entries
   without a run ID and finishes queue release for a matching suppressed run
-  marked `canceled_by_reconciliation`. An active run for the issue takes
-  precedence in both cases. Normal tracker eligibility gates redispatch.
+  marked `canceled_by_reconciliation`. A canceled retry after a failed push
+  retains phase `failed` and the `git_transport_failed` diagnostic. Recovery
+  releases that retry unless the failure budget was exhausted. Active runs
+  take precedence, and normal tracker eligibility gates redispatch.
 - During graceful shutdown the orchestrator reserves the same attempt for
   workers it signals. The reservation retains the process ID until the worker
   group exits. Reconciliation runs `after_run` first so the final push includes
