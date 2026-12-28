@@ -42,6 +42,7 @@ import { CodexRuntimeAdapter } from "@gh-symphony/runtime-codex";
 import { createWorkflowRuntimeAdapter } from "./runtime-factory.js";
 import { OrchestratorFsStore } from "./fs-store.js";
 import * as coreModule from "@gh-symphony/core";
+import { synchronizeAssignedBranch } from "@gh-symphony/worker/git-transport";
 import * as gitModule from "./git.js";
 import { getProcessStartIdentity } from "./lock.js";
 import {
@@ -3254,7 +3255,7 @@ Retry hook validation.
     );
   });
 
-  it("classifies incomplete dirty turns and redispatches with recovery context", async () => {
+  async function createIncompleteDirtyTurn() {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-incomplete-dirty-recovery-")
@@ -3372,19 +3373,105 @@ Retry hook validation.
       unref: vi.fn(),
     });
     let currentTime = new Date("2026-03-08T00:05:00.000Z");
+    const writeStderr = vi.fn();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        createTrackerResponseWithState(repository, "In Review")
+      )
+      .mockResolvedValue(createTrackerResponseWithState(repository, "Todo"));
     const service = new OrchestratorService(store, projectConfig, {
-      fetchImpl: vi
-        .fn()
-        .mockResolvedValueOnce(
-          createTrackerResponseWithState(repository, "In Review")
-        )
-        .mockResolvedValue(createTrackerResponseWithState(repository, "Todo")),
+      fetchImpl,
+      stderr: { write: writeStderr },
       spawnImpl: spawnImpl as never,
       isProcessRunning: (pid) => pid === 4410,
       sendSignal: vi.fn(),
       now: () => currentTime,
     });
 
+    return {
+      service,
+      store,
+      repository,
+      repositoryDirectory,
+      workspaceKey,
+      projectConfig,
+      expectedDirtyFiles,
+      spawnImpl,
+      fetchImpl,
+      writeStderr,
+      advance: () => {
+        currentTime = new Date("2026-03-08T00:06:00.000Z");
+      },
+    };
+  }
+
+  it("dispatches another issue despite an unreadable suppressed recovery checkout", async () => {
+    const {
+      service,
+      store,
+      repository,
+      repositoryDirectory,
+      fetchImpl,
+      writeStderr,
+      advance,
+    } = await createIncompleteDirtyTurn();
+    await service.runOnce();
+    const suppressed = await store.loadRun("run-incomplete", "tenant-1");
+    expect(suppressed?.recovery?.dirtyFiles).toContain("partial.txt");
+    await writeFile(join(repositoryDirectory, ".git", "HEAD"), "broken");
+    fetchImpl.mockResolvedValue(
+      createTrackerResponseWithItems(repository, [
+        { id: "issue-1", identifier: "acme/platform#1", state: "Todo" },
+        { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+      ])
+    );
+    advance();
+    expect((await service.runOnce()).lastError).toBeNull();
+    expect(writeStderr).toHaveBeenCalledWith(
+      expect.stringContaining("acme/platform#1 dirty-status=unknown")
+    );
+    expect(
+      (await store.loadAllRuns())
+        .filter((run) => run.status === "running")
+        .map((run) => run.issueId)
+    ).toEqual(["issue-2"]);
+    await access(join(repositoryDirectory, "partial.txt"));
+  });
+
+  it("skips an unreadable retained checkout when collecting warnings", async () => {
+    const {
+      service,
+      store,
+      repositoryDirectory,
+      workspaceKey,
+      projectConfig,
+      writeStderr,
+    } = await createIncompleteDirtyTurn();
+    const workspace = (await store.loadIssueWorkspace(
+      "tenant-1",
+      workspaceKey
+    ))!;
+    await writeFile(join(repositoryDirectory, ".git", "HEAD"), "broken");
+    await expect(
+      service["resolveRetainedWorkspaceWarnings"](projectConfig, [
+        { ...workspace, workspacePath: workspace.workspacePath + "-recovery" },
+      ])
+    ).resolves.toEqual([]);
+    expect(writeStderr).toHaveBeenCalledWith(
+      expect.stringContaining("acme/platform#1 dirty-status=unknown")
+    );
+  });
+
+  it("classifies incomplete dirty turns and redispatches with recovery context", async () => {
+    const {
+      service,
+      store,
+      repositoryDirectory,
+      expectedDirtyFiles,
+      spawnImpl,
+      advance,
+    } = await createIncompleteDirtyTurn();
     const suppressed = await service.runOnce();
     const suppressedRun = await store.loadRun("run-incomplete", "tenant-1");
     expect(suppressed.summary.suppressed).toBe(1);
@@ -3410,7 +3497,7 @@ Retry hook validation.
       suggestedCommand: `cd '${repositoryDirectory}' && git status --short && git diff`,
     });
 
-    currentTime = new Date("2026-03-08T00:06:00.000Z");
+    advance();
     const redispatched = await service.runOnce();
     const runs = await store.loadAllRuns();
     const recoveryRun = runs.find((run) => run.runId !== "run-incomplete");
@@ -12272,6 +12359,180 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
     };
   }
 
+  async function createInterruptedWorkerFixture(
+    lastError: string | null,
+    legacy = false
+  ) {
+    const { service, store, projectConfig, spawnImpl, fetchImpl } =
+      await createSuccessfulFinalizationFixture("Done", { processId: 4205 });
+    const run = (await store.loadRun("run-1"))!;
+    const workspaceKey = deriveIssueWorkspaceKey(
+      { adapter: "github-project", issueSubjectId: run.issueId },
+      run.issueIdentifier
+    );
+    const workspacePath = resolveIssueWorkspaceDirectory(
+      store.projectDir(run.projectId),
+      workspaceKey
+    );
+    const repositoryPath = join(workspacePath, "repository");
+    await mkdir(repositoryPath, { recursive: true });
+    await store.saveIssueWorkspace({
+      workspaceKey,
+      projectId: run.projectId,
+      adapter: "github-project",
+      issueSubjectId: run.issueId,
+      issueIdentifier: run.issueIdentifier,
+      workspacePath,
+      repositoryPath,
+      status: "active",
+      createdAt: run.createdAt,
+      updatedAt: run.updatedAt,
+      lastError,
+    });
+    await store.saveRun({
+      ...run,
+      issueWorkspaceKey: workspaceKey,
+      issueState: "Done",
+      trackerProgressConfirmedState: "Done",
+      runPhase: "streaming_turn",
+    });
+    const beat = (gitSyncSucceeded: boolean, gitSyncHead?: string) =>
+      service["applyWorkerChannelEvent"](run.runId, {
+        type: "heartbeat",
+        issueId: run.issueId,
+        lastEventAt: run.updatedAt,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        rateLimits: null,
+        sessionInfo: null,
+        executionPhase: null,
+        runPhase: gitSyncSucceeded || legacy ? "succeeded" : "finishing",
+        gitSyncSucceeded,
+        gitSyncHead,
+        lastError: null,
+      });
+    const adapter = trackerAdapters.resolveTrackerAdapter(
+      projectConfig.tracker
+    );
+    vi.mocked(trackerAdapters.resolveTrackerAdapter).mockReturnValue({
+      ...adapter,
+      listIssuesByStates: vi.fn().mockResolvedValue([
+        {
+          id: run.issueId,
+          identifier: run.issueIdentifier,
+          state: "Done",
+          tracker: { adapter: "github-project" },
+          repository: run.repository,
+        },
+      ]),
+    });
+    const restart = (writeStderr = vi.fn()) =>
+      new OrchestratorService(store, projectConfig, {
+        spawnImpl: spawnImpl as never,
+        fetchImpl: fetchImpl as typeof fetch,
+        isProcessRunning: () => false,
+        stderr: { write: writeStderr },
+        now: () => new Date(run.updatedAt),
+      });
+    return {
+      store,
+      run,
+      repositoryPath,
+      workspaceKey,
+      restart,
+      beat,
+      spawnImpl,
+      fetchImpl,
+    };
+  }
+
+  it.each(["commit", "dirty", "clean", "invalid"] as const)(
+    "checks the checkout after losing a streaming worker (%s)",
+    async (scenario) => {
+      const {
+        store,
+        run,
+        repositoryPath,
+        restart,
+        beat,
+        spawnImpl,
+        fetchImpl,
+      } = await createInterruptedWorkerFixture(null);
+      const git = (...args: string[]) =>
+        gitModule.runGitCommandCapture(["-C", repositoryPath, ...args]);
+      const commit = () =>
+        git(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.org",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "work"
+        );
+      await git("init", "-b", "main");
+      await commit();
+      await git("update-ref", "refs/remotes/origin/main", "HEAD");
+      if (scenario === "commit") await commit();
+      if (scenario === "dirty")
+        await writeFile(join(repositoryPath, "new"), "work");
+      if (scenario === "invalid")
+        await writeFile(join(repositoryPath, ".git", "HEAD"), "bad");
+      const writeStderr = vi.fn();
+      const restarted = restart(writeStderr);
+      await restarted["performStartupCleanup"]();
+      if (scenario !== "clean") {
+        const reason =
+          scenario === "commit"
+            ? "git_unpublished_commits"
+            : scenario === "dirty"
+              ? "git_unpublished_worktree"
+              : "git_inspection_failed";
+        expect(writeStderr).toHaveBeenCalledWith(
+          expect.stringContaining("reason=" + reason)
+        );
+        await access(repositoryPath);
+        if (scenario === "invalid") {
+          fetchImpl.mockResolvedValue(
+            createTrackerResponseWithItems(run.repository!, [
+              { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+            ])
+          );
+          await restarted.runOnce();
+          expect(spawnImpl).toHaveBeenCalledOnce();
+          expect(
+            await store.loadProjectIssueOrchestrations(run.projectId)
+          ).toContainEqual(
+            expect.objectContaining({ issueId: "issue-2", state: "running" })
+          );
+          await access(repositoryPath);
+        }
+        if (scenario !== "commit") return;
+        const head = await git("rev-parse", "HEAD");
+        await restarted.runOnce();
+        await restarted["performStartupCleanup"]();
+        expect(await git("rev-parse", "HEAD")).toBe(head);
+        // A reopened run confirms publication without updating origin in the checkout.
+        await store.saveRun({ ...run, status: "running", issueState: "Ready" });
+        const remoteUrl = join(store.projectDir(run.projectId), "origin.git");
+        await git("init", "--bare", remoteUrl);
+        const result = await synchronizeAssignedBranch({
+          cwd: repositoryPath,
+          assignedBranch: "main",
+          remoteUrl,
+        });
+        expect(await git("-C", remoteUrl, "rev-parse", "refs/heads/main")).toBe(
+          head
+        );
+        await beat(true, result.head);
+        await restarted["performStartupCleanup"]();
+      }
+      await expect(access(repositoryPath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+  );
+
   it.each([
     ["first run", null, false],
     ["reopened run", "git_transport_failed: offline", false],
@@ -12280,55 +12541,11 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
   ] as const)(
     "recovers a final push heartbeat after restart (%s)",
     async (_case, lastError, synced) => {
-      const { service, store, projectConfig } =
-        await createSuccessfulFinalizationFixture("Done", { processId: 4205 });
-      const run = (await store.loadRun("run-1"))!;
-      const workspaceKey = deriveIssueWorkspaceKey(
-        { adapter: "github-project", issueSubjectId: run.issueId },
-        run.issueIdentifier
-      );
-      const workspacePath = resolveIssueWorkspaceDirectory(
-        store.projectDir(run.projectId),
-        workspaceKey
-      );
-      const repositoryPath = join(workspacePath, "repository");
-      await mkdir(repositoryPath, { recursive: true });
-      await store.saveIssueWorkspace({
-        workspaceKey,
-        projectId: run.projectId,
-        adapter: "github-project",
-        issueSubjectId: run.issueId,
-        issueIdentifier: run.issueIdentifier,
-        workspacePath,
-        repositoryPath,
-        status: "active",
-        createdAt: run.createdAt,
-        updatedAt: run.updatedAt,
-        lastError,
-      });
-      await store.saveRun({
-        ...run,
-        issueWorkspaceKey: workspaceKey,
-        issueState: "Done",
-        trackerProgressConfirmedState: "Done",
-        runPhase: "streaming_turn",
-      });
-      const beat = (gitSyncSucceeded: boolean) =>
-        service["applyWorkerChannelEvent"](run.runId, {
-          type: "heartbeat",
-          issueId: run.issueId,
-          lastEventAt: run.updatedAt,
-          tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          rateLimits: null,
-          sessionInfo: null,
-          executionPhase: null,
-          runPhase:
-            gitSyncSucceeded || _case === "legacy success phase"
-              ? "succeeded"
-              : "finishing",
-          gitSyncSucceeded,
-          lastError: null,
-        });
+      const { store, run, repositoryPath, workspaceKey, restart, beat } =
+        await createInterruptedWorkerFixture(
+          lastError,
+          _case === "legacy success phase"
+        );
       await beat(false);
       expect(
         await store.loadIssueWorkspace(run.projectId, workspaceKey)
@@ -12336,25 +12553,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       if (synced) await beat(true);
 
       // The daemon lost the worker's exit notification. Only disk state survives.
-      const adapter = trackerAdapters.resolveTrackerAdapter(
-        projectConfig.tracker
-      );
-      vi.mocked(trackerAdapters.resolveTrackerAdapter).mockReturnValue({
-        ...adapter,
-        listIssuesByStates: vi.fn().mockResolvedValue([
-          {
-            id: run.issueId,
-            identifier: run.issueIdentifier,
-            state: "Done",
-            tracker: { adapter: "github-project" },
-            repository: run.repository,
-          },
-        ]),
-      });
-      const restarted = new OrchestratorService(store, projectConfig, {
-        isProcessRunning: () => false,
-        now: () => new Date(run.updatedAt),
-      });
+      const restarted = restart();
       await restarted["performStartupCleanup"]();
       if (synced) {
         await expect(access(repositoryPath)).rejects.toMatchObject({
@@ -13146,10 +13345,15 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         "#!/bin/sh\ngit add hooks/after_run.sh\ngit -c user.name=tester -c user.email=tester@example.com commit -m after-run\n",
         { mode: 0o755 }
       );
+      let publishedHead: string | undefined;
       let publishedSubject: string | undefined;
       const publishAssignedBranch = vi.fn(async () => {
         expect((await store.loadRun(run.runId))?.processId).toBe(4105);
         publishedSubject = execSync("git log -1 --format=%s", {
+          cwd: run.workingDirectory,
+          encoding: "utf8",
+        }).trim();
+        publishedHead = execSync("git rev-parse HEAD", {
           cwd: run.workingDirectory,
           encoding: "utf8",
         }).trim();
@@ -13158,7 +13362,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
           result: {
             branch: run.assignedBranch!,
             pushed: true,
-            head: "abc123",
+            head: publishedHead,
             unpublishedWorktreeChanges: null,
           },
         };
@@ -13178,6 +13382,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         await store.loadIssueWorkspace(run.projectId, owner!.workspaceKey)
       ).toMatchObject({
         gitSyncPending: false,
+        publishedHead,
         status: state === "Done" ? "removed" : "active",
       });
     }
