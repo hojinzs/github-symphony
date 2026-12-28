@@ -69,7 +69,8 @@ If the intent cannot be saved, the CLI warns and still attempts the stop.
 A graceful `project stop` preserves the current attempt and failure count for
 active issues. Workers that already failed still consume a retry.
 If a worker is still exiting, `project status` names the waiting issue. The
-worker keeps its workspace and runtime slot until its process group exits.
+worker keeps its workspace and concurrency slots until its process group exits,
+even after a stall timeout or when only the agent remains.
 A failed second start leaves a running project's exit history intact.
 
 ## Shared CLI command tree

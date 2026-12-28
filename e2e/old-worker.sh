@@ -9,6 +9,23 @@ export GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/tmp/issues.json
 cp /app/e2e/fixtures/happy-path.json /tmp/issues.json
 printf 'STUB_SCENARIO=stall\nSYMPHONY_ALLOW_WORKFLOW_HOOKS=1\n' >.env
 chmod 600 .env
+# The production runtime lacks procps. Hide it in this fixture too.
+mkdir /tmp/bin
+printf '#!/bin/sh\nexit 1\n' >/tmp/bin/ps
+chmod +x /tmp/bin/ps
+export PATH="/tmp/bin:$PATH"
+if [[ ${ORPHAN_AGENT:-0} == 1 ]]; then
+  cat >/tmp/worker.sh <<'WORKER'
+#!/bin/bash
+(
+  trap '' TERM
+  echo "$BASHPID" > /tmp/agent.pid
+  exec sleep 120
+) &
+wait
+WORKER
+  export SYMPHONY_WORKER_COMMAND="bash /tmp/worker.sh"
+fi
 cli=(node /app/packages/cli/dist/index.js --config /tmp/config project)
 "${cli[@]}" start > /tmp/daemon.log 2>&1 &
 daemon=$!
@@ -19,7 +36,18 @@ for _ in {1..60}; do
   sleep 0.2
 done
 [[ "$pid" =~ ^[1-9][0-9]*$ ]]
-kill -STOP "$pid"
+echo "reached: checking Linux worker identity without ps"
+jq -e '.processIdentity | startswith("linux:")' "$run"
+if [[ ${ORPHAN_AGENT:-0} == 1 ]]; then
+  for _ in {1..40}; do
+    [[ -s /tmp/agent.pid ]] && break
+    sleep 0.1
+  done
+  leader=$pid
+  pid=$(cat /tmp/agent.pid)
+else
+  kill -STOP "$pid"
+fi
 sed -i 's/"Ready"/"Review"/' /tmp/issues.json
 for _ in {1..40}; do
   if jq -e '.status == "suppressed"' "$run" >/dev/null; then break; fi
@@ -28,13 +56,17 @@ done
 jq -e '.status == "suppressed"' "$run"
 sed -i 's/"Review"/"Ready"/' /tmp/issues.json
 sleep 2
+if [[ ${ORPHAN_AGENT:-0} == 1 ]]; then
+  echo "reached: checking leader exit before group escalation"
+  if kill -0 "$leader" 2>/dev/null; then exit 1; fi
+fi
 kill -0 "$pid"
 echo "reached: old worker still alive after reactivation"
 test "$(find /tmp/config -name run.json | wc -l)" -eq 1
 "${cli[@]}" status | grep -F "test-owner/test-repo#1 is waiting for the old worker"
 for _ in {1..80}; do
   if ! kill -0 "$pid" 2>/dev/null && [[ $(find /tmp/config -name run.json | wc -l) -gt 1 ]]; then
-    echo "PASS: frozen worker exited and dispatch resumed"
+    echo "PASS: worker group exited and dispatch resumed"
     exit 0
   fi
   sleep 0.2

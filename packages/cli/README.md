@@ -511,9 +511,10 @@ Independent worker failures still count. A forced stop skips graceful shutdown.
 
 When an issue becomes active again or the daemon restarts, `project status`
 shows the issue and PID of any old worker still exiting. Its workspace and
-runtime slot stay reserved. After ten seconds, the next poll sends SIGKILL
-to the worker group if the leader's start identity still matches and no other
-live daemon owns the run. If identity cannot be verified, the wait continues.
+concurrency slots stay reserved, including during stall recovery. After ten
+seconds, the next poll sends SIGKILL to the group if the leader still matches
+or the verified leader exited after SIGTERM and left children behind. A live
+foreign owner or an unverifiable live leader prevents escalation.
 
 `project stop` writes `lifecycle/stop-intent.json` before signaling and removes
 its own request if delivery fails. If storage is full or read-only, the CLI

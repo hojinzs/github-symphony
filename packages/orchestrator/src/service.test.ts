@@ -7134,11 +7134,14 @@ Prefer focused changes.
     );
   });
 
-  async function oldWorkerFixture() {
+  async function oldWorkerFixture(
+    concurrency = 3,
+    rawWorkflow = runtimeLimitWorkflow()
+  ) {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const root = await mkdtemp(join(tmpdir(), "old-worker-"));
     const repository = await createRepositoryFixture(root, "acme", "platform", {
-      rawWorkflow: runtimeLimitWorkflow(),
+      rawWorkflow,
     });
     const store = new OrchestratorFsStore(root);
     const config = createProjectConfig(root, repository);
@@ -7152,12 +7155,12 @@ Prefer focused changes.
     const spawnImpl = vi.fn().mockReturnValue({ pid: 4310, unref: vi.fn() });
     const killImpl = vi.fn();
     const clock = { now: Date.now(), alive: true };
-    const identity = vi.fn(() => "original");
+    const identity = vi.fn((): string | null => "original");
     const restart = (ownerToken = "1000:original") =>
       new OrchestratorService(store, config, {
         ownerToken,
         isOwnerProcessRunning: () => false,
-        concurrency: 3,
+        concurrency,
         fetchImpl: vi.fn(async () =>
           createTrackerResponseWithItems(repository, items)
         ),
@@ -7179,6 +7182,8 @@ Prefer focused changes.
     }
     return {
       service,
+      store,
+      run: run!,
       restart,
       items,
       issue,
@@ -7190,13 +7195,91 @@ Prefer focused changes.
     };
   }
 
+  it("holds a stalled worker through escalation before retrying", async () => {
+    const { service, restart, clock, spawnImpl, killImpl, store } =
+      await oldWorkerFixture();
+    clock.now += 310000;
+    const waiting = await service.runOnce();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGTERM");
+    expect(waiting.warnings).toContainEqual(
+      expect.stringContaining("waiting for the old worker")
+    );
+    clock.now += 10000;
+    await restart().runOnce();
+    expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    clock.alive = false;
+    await service.runOnce();
+    expect((await store.loadAllRuns())[0]?.processId).not.toBe(4310);
+  });
+
+  it("escalates a verified group after its leader exits and the daemon restarts", async () => {
+    const { service, restart, issue, identity, clock, killImpl } =
+      await oldWorkerFixture();
+    issue.state = "Review";
+    await service.runOnce();
+    identity.mockReturnValue(null);
+    clock.now += 10000;
+    const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    try {
+      await restart().recover();
+      expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it("reserves the global slot for a canceled worker across runtimes", async () => {
+    const { service, restart, issue, items, spawnImpl } =
+      await oldWorkerFixture(1);
+    issue.state = "Review";
+    await service.runOnce();
+    items.push({
+      id: "issue-2",
+      identifier: "acme/platform#2",
+      state: "In progress",
+    });
+    await restart().runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it("holds the previous state slot after cancellation", async () => {
+    const workflow = createReadyStateWorkflow().replace(
+      "agent:",
+      "agent:\n  max_concurrent_agents_by_state:\n    Ready: 1"
+    );
+    const { service, restart, issue, items, spawnImpl } =
+      await oldWorkerFixture(3, workflow);
+    issue.state = "Review";
+    await service.runOnce();
+    items.push({
+      id: "issue-2",
+      identifier: "acme/platform#2",
+      state: "Ready",
+    });
+    await restart().runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a superseded worker signalable until its group exits", async () => {
+    const { service, store, run, clock, killImpl } = await oldWorkerFixture();
+    await store.saveRun({ ...run, runId: "superseded", processId: 4311 });
+    await service.runOnce();
+    expect(killImpl).toHaveBeenCalledWith(4311, "SIGTERM");
+    clock.now += 10000;
+    await service.runOnce();
+    expect(killImpl).toHaveBeenCalledWith(4311, "SIGKILL");
+  });
+
   it("holds a reactivated issue until its old worker exits", async () => {
     const { service, restart, issue, clock, spawnImpl, killImpl } =
       await oldWorkerFixture();
     issue.state = "Review";
     await service.runOnce();
     expect(killImpl).toHaveBeenCalledWith(4310, "SIGTERM");
-    issue.state = "Ready";
+    issue.state = "In progress";
     const restarted = restart();
     const waiting = await restarted.runOnce();
     expect(spawnImpl).toHaveBeenCalledOnce();
@@ -14916,7 +14999,10 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         lastEventAt: null,
       });
 
-      const killImpl = vi.fn();
+      let alive = true;
+      const killImpl = vi.fn(() => {
+        alive = false;
+      });
       const publishAssignedBranch = vi.fn().mockResolvedValue({
         ok: true,
         result: {
@@ -14938,7 +15024,7 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         }) as never,
         killImpl,
         publishAssignedBranch,
-        isProcessRunning: (pid) => pid === 4111,
+        isProcessRunning: (pid) => alive && pid === 4111,
         now: () => currentTime,
       });
 

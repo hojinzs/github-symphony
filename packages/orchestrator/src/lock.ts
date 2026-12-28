@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -422,6 +422,20 @@ export function getProcessIdentity(pid: number): string | null {
 
   const identity = result.stdout.trim().replace(/\s+/g, " ");
   return identity.length > 0 ? identity : null;
+}
+
+/** Linux start ticks are independent of ps availability and locale. */
+export function getLinuxProcessStartIdentity(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // comm (field 2) may contain spaces and parentheses. Field 22 is starttime.
+    const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    if (!ticks || !/^\d+$/.test(ticks)) return null;
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    return `linux:${boot}:${ticks}`;
+  } catch {
+    return null;
+  }
 }
 
 export function getProcessStartIdentity(pid: number): string | null {

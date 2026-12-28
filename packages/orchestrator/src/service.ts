@@ -120,6 +120,7 @@ import {
 import { offerBestEffort } from "./publication.js";
 import { OrchestratorFsStore } from "./fs-store.js";
 import {
+  getLinuxProcessStartIdentity,
   getProcessStartIdentity,
   isProcessRunning as isDirectProcessRunning,
 } from "./lock.js";
@@ -1499,7 +1500,9 @@ export class OrchestratorService {
           // a process we actually signalled, never an earlier failure.
           if (
             !this.activeWorkerPids.has(pid) ||
-            !this.sendSignal(pid, "SIGTERM")
+            !(run
+              ? this.requestWorkerStop(run)
+              : this.sendSignal(pid, "SIGTERM"))
           )
             continue;
           if (
@@ -1985,6 +1988,12 @@ export class OrchestratorService {
 
         const updatedRun: OrchestratorRunRecord = {
           ...run,
+          slotState: matchesWorkflowState(
+            currentIssue.state,
+            workflowResolution.workflow.tracker.activeStates
+          )
+            ? currentIssue.state
+            : (run.slotState ?? run.issueState),
           issueState: currentIssue.state,
           issueUpdatedAt: currentIssue.updatedAt ?? run.issueUpdatedAt,
           updatedAt: now.toISOString(),
@@ -2043,7 +2052,7 @@ export class OrchestratorService {
       this.rememberTrackerRateLimits(tenant.projectId, trackerRateLimits);
       const concurrency = await this.getProjectConcurrency(tenant);
       const retiredWorkers = stoppingWorkers.filter(
-        (run) => run.status !== "retrying"
+        (run) => !isActiveRunRecordStatus(run.status)
       );
       const currentlyActive =
         issueRecords.filter(claimsGlobalSlot).length + retiredWorkers.length;
@@ -2098,7 +2107,7 @@ export class OrchestratorService {
       const activeByState = new Map<string, number>();
       const occupiedRuns = [...syncedActiveRuns, ...retiredWorkers];
       for (const run of occupiedRuns) {
-        const state = normalizeWorkflowState(run.issueState);
+        const state = normalizeWorkflowState(run.slotState ?? run.issueState);
         const count = activeByState.get(state) ?? 0;
         activeByState.set(state, count + 1);
       }
@@ -2865,7 +2874,10 @@ export class OrchestratorService {
           )),
           ...dispatchWarnings,
           ...allTenantRuns
-            .filter((run) => run.status !== "running" && run.processId)
+            .filter(
+              (run) =>
+                (run.status !== "running" || run.workerStop) && run.processId
+            )
             .map(
               (run) =>
                 `${run.issueIdentifier} is waiting for the old worker (PID ${run.processId}) to exit.`
@@ -4488,7 +4500,7 @@ export class OrchestratorService {
       const supersededRun: OrchestratorRunRecord = {
         ...run,
         status: "failed",
-        processId: null,
+        processId: this.isRunProcessRunning(run) ? run.processId : null,
         completedAt: now.toISOString(),
         updatedAt: now.toISOString(),
         nextRetryAt: null,
@@ -4496,6 +4508,7 @@ export class OrchestratorService {
         lastError: `worker_lease_lost: run_not_current; superseded by current run ${issueRecord.currentRunId}.`,
       };
       await this.saveLifecycleRun(supersededRun);
+      if (supersededRun.processId) stoppingWorkers.push(supersededRun);
       await this.store.appendRunEvent(run.runId, {
         at: now.toISOString(),
         event: "run-suppressed",
@@ -4567,8 +4580,15 @@ export class OrchestratorService {
           return { issueRecords, recovered: false };
         }
         await this.publishAssignedBranchForRun(run);
-        await this.signalRunProcess(run, "SIGTERM");
-        // Fall through: treat as a normal exit and retry.
+        if ((await this.signalRunProcess(run, "SIGTERM")) === "protected") {
+          return { issueRecords, recovered: false };
+        }
+        // Keep normal failure accounting, but only after the group is gone.
+        if (this.isRunProcessRunning(run)) {
+          await this.saveLifecycleRun(run);
+          stoppingWorkers.push(run);
+          return { issueRecords, recovered: false };
+        }
       } else {
         const runningRecord: OrchestratorRunRecord = {
           ...run,
@@ -4807,7 +4827,7 @@ export class OrchestratorService {
           run,
           issueRecords,
           now,
-          stoppingWorkers.length
+          stoppingWorkers.filter((old) => old.status !== "running").length
         ))
       ) {
         return this.requeueRetryingRun(
@@ -7307,7 +7327,19 @@ export class OrchestratorService {
     }
   }
 
-  private resolveProcessIdentity(processId: number): string | null {
+  private resolveProcessIdentity(
+    processId: number,
+    expected?: string
+  ): string | null {
+    // Keep checking existing ps identities in their original format.
+    if (
+      !this.dependencies.getProcessStartIdentity &&
+      process.platform === "linux" &&
+      (expected === undefined || expected.startsWith("linux:"))
+    ) {
+      const identity = getLinuxProcessStartIdentity(processId);
+      if (identity || expected) return identity;
+    }
     return (
       this.dependencies.getProcessStartIdentity ?? getProcessStartIdentity
     )(processId);
@@ -7320,7 +7352,10 @@ export class OrchestratorService {
     if (!run.processIdentity) {
       return true;
     }
-    const liveLeaderIdentity = this.resolveProcessIdentity(run.processId);
+    const liveLeaderIdentity = this.resolveProcessIdentity(
+      run.processId,
+      run.processIdentity
+    );
     if (liveLeaderIdentity === null) {
       // isProcessRunning also checks the detached process group. A wrapper leader
       // may exit while its worker child remains alive, so a missing leader must
@@ -7347,7 +7382,10 @@ export class OrchestratorService {
     if (!run.ownerProcessIdentity) {
       return true;
     }
-    const liveOwnerIdentity = this.resolveProcessIdentity(ownerPid);
+    const liveOwnerIdentity = this.resolveProcessIdentity(
+      ownerPid,
+      run.ownerProcessIdentity
+    );
     return (
       liveOwnerIdentity === null ||
       liveOwnerIdentity === run.ownerProcessIdentity
@@ -7390,7 +7428,7 @@ export class OrchestratorService {
     const stoppingWorkers: OrchestratorRunRecord[] = [];
     for (const run of allRuns) {
       if (!run.processId) continue;
-      if (run.status === "running") {
+      if (run.status === "running" && !run.workerStop) {
         // A forced daemon stop can precede the shutdown reservation. Only
         // take over a known foreign run after verifying its owner is gone.
         if (
@@ -7411,7 +7449,7 @@ export class OrchestratorService {
       }
       if (!this.isRunProcessRunning(run)) {
         // Stopped retries need the normal hook/publication path below.
-        if (run.status !== "retrying") {
+        if (!isActiveRunRecordStatus(run.status)) {
           run.processId = null;
           await this.saveLifecycleRun(run);
         }
@@ -7421,7 +7459,8 @@ export class OrchestratorService {
       // Shutdown persists nextRetryAt when it sends TERM. Tracker refreshes
       // can change updatedAt, so never use it to slide that deadline.
       const stoppedAt = parseTimestampMs(
-        run.status === "retrying" ? run.nextRetryAt : run.completedAt
+        run.workerStop?.requestedAt ??
+          (run.status === "retrying" ? run.nextRetryAt : run.completedAt)
       );
       if (
         stoppedAt !== null &&
@@ -7433,21 +7472,48 @@ export class OrchestratorService {
     return stoppingWorkers;
   }
 
+  private requestWorkerStop(
+    run: OrchestratorRunRecord,
+    requireIdentity = false
+  ): boolean {
+    const pid = run.processId;
+    if (!pid) return false;
+    const identity =
+      run.processIdentity &&
+      this.resolveProcessIdentity(pid, run.processIdentity);
+    if (identity && identity !== run.processIdentity) return false;
+    if (requireIdentity && !identity) return false;
+    if (!this.sendSignal(pid, "SIGTERM")) return false;
+    run.workerStop ??= {
+      requestedAt: this.now().toISOString(),
+      verified: !!identity,
+    };
+    return true;
+  }
+
   private signalVerifiedWorker(
     run: OrchestratorRunRecord,
     signal: "SIGTERM" | "SIGKILL"
   ): boolean {
-    // A live process group alone cannot prove the leader PID wasn't reused.
+    const pid = run.processId;
     if (
-      run.processId &&
-      run.processIdentity &&
-      !this.isRunProtectedByLiveOwner(run) &&
-      this.isProcessRunning(run.processId) &&
-      this.resolveProcessIdentity(run.processId) === run.processIdentity
-    ) {
-      return this.sendSignal(run.processId, signal);
-    }
-    return false;
+      !pid ||
+      !run.processIdentity ||
+      this.isRunProtectedByLiveOwner(run) ||
+      !this.isProcessRunning(pid)
+    )
+      return false;
+    if (signal === "SIGTERM") return this.requestWorkerStop(run, true);
+    const identity = this.resolveProcessIdentity(pid, run.processIdentity);
+    // Loss of ps access is not proof of exit. Only a verified TERM and an
+    // absent leader allow escalation to its surviving detached group.
+    if (
+      identity === null
+        ? !run.workerStop?.verified || isDirectProcessRunning(pid)
+        : identity !== run.processIdentity
+    )
+      return false;
+    return this.sendSignal(pid, signal);
   }
 
   private async signalRunProcess(
@@ -7461,7 +7527,8 @@ export class OrchestratorService {
     if (!this.isRunProcessRunning(run)) {
       return "not-running";
     }
-    this.sendSignal(run.processId!, signal);
+    if (signal === "SIGTERM") this.requestWorkerStop(run);
+    else this.sendSignal(run.processId!, signal);
     this.retireWorkerPid(run.processId);
     return "signaled";
   }

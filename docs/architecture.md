@@ -285,9 +285,14 @@ the tracker adapter:
   The orchestrator keeps a surviving process ID on the run until group exit
   and counts it against dispatch and retry capacity. A replacement daemon
   asks a verified worker of a dead owner to stop and saves a shutdown retry.
-  The ten-second grace starts at the persisted shutdown retry time or
-  cancellation/completion time. Before SIGKILL, reconciliation checks group
-  liveness, owner protection and the leader’s recorded start identity.
+  Stall and supersession also retain a surviving group. Stall failure accounting
+  waits for exit. The last active state continues to count against its limit.
+  The ten-second grace starts at the saved SIGTERM request time, falling back
+  to shutdown retry or completion time for older records. Before SIGKILL,
+  reconciliation checks group liveness, owner protection and the leader’s
+  start identity. Linux uses boot ID and start ticks from procfs when available.
+  Existing ps records retain their format. If the leader has exited, escalation
+  requires a verified SIGTERM and a direct PID probe confirming its absence.
   Snapshot warnings expose the wait through `project status`. This uses the
   same local persistence extension and preserves Symphony’s single-worker rule.
 - Project workflow and polling policy load before tracker candidates are fetched. When workflow-hook execution is explicitly trusted, path-like `after_create` hooks resolve relative to the workflow source and are validated there; absolute hooks are also validated immediately. Relative run/remove hooks resolve from the populated issue workspace, so pre-start checks surface them as deferred and reconciliation validates them before a retained run restarts. A failure found by pre-dispatch or reconciliation validation is a project-level configuration fault rather than an issue retry; an initial workspace-relative hook execution can consume one retry because its populated path does not exist earlier. Without hook trust, enforcing validation is skipped because execution is a no-op, while `doctor` remains available as an advisory diagnostic. The scheduler then applies only the normalized `TrackedIssue.dispatchable` gate before loading issue-specific workflow or starting a worker. It does not encode provider assignment, repository-scope, label, or fork rules; each tracker adapter derives those rules and supplies an explainable `dispatchReason` with non-dispatchable candidates.
