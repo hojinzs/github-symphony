@@ -1558,13 +1558,37 @@ export class OrchestratorService {
     );
     for (const run of allRuns) {
       const owner = owners.get(run.runId);
-      if (
-        run.status !== "failed" ||
-        owner?.issueId !== run.issueId ||
-        activeIssues.has(run.issueId)
-      ) {
+      if (owner?.issueId !== run.issueId || activeIssues.has(run.issueId)) {
         continue;
       }
+      // Suppression commits before queue release. Recover the budget saved
+      // by formatMaxFailureRetrySuppression, even for non-retryable errors
+      // that consumed several remaining attempts in one step.
+      if (
+        run.status === "suppressed" &&
+        (owner.state === "retry_queued" || owner.state === "running")
+      ) {
+        const state = this.legacyFailureRetrySuppressedState(run);
+        const count = Number(
+          run.lastError
+            ?.split(
+              `Run suppressed: ${MAX_FAILURE_RETRIES_EXCEEDED_REASON}. failureRetryCount=`
+            )[1]
+            ?.split(".")[0]
+        );
+        if (state && Number.isSafeInteger(count) && count > 0) {
+          issueRecords = upsertIssueOrchestration(issueRecords, {
+            ...owner,
+            state: "released",
+            currentRunId: null,
+            retryEntry: null,
+            failureRetryCount: count,
+            failureRetrySuppressedState: state,
+            updatedAt: now.toISOString(),
+          });
+        }
+      }
+      if (run.status !== "failed") continue;
       // Before spawn the replacement owns the lease as running. Only a
       // failed launch in this phase can stand in for a queued reservation.
       const failedLaunch =
@@ -4053,7 +4077,7 @@ export class OrchestratorService {
       lastTurnSummary: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
-      startedAt: now.toISOString(),
+      startedAt: processId === null ? null : now.toISOString(),
       completedAt: null,
       lastError: null,
       nextRetryAt: null,
@@ -4390,6 +4414,15 @@ export class OrchestratorService {
       this.retireWorkerPid(run.processId);
     }
 
+    // Older dispatchers stamped preparation before spawning the worker.
+    if (
+      run.status === "running" &&
+      run.runPhase === "preparing_workspace" &&
+      !run.processId &&
+      run.startedAt
+    ) {
+      run = { ...run, startedAt: null };
+    }
     const workerInfo = await this.fetchWorkerRunInfo(run);
     let runWithTokens: OrchestratorRunRecord = {
       ...run,
