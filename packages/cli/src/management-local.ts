@@ -24,7 +24,10 @@ import {
 import { LIMITS } from "@gh-symphony/management-protocol";
 import { inspectExpectedStopTarget } from "./expected-stop.js";
 import { daemonPidPath, projectConfigDir } from "./config.js";
-import { resolveCanonicalRuntime } from "./local-project-runtime.js";
+import {
+  findCanonicalRuntimes,
+  resolveCanonicalRuntime,
+} from "./local-project-runtime.js";
 export { AgentRegistry } from "@gh-symphony/management-agent";
 export type {
   StopTarget,
@@ -319,18 +322,35 @@ export function createLocalReadAdapter(
   registry: AgentRegistry,
   configDir: string
 ): LocalReadAdapter {
-  return new LocalReadAdapter(registry, async (project) => {
-    const runtime = await resolveCanonicalRuntime(
-      configDir,
-      project.canonicalPath
-    );
-    if (!runtime) return null;
-    return {
-      projectDirectory: projectConfigDir(
-        await realpath(runtime.configDir),
-        runtime.runtimeProjectId
-      ),
-      runtimeProjectId: runtime.runtimeProjectId,
-    };
-  });
+  return new LocalReadAdapter(
+    registry,
+    async (project) => {
+      const runtime = await resolveCanonicalRuntime(
+        configDir,
+        project.canonicalPath
+      );
+      if (!runtime) return null;
+      return {
+        projectDirectory: projectConfigDir(
+          await realpath(runtime.configDir),
+          runtime.runtimeProjectId
+        ),
+        runtimeProjectId: runtime.runtimeProjectId,
+      };
+    },
+    async (project) => {
+      const matches = await findCanonicalRuntimes(
+        configDir,
+        project.canonicalPath
+      );
+      return Promise.all(
+        matches.map(async (runtime) =>
+          projectConfigDir(
+            await realpath(runtime.configDir),
+            runtime.runtimeProjectId
+          )
+        )
+      );
+    }
+  );
 }

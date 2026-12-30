@@ -1496,9 +1496,9 @@ a project registration does not stop its existing orchestrator. Keep backups
 private because the registry contains the environment-scoped credential.
 
 Opening a v1 registry migrates it in place to v2 with supervision disabled
-(`desired: unset`). Back up the private file before upgrading if you need to
-restore it for a v1 agent. The registry keeps the latest 256 accepted local
-intents across projects. Older agents can leave stops without a command ID
+(`desired: unset`). Migration creates no backup. Manually copy the private file
+before upgrading if you need to restore it for a v1 agent. The registry keeps
+the latest 256 accepted local intents across projects. Older agents can leave stops without a command ID
 marked `local-cli`. These are honored as local stops to avoid unintended restarts.
 
 The bundled `@gh-symphony/cli/management-local` factory accepts trusted local

@@ -168,7 +168,8 @@ export class AgentRegistry {
     id: string,
     desired: ProjectSupervision["desired"],
     by: ProjectSupervision["desiredSetBy"],
-    at = new Date().toISOString()
+    at = new Date().toISOString(),
+    requestedAt = at
   ): Promise<void> {
     await this.update((state) => {
       const project = state.projects.find((p) => p.localProjectId === id);
@@ -180,9 +181,15 @@ export class AgentRegistry {
       )
         return state;
       const delta = Date.parse(at) - Date.parse(current.desiredSetAt);
+      // A future running decision cannot safely override a confirmed local stop.
+      const clockRollback =
+        by === "local-cli" &&
+        desired === "stopped" &&
+        current.desired === "running" &&
+        Date.parse(current.desiredSetAt) > Date.now();
       // A stop wins an equal-time local start. Replays never refresh the clock.
       if (
-        delta < 0 ||
+        (delta < 0 && !clockRollback) ||
         (delta === 0 &&
           by === "local-cli" &&
           !(
@@ -207,7 +214,7 @@ export class AgentRegistry {
               localProjectId: id,
               origin: by,
               operation: desired === "running" ? "start" : "stop",
-              requestedAt: at,
+              requestedAt,
             })
           : state.localIntents;
       return { ...state, projects, localIntents };

@@ -624,9 +624,9 @@ native systemd/launchd isolation or preservation of actual managed processes.
 
 ### Local intent observation (SL05)
 
-| Scenario                   | Unit coverage                                                                                           | Docker procedure                                                                                                                                                                                                                 |
-| -------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Offline local stop (#1069) | `intent.test.ts` and `registry.test.ts` cover startup, watch, polling, migration and concurrent writes. | After the Compose build run `docker run --rm --network none -i "$SYMPHONY_E2E_IMAGE" node --input-type=module < e2e/agent-local-intent.mjs`. Expect REACHED and PASS. Changing the fixture origin to agent must fail at REACHED. |
+| Scenario                                        | Unit coverage                                                                                           | Docker procedure                                                                                                                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Offline alias stop and live alias start (#1069) | `intent.test.ts` and `registry.test.ts` cover startup, watch, polling, migration and concurrent writes. | After the Compose build run `docker run --rm --network none -i "$SYMPHONY_E2E_IMAGE" node --input-type=module < e2e/agent-local-intent.mjs`. Expect REACHED and PASS for the two-cache stop and alias watch. Changing the fixture origin to agent must fail at REACHED. |
 
 ### Local management adapter contract cases (C03)
 

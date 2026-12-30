@@ -34,6 +34,12 @@ export type LocalReadRuntimeResolver = (
   project: RegisteredProject
 ) => Promise<LocalReadRuntime | null>;
 
+interface LifecycleEvent {
+  desired: "running" | "stopped" | "uncertain";
+  at: string;
+  requestedAt?: string;
+}
+
 interface Cursor {
   scope: string;
   generation: string;
@@ -51,7 +57,13 @@ export class LocalReadAdapter {
   private readonly cursorKey = randomBytes(32);
   constructor(
     private readonly registry: AgentRegistry,
-    private readonly resolveRuntime: LocalReadRuntimeResolver
+    private readonly resolveRuntime: LocalReadRuntimeResolver,
+    private readonly lifecycleRoots: (
+      project: RegisteredProject
+    ) => Promise<string[]> = async (project) => {
+      const runtime = await resolveRuntime(project);
+      return runtime ? [runtime.projectDirectory] : [];
+    }
   ) {}
 
   /** Run independently of the network session, including during reconnects. */
@@ -100,30 +112,58 @@ export class LocalReadAdapter {
     const watched = new Set<string>();
     for (const { localProjectId, supervision } of this.registry.list()) {
       if (supervision.desired === "unset") continue;
-      let directory: string;
+      let roots: string[];
       try {
         const project = await this.registry.resolveManaged(localProjectId);
-        const runtime = await this.resolveRuntime(project);
-        if (!runtime) continue;
-        const root = resolve(runtime.projectDirectory);
-        directory = await this.directory(root, join(root, "lifecycle"));
+        roots = await this.lifecycleRoots(project);
       } catch {
         continue;
       }
-      watched.add(directory);
-      if (!watchers.has(directory)) {
+      // Pick one winner before writing. An older alias must never produce a
+      // transient desired state or a spurious journal entry during startup.
+      let latest: LifecycleEvent | undefined;
+      const priority = { running: 0, uncertain: 1, stopped: 2 };
+      for (const root of roots) {
+        let directory: string;
         try {
-          const watcher = watch(directory, { persistent: false }, trigger);
-          watchers.set(directory, watcher);
-          watcher.on("error", () => {
-            watcher.close();
-            watchers.delete(directory);
-          });
+          directory = await this.directory(
+            resolve(root),
+            resolve(root, "lifecycle")
+          );
         } catch {
-          /* Polling remains available when watch limits are exhausted. */
+          continue;
         }
+        watched.add(directory);
+        if (!watchers.has(directory)) {
+          try {
+            const watcher = watch(directory, { persistent: false }, trigger);
+            watchers.set(directory, watcher);
+            watcher.on("error", () => {
+              watcher.close();
+              watchers.delete(directory);
+            });
+          } catch {
+            /* Polling remains available when watch limits are exhausted. */
+          }
+        }
+        const event = await this.lifecycleEvent(directory);
+        if (!event) continue;
+        const delta = latest ? Date.parse(event.at) - Date.parse(latest.at) : 0;
+        if (
+          !latest ||
+          delta > 0 ||
+          (delta === 0 && priority[event.desired] > priority[latest.desired])
+        )
+          latest = event;
       }
-      await this.applyLifecycle(localProjectId, directory);
+      if (latest && latest.desired !== "uncertain")
+        await this.registry.setDesired(
+          localProjectId,
+          latest.desired,
+          "local-cli",
+          latest.at,
+          latest.requestedAt
+        );
     }
     for (const [path, watcher] of watchers)
       if (!watched.has(path)) {
@@ -136,7 +176,7 @@ export class LocalReadAdapter {
     directory: string,
     name: string,
     schema: Schema<T>
-  ): Promise<T | null> {
+  ): Promise<T | null | undefined> {
     try {
       const file = await this.file(directory, join(directory, name));
       try {
@@ -147,12 +187,17 @@ export class LocalReadAdapter {
       } finally {
         await file.close();
       }
-    } catch {
-      return null;
+    } catch (error) {
+      // Only absence permits replaying a start. Invalid evidence is ambiguous.
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? undefined
+        : null;
     }
   }
 
-  private async applyLifecycle(id: string, directory: string) {
+  private async lifecycleEvent(
+    directory: string
+  ): Promise<LifecycleEvent | undefined> {
     const start = await this.record(directory, "start.json", startRecordSchema);
     if (!start) return;
     const intent = await this.record(
@@ -166,13 +211,18 @@ export class LocalReadAdapter {
       exitRecordSchema
     );
     const now = Date.now();
-    if (Date.parse(start.startedAt) > now) return;
+    const uncertain: LifecycleEvent = {
+      desired: "uncertain",
+      at: start.startedAt,
+    };
+    if (intent === null) return uncertain;
     if (
       intent?.requestedBy === "local-cli" &&
       !intent.commandId &&
-      Date.parse(intent.requestedAt) >= Date.parse(start.startedAt) &&
-      Date.parse(intent.requestedAt) <= now
+      (!intent.target.instanceId ||
+        intent.target.instanceId === start.instanceId)
     ) {
+      if (Date.parse(intent.requestedAt) > now) return uncertain;
       const sameExit =
         exit?.instanceId === start.instanceId &&
         Date.parse(exit.exitedAt) >= Date.parse(intent.requestedAt);
@@ -181,7 +231,7 @@ export class LocalReadAdapter {
       const classification = classifyExit(
         start,
         confirmed ? { ...intent, signaledAt: exit.exitedAt } : intent,
-        exit,
+        exit ?? null,
         now
       );
       if (classification.kind === "operator_stop") {
@@ -189,27 +239,25 @@ export class LocalReadAdapter {
         if (!intent.signaledAt && !sameExit) {
           try {
             process.kill(start.pid, 0);
-            return;
+            return uncertain;
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH")
+              return uncertain;
           }
         }
-        await this.registry.setDesired(
-          id,
-          "stopped",
-          "local-cli",
-          intent.requestedAt
-        );
-        return;
+        // A matching instance proves causal order even if the clock stepped
+        // backwards. Tie the stop to an already observed start in that case.
+        const at =
+          Date.parse(start.startedAt) <= now &&
+          Date.parse(start.startedAt) > Date.parse(intent.requestedAt)
+            ? start.startedAt
+            : intent.requestedAt;
+        return { desired: "stopped", at, requestedAt: intent.requestedAt };
       }
+      return uncertain;
     }
-    if (start.startCause === "operator")
-      await this.registry.setDesired(
-        id,
-        "running",
-        "local-cli",
-        start.startedAt
-      );
+    if (start.startCause === "operator" && Date.parse(start.startedAt) <= now)
+      return { desired: "running", at: start.startedAt };
   }
 
   async read(input: ReadRequest): Promise<ReadResult> {

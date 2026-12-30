@@ -396,8 +396,12 @@ the daemon should clear the visit history. Failed comparisons clear it too.
 The local `packages/management-agent` registry holds a process-identity heartbeat
 lock for its canonical data directory, reusing the orchestrator lock contract.
 On startup, before connecting, the foreground agent awaits the local lifecycle
-scan. The adapter watches canonical lifecycle directories and polls every five
-seconds even during network outages. Under the owner lock, the registry compares
+scan. The CLI enumerates every runtime cache for the canonical folder. The
+adapter watches each lifecycle directory and polls every five seconds even
+during network outages. It selects the latest action before writing. A matching
+stop takes precedence over its start across clock rollback, retaining the
+original request time in the journal. Unusable stop evidence suppresses replay
+of that start. Under the owner lock, the registry compares
 event times against the latest desired state and persists accepted changes with
 their local journal entries in one atomic rename. They stay outside the command
 delivery queue and v1 inventory.

@@ -943,8 +943,9 @@ service. Native service launchers remain a separate implementation boundary.
 Opening the local agent registry upgrades it to version 2. New and existing
 registrations start with `supervision.desired` set to `unset`, visible in
 `gh-symphony agent project list`. For supervised projects, the running agent
-records local project starts and stops, including those made while it was
-offline. Observation alone never launches or stops a project.
+reads local starts and stops across all matching runtime caches, including
+actions taken while it was offline. Observation alone never launches or stops
+a project.
 
 The bundled `@gh-symphony/cli/management-local` module also exports
 `createLocalReadAdapter(registry, configDir)` (C09, #1013). It resolves the

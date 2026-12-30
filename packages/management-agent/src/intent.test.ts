@@ -168,3 +168,59 @@ it("rejects malformed, stale and agent stops and ignores recovery starts", async
     expect(f.owner.localIntents()).toEqual([]);
   }
 });
+
+it("does not replay an operator start through unusable stop evidence", async ({
+  onTestFinished,
+}) => {
+  const f = await fixture("stopped");
+  onTestFinished(f.cleanup);
+  await f.write("start", f.start);
+  for (const stop of [
+    { ...f.stop, signaledAt: undefined },
+    {},
+    "x".repeat(17000),
+  ]) {
+    await f.write("stop-intent", stop);
+    const close = await f.reader(f.owner).observeLifecycle();
+    await close();
+    expect(f.owner.localIntents()).toEqual([]);
+  }
+});
+
+it("orders a matching stop after its start across a backward clock step", async ({
+  onTestFinished,
+}) => {
+  const f = await fixture("running");
+  onTestFinished(f.cleanup);
+  await f.write("start", f.start);
+  await f.observe();
+  const requestedAt = new Date(
+    Date.parse(f.start.startedAt) - 50
+  ).toISOString();
+  await f.write("stop-intent", {
+    ...f.stop,
+    requestedAt,
+    signaledAt: requestedAt,
+  });
+  await vi.waitFor(() =>
+    expect(f.owner.list()[0].supervision.desired).toBe("stopped")
+  );
+  expect(f.owner.localIntents().at(-1)?.requestedAt).toBe(requestedAt);
+});
+
+it("accepts a local stop despite a future running decision", async ({
+  onTestFinished,
+}) => {
+  const f = await fixture("running");
+  onTestFinished(f.cleanup);
+  await f.owner.setDesired(
+    f.owner.list()[0].localProjectId,
+    "running",
+    "agent-cli",
+    new Date(Date.now() + 60000).toISOString()
+  );
+  await f.write("start", f.start);
+  await f.write("stop-intent", f.stop);
+  await f.observe();
+  expect(f.owner.list()[0].supervision.desired).toBe("stopped");
+});
