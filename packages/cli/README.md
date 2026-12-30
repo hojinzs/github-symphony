@@ -622,6 +622,10 @@ and each active run's profile, model and runtime kind. The overview lists issues
 waiting for a full profile under `runtime_concurrency_limit`. For model usage,
 read `tokenTotalsByModel` in `status.json` or the authenticated `/api/v1/state` response.
 
+The CLI includes the dashboard client. If its HTML, script or stylesheet is missing,
+`--web` reports the missing file before starting. Reinstall `@gh-symphony/cli`
+or run `pnpm build:cli` from a source checkout. Use `--http` for the JSON API alone.
+
 Active-run rows with a recorded digest include the opaque `sha256:...`
 project-environment digest.
 Operators can compare the digest across runs to detect project `.env` changes;

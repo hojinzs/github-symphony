@@ -1,17 +1,16 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { clientDistDir as CLIENT_DIST_DIR } from "./client-dir.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createControlPlaneHandler,
   startControlPlaneServer,
 } from "./server.js";
 
-const CLIENT_DIST_DIR = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "../client/dist"
-);
+vi.mock("./client-dir.js", async () => ({
+  clientDistDir: await mkdtemp(join(tmpdir(), "control-plane-client-")),
+}));
 const API_TOKEN = "test-control-plane-token";
 const AUTHORIZATION = { authorization: `Bearer ${API_TOKEN}` };
 

@@ -5,8 +5,8 @@ import {
   type ServerResponse,
 } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { dirname, extname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { extname, join, resolve, sep } from "node:path";
+import { clientDistDir } from "./client-dir.js";
 import {
   DashboardFsReader,
   isAuthorizedApiRequest,
@@ -15,30 +15,7 @@ import {
   SECURITY_RESPONSE_HEADERS,
 } from "@gh-symphony/dashboard";
 
-const CLIENT_DIST_DIR = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "../client/dist"
-);
-const BUNDLED_CLIENT_DIST_DIR = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../control-plane/client/dist"
-);
-const WORKSPACE_CLIENT_DIST_DIR = join(
-  process.cwd(),
-  "packages/control-plane/client/dist"
-);
-const NODE_MODULES_CLIENT_DIST_DIR = join(
-  process.cwd(),
-  "node_modules/@gh-symphony/control-plane/client/dist"
-);
-const CLIENT_DIST_DIR_CANDIDATES = [
-  CLIENT_DIST_DIR,
-  BUNDLED_CLIENT_DIST_DIR,
-  WORKSPACE_CLIENT_DIST_DIR,
-  NODE_MODULES_CLIENT_DIST_DIR,
-];
 export const MAX_REFRESH_BODY_BYTES = 64 * 1024;
-let clientDistDirPromise: Promise<string | null> | undefined;
 
 const TEXT_CONTENT_TYPES = new Set([
   "application/javascript",
@@ -302,11 +279,6 @@ async function resolveStaticAsset(
   | { kind: "error"; status: 400 }
   | null
 > {
-  const clientDistDir = await resolveClientDistDir();
-  if (!clientDistDir) {
-    return null;
-  }
-
   const indexPath = join(clientDistDir, "index.html");
   if (pathname === "/") {
     return (await existsAsFile(indexPath))
@@ -356,22 +328,22 @@ async function existsAsFile(path: string): Promise<boolean> {
   }
 }
 
-async function resolveClientDistDir(): Promise<string | null> {
-  clientDistDirPromise ??= (async () => {
-    for (const candidate of CLIENT_DIST_DIR_CANDIDATES) {
-      try {
-        if ((await stat(candidate)).isDirectory()) {
-          return candidate;
-        }
-      } catch {
-        continue;
-      }
+export async function assertDashboardAvailable(): Promise<void> {
+  const index = await readFile(join(clientDistDir, "index.html"), "utf8").catch(
+    () => null
+  );
+  if (!index) {
+    throw new Error(
+      "Web dashboard index.html is missing or unreadable. Reinstall @gh-symphony/cli or rebuild the CLI."
+    );
+  }
+  for (const [, asset] of index.matchAll(/(?:src|href)="\/(assets\/[^"]+)"/g)) {
+    if (asset && !(await existsAsFile(join(clientDistDir, asset)))) {
+      throw new Error(
+        `Web dashboard file ${asset} is missing. Reinstall @gh-symphony/cli or rebuild the CLI.`
+      );
     }
-
-    return null;
-  })();
-
-  return clientDistDirPromise;
+  }
 }
 
 async function respondFile(

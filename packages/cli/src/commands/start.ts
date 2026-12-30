@@ -55,7 +55,10 @@ import {
   isAuthorizedApiRequest,
   resolveDashboardResponse,
 } from "@gh-symphony/dashboard";
-import { startControlPlaneServer } from "@gh-symphony/control-plane";
+import {
+  assertDashboardAvailable,
+  startControlPlaneServer,
+} from "@gh-symphony/control-plane";
 import {
   recordWorkflowFailure,
   resolveLifecycleDirectory,
@@ -1152,6 +1155,9 @@ const handler = async (
   );
   if (!workflowPreflight.ok) {
     return;
+  }
+  if (parsed.webPort !== undefined) {
+    await assertDashboardAvailable();
   }
   const configuredServerPort =
     parsed.webPort === undefined
