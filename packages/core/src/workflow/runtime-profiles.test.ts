@@ -467,3 +467,68 @@ runtimes:
     );
   }
 );
+
+const invalidAuthName =
+  "must be an environment name without whitespace, control characters or '='";
+
+it.each([
+  ["[]", "must contain at least one environment name"],
+  ['"TOKEN=private-value"', invalidAuthName],
+  ['" token"', invalidAuthName],
+])(
+  "rejects invalid default auth.env %s without echoing input",
+  (value, reason) => {
+    expect(() =>
+      parse(`${base}
+  auth:
+    env: ${value}`)
+    ).toThrowError(
+      expect.objectContaining({
+        path: "runtime.auth.env",
+        message: `Workflow front matter field "runtime.auth.env" ${reason}.`,
+      })
+    );
+  }
+);
+
+it.each([
+  ["PLAN_TOKEN", "duplicates an earlier environment name"],
+  ["plan_token", "duplicates an earlier environment name"],
+  ["PLAN TOKEN", invalidAuthName],
+  ["KEY=private-value", invalidAuthName],
+  ["KEY\u0000TOKEN", invalidAuthName],
+])("reports invalid profile auth entry %j at its index", (name, reason) => {
+  expect(() =>
+    parse(`${base}
+runtimes:
+  plan:
+    kind: custom
+    command: plan
+    auth:
+      env: [PLAN_TOKEN, ${JSON.stringify(name)}]`)
+  ).toThrowError(
+    expect.objectContaining({
+      path: "runtimes.plan.auth.env[1]",
+      message: `Invalid profile runtimes.plan. Workflow front matter field "runtimes.plan.auth.env[1]" ${reason}.`,
+    })
+  );
+});
+
+it("preserves custom key spelling and allows reuse across profiles", () => {
+  const workflow = parse(`runtime:
+  kind: custom
+  command: run
+  auth:
+    env: 1.Acme-key
+runtimes:
+  plan:
+    kind: custom
+    command: plan
+    auth:
+      env: [1.Acme-key, Acme_Key]`);
+  expect(workflow.runtime?.auth.env).toBe("1.Acme-key");
+  expect(workflow.runtimeProfiles.plan?.auth.env).toEqual([
+    "1.Acme-key",
+    "Acme_Key",
+  ]);
+});

@@ -259,8 +259,10 @@ surfaced in status snapshot warnings.
 Claude excludes OpenAI variables and credentials declared by the default
 runtime or named profiles, except for Claude provider sign-in variables.
 Custom commands receive only their declared provider keys by default. Set [`runtime.auth.env`](../../docs/configuration.md#agent-runtime-authentication)
-to one name or a list such as `[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`
-on a Claude or custom profile. `gh-symphony doctor` lists withheld provider
+on a Claude or custom profile to one name or a non-empty list such as
+`[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`. Omit the field for no extra
+keys. Names must be unique within the list even when case differs, and
+cannot contain whitespace, control characters or `=`. `gh-symphony doctor` lists withheld provider
 and profile credentials by name only. Before the first start, it reads
 `.env` beside `WORKFLOW.md` when checking credentials. Workflow
 validation rejects reserved names such as `PATH` and `HOME` for all runtimes.
@@ -546,7 +548,10 @@ same attempt and failure count, including retries interrupted in `before_run`.
 Independent worker failures still count. A forced stop skips graceful shutdown.
 
 When an issue becomes active again or the daemon restarts, `project status`
-shows the issue and PID of any old worker still exiting. Its workspace and
+shows the issue, workspace and old worker process group in both text and JSON.
+If the daemon cannot verify the group, it says so. Inspect the group with
+`pgrep -l -g N`. Only if every member belongs to this issue, use the displayed `kill -- -N` command to signal the
+whole group even if its leader has exited. The workspace and
 concurrency slots stay reserved, including during stall recovery. After ten
 seconds, the next poll sends SIGKILL to the group if the leader still matches
 its recorded identity. If the leader died before or after SIGTERM, a child
@@ -821,7 +826,9 @@ On restart, the daemon releases stale claims left during first-run preparation
 or cancellation, including claims from 3.0.3. Eligible issues can start again
 without manual queue edits. If a crash interrupts the queue update after a
 successful run, the next start frees its slot and resets its failure count.
-A surviving worker keeps its slot.
+After a crash, the restarted daemon stops any verified worker still running
+from the previous daemon and starts the issue again if it remains eligible.
+Unreaped zombies do not block recovery.
 
 If the daemon stops during a queued retry, the next start resumes eligible
 retries. Time offline before worker launch does not count toward execution

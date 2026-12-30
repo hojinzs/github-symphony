@@ -102,7 +102,9 @@ again as described in the [CLI migration note](packages/cli/README.md#repository
 
 On restart, the daemon releases stale claims left during first-run preparation
 or cancellation, including claims from 3.0.3. Eligible issues can start again
-without manual queue edits. A surviving worker keeps its slot.
+without manual queue edits. After a crash, the restarted daemon stops
+any verified worker still running from the previous daemon and starts the issue
+again if it remains eligible. Unreaped zombies do not block recovery.
 
 If the daemon stops during a queued retry, the next start resumes eligible
 retries. Time offline before worker launch does not count toward execution
@@ -1317,8 +1319,10 @@ CLI credentials remain outside the child boundary.
 Claude excludes OpenAI variables and credentials declared by the default
 runtime or named profiles, except for Claude provider sign-in variables.
 Custom commands receive only their declared provider keys by default. Set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
-to one name or a list such as `[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`
-on a Claude or custom profile. `gh-symphony doctor` lists withheld provider
+on a Claude or custom profile to one name or a non-empty list such as
+`[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`. Omit the field for no extra
+keys. Names must be unique within the list even when case differs, and
+cannot contain whitespace, control characters or `=`. `gh-symphony doctor` lists withheld provider
 and profile credentials by name only. Before the first start, it reads
 `.env` beside `WORKFLOW.md` when checking credentials. Workflow
 validation rejects reserved names such as `PATH` and `HOME` for all runtimes.

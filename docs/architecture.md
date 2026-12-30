@@ -118,7 +118,8 @@ the tracker adapter:
 
 - Direct workflow creation and overwrite confirmation for both tracker types live in `packages/cli/src/commands/workflow-init.ts`.
 - `WORKFLOW.md` front matter parsing and validation: `packages/core/src/workflow/`
-  validates each name in default and named runtime `auth.env` settings against the child
+  checks default and named runtime `auth.env` settings for empty lists, duplicate
+  keys and malformed names, then checks each name against the child
   environment names defined in `packages/core/src/runtime/custom-child-env.ts`.
   Launch, exporter ownership, CLI readiness and doctor share credential name
   handling in `packages/core/src/runtime/credentials.ts`.
@@ -308,6 +309,11 @@ the tracker adapter:
   to shutdown retry or completion time for older records. Before SIGKILL,
   reconciliation checks group liveness, owner protection and the leader’s
   start identity. Linux uses boot ID and start ticks from procfs when available.
+  A group signal probe includes unreaped children. Linux procfs and BSD
+  `ps` state checks exclude zombies from child identities and release a group
+  only when all observed members are zombies and the scan succeeded. Linux
+  requires two zombie-only scans and treats a Z leader with surviving threads
+  as live. The scans reduce the chance of missing a newly forked child.
   Existing ps records retain their format. While the leader matches, polls
   persist changes to child PIDs and start identities in the detached group.
   The daemon saves the stop time and children before SIGTERM, then merges

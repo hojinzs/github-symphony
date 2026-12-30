@@ -44,6 +44,7 @@ import { OrchestratorFsStore } from "./fs-store.js";
 import * as coreModule from "@gh-symphony/core";
 import { synchronizeAssignedBranch } from "@gh-symphony/worker/git-transport";
 import * as gitModule from "./git.js";
+import * as workerLock from "./lock.js";
 import { getProcessStartIdentity } from "./lock.js";
 import {
   applyStateReadRoutability,
@@ -7263,7 +7264,7 @@ Prefer focused changes.
     const killImpl = vi.fn();
     const clock = { now: Date.now(), alive: true };
     const identity = vi.fn((): string | null => "original");
-    const restart = (ownerToken = "1000:original") =>
+    const restart = (ownerToken = "1000:original", probeGroup = false) =>
       new OrchestratorService(store, config, {
         ownerToken,
         isOwnerProcessRunning: () => false,
@@ -7273,7 +7274,7 @@ Prefer focused changes.
         ),
         spawnImpl,
         killImpl,
-        isProcessRunning: () => clock.alive,
+        ...(probeGroup ? {} : { isProcessRunning: () => clock.alive }),
         getProcessStartIdentity: identity,
         getWorkerGroupMembers: members,
         isDirectProcessRunning: leaderAlive,
@@ -7326,14 +7327,35 @@ Prefer focused changes.
     expect(killImpl).toHaveBeenCalledWith(4310, "SIGKILL");
   });
 
+  it("redispatches when the group probe succeeds but only zombies remain", async () => {
+    const { service, restart, issue, spawnImpl } = await oldWorkerFixture();
+    issue.state = "Review";
+    await service.runOnce();
+    issue.state = "Ready";
+    const probe = vi.spyOn(process, "kill").mockReturnValue(true);
+    const zombies = vi
+      .spyOn(workerLock, "isZombieOnlyWorkerGroup")
+      .mockReturnValue(true);
+    try {
+      await restart(undefined, true).runOnce();
+      expect(probe).toHaveBeenCalledWith(-4310, 0);
+      expect(spawnImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      zombies.mockRestore();
+      probe.mockRestore();
+    }
+  });
+
   it("shows an unverified group after daemon downtime without signaling", async () => {
-    const { restart, identity, clock, killImpl, spawnImpl } =
+    const { restart, identity, clock, killImpl, spawnImpl, run } =
       await oldWorkerFixture();
     identity.mockReturnValue(null);
     clock.now += 310000;
     const waiting = await restart("1001:new").runOnce();
     expect(waiting.warnings).toContainEqual(
-      expect.stringContaining("waiting for the old worker")
+      expect.stringContaining(
+        `process group 4310 to exit. Workspace: ${run.workingDirectory}. The daemon could not verify this group. Inspect it with pgrep -l -g 4310. Only if all processes belong to this issue, run kill -- -4310`
+      )
     );
     expect(killImpl).not.toHaveBeenCalled();
     expect(spawnImpl).toHaveBeenCalledOnce();
