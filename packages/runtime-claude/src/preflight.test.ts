@@ -147,7 +147,14 @@ echo "claude 1.2.3"
     [
       "trust",
       "mise configuration is not trusted. Review the file before running mise trust",
-      "mise ERROR Config files in /dummy-project/mise.toml are not trusted.",
+      "mise ERROR error parsing config file: /dummy-project/mise.toml\n" +
+        "mise ERROR Config files in /dummy-project/mise.toml are not trusted. Trust them with `mise trust`.",
+    ],
+    [
+      "quoted trust message",
+      "mise parse error. Check configuration and env files",
+      "mise ERROR error parsing config file: /dummy-project/mise.toml\n" +
+        '1 | DB_PASS = "mise ERROR Config files in /dummy-project are not trusted."',
     ],
     [
       "install",

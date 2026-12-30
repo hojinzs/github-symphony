@@ -230,11 +230,17 @@ function miseDiagnostic(text: string, source: string): string {
   ) {
     return "mise template error. Check template variables and syntax.";
   }
+  // mise can precede a trust failure with a generic parse header.
+  // Only a diagnostic line should override it, never a quoted source snippet.
+  if (
+    /^mise (?:ERROR|WARN)[ \t]+Config files? in .* are not trusted\b/im.test(
+      source
+    )
+  ) {
+    return "mise configuration is not trusted. Review the file before running mise trust.";
+  }
   if (/parse error|failed to parse|error parsing|invalid type/i.test(source)) {
     return "mise parse error. Check configuration and env files for invalid syntax or values.";
-  }
-  if (/not trusted/i.test(source)) {
-    return "mise configuration is not trusted. Review the file before running mise trust.";
   }
   if (/not installed|missing tool version/i.test(source)) {
     return "mise tool is not installed. Run mise install.";
