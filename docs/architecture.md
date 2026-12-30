@@ -118,7 +118,8 @@ the tracker adapter:
 
 - Direct workflow creation and overwrite confirmation for both tracker types live in `packages/cli/src/commands/workflow-init.ts`.
 - `WORKFLOW.md` front matter parsing and validation: `packages/core/src/workflow/`
-  validates each name in default and named runtime `auth.env` settings against the child
+  checks default and named runtime `auth.env` settings for empty lists, duplicate
+  keys and malformed names, then checks each name against the child
   environment names defined in `packages/core/src/runtime/custom-child-env.ts`.
   Launch, exporter ownership, CLI readiness and doctor share credential name
   handling in `packages/core/src/runtime/credentials.ts`.
