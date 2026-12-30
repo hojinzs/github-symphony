@@ -186,8 +186,13 @@ AI Agent
 
 ### Unattended Symphony workers
 
-The unattended Symphony worker environment intentionally does not provide a
-Docker daemon. In that environment, a Docker E2E runner that exits during its
+Unattended Symphony workers must never start, restart, or reconfigure Docker
+Desktop or any other host Docker daemon. The host operator starts Docker with
+their normal `HOME` and `DOCKER_CONFIG` unset. A worker's isolated `HOME` and
+private `DOCKER_CONFIG` can cause Docker Desktop to build a Unix socket path
+that exceeds the macOS length limit and prevents startup.
+
+Docker is a host prerequisite. A Docker E2E runner that exits during its
 preflight with status `69` because `docker` is missing, `docker compose` cannot
 be resolved, or the daemon is unreachable has encountered a known, accepted
 prerequisite limitation. Do not report that condition as a defect or open a

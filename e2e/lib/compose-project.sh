@@ -24,6 +24,7 @@ assert_docker_runtime_is_available() {
   if ! daemon_error=$(docker info 2>&1 >/dev/null); then
     echo "[e2e] Docker runtime unavailable: Docker Compose is installed, but the Docker daemon is not reachable." >&2
     echo "[e2e] Daemon probe: ${daemon_error:-no diagnostic output}" >&2
+    echo "[e2e] The host operator must start Docker with the normal user HOME outside the isolated agent environment." >&2
     return "$E2E_DOCKER_UNAVAILABLE_EXIT"
   fi
 }

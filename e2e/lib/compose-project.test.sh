@@ -88,7 +88,9 @@ for runner in \
 done
 test "$daemon_status" -eq "$E2E_DOCKER_UNAVAILABLE_EXIT"
 case "$daemon_output" in
-  *"Docker daemon is not reachable"*"Cannot connect to the Docker daemon"*) ;;
+  "[e2e] Docker runtime unavailable: Docker Compose is installed, but the Docker daemon is not reachable.
+[e2e] Daemon probe: Cannot connect to the Docker daemon
+[e2e] The host operator must start Docker with the normal user HOME outside the isolated agent environment.") ;;
   *) echo "daemon diagnostic was incomplete: $daemon_output" >&2; exit 1 ;;
 esac
 
