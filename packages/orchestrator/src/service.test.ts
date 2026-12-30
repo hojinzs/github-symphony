@@ -3267,7 +3267,7 @@ Retry hook validation.
     );
   });
 
-  async function createIncompleteDirtyTurn() {
+  async function createIncompleteDirtyTurn(maxConcurrentAgents?: number) {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-incomplete-dirty-recovery-")
@@ -3275,7 +3275,8 @@ Retry hook validation.
     const repository = await createRepositoryFixture(
       tempRoot,
       "acme",
-      "platform"
+      "platform",
+      { maxConcurrentAgents }
     );
     const store = new OrchestratorFsStore(tempRoot);
     const projectConfig = createProjectConfig(tempRoot, repository);
@@ -3418,6 +3419,205 @@ Retry hook validation.
       },
     };
   }
+
+  it.each([false, true])(
+    "releases the only slot when a due retry cannot inspect saved work (launch fails: %s)",
+    async (launchFails) => {
+      const {
+        service,
+        store,
+        repository,
+        workspaceKey,
+        fetchImpl,
+        spawnImpl,
+        advance,
+        repositoryDirectory,
+      } = await createIncompleteDirtyTurn(1);
+      await service.runOnce();
+      const run = (await store.loadRun("run-incomplete", "tenant-1"))!;
+      const dueAt = run.updatedAt;
+      await store.saveRun({
+        ...run,
+        status: "retrying",
+        retryKind: "recovery",
+        lastError: "original retry failure",
+        issueState: "Todo",
+        nextRetryAt: dueAt,
+        completedAt: null,
+        runtimeSession: null,
+      });
+      await store.saveProjectIssueOrchestrations("tenant-1", [
+        {
+          issueId: run.issueId,
+          identifier: run.issueIdentifier,
+          workspaceKey,
+          completedOnce: false,
+          failureRetryCount: 2,
+          state: "retry_queued",
+          currentRunId: run.runId,
+          retryEntry: { attempt: run.attempt, dueAt, error: run.lastError },
+          updatedAt: dueAt,
+        },
+      ]);
+      const first = {
+        id: "issue-1",
+        identifier: "acme/platform#1",
+        state: "Todo",
+      };
+      fetchImpl
+        .mockResolvedValueOnce(
+          Response.json({
+            data: {
+              nodes: [makeTrackerIssueStateLookupNode(repository, "Todo")],
+            },
+          })
+        )
+        .mockResolvedValue(
+          createTrackerResponseWithItems(repository, [
+            first,
+            { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+          ])
+        );
+      const inspect = vi
+        .spyOn(gitModule, "inspectIssueWorkspaceDirtyStatus")
+        .mockRejectedValueOnce(new gitModule.GitInspectionTimeoutError());
+      const poll = await service.runOnce();
+      expect(poll.warnings).toContain(
+        "acme/platform#1: workspace recovery deferred (git_inspection_timeout)"
+      );
+      expect(spawnImpl.mock.calls[0]?.[2]?.env.SYMPHONY_ISSUE_ID).toBe(
+        "issue-2"
+      );
+      expect(inspect).toHaveBeenCalledOnce();
+      expect(await store.loadRun(run.runId, "tenant-1")).toMatchObject({
+        status: "suppressed",
+        lastError: "original retry failure",
+        nextRetryAt: null,
+        recovery: run.recovery,
+      });
+      const other = (await store.loadAllRuns()).find(
+        (candidate) => candidate.issueId === "issue-2"
+      )!;
+      await store.saveRun({
+        ...other,
+        status: "succeeded",
+        processId: null,
+        completedAt: other.updatedAt,
+      });
+      await writeFile(join(repositoryDirectory, "later.txt"), "more work");
+      fetchImpl.mockResolvedValue(
+        createTrackerResponseWithItems(repository, [first])
+      );
+      if (launchFails) {
+        spawnImpl.mockImplementationOnce(() => {
+          throw new Error("launch failed");
+        });
+      }
+      advance();
+      await service.runOnce();
+      expect(
+        spawnImpl.mock.calls[1]?.[2]?.env.SYMPHONY_RECOVERY_DIRTY_FILES
+      ).toContain("later.txt");
+      const records = await store.loadProjectIssueOrchestrations("tenant-1");
+      expect(
+        records.find((record) => record.issueId === run.issueId)
+          ?.failureRetryCount
+      ).toBe(launchFails ? 3 : 2);
+    }
+  );
+
+  it("backs off three slow retained checkouts independently across polls", async () => {
+    const {
+      service,
+      store,
+      workspaceKey,
+      advance,
+      fetchImpl,
+      repository,
+      spawnImpl,
+    } = await createIncompleteDirtyTurn();
+    await service.runOnce();
+    const workspace = (await store.loadIssueWorkspace(
+      "tenant-1",
+      workspaceKey
+    ))!;
+    const inspect = vi
+      .spyOn(gitModule, "inspectIssueWorkspaceDirtyStatus")
+      .mockRejectedValue(new gitModule.GitInspectionTimeoutError());
+    for (const id of [2, 3, 4]) {
+      const identifier = "acme/platform#" + id;
+      const key = deriveIssueWorkspaceKey(
+        { adapter: "github-project", issueSubjectId: "issue-" + id },
+        identifier
+      );
+      const path = resolveIssueWorkspaceDirectory(
+        store.projectDir("tenant-1"),
+        key + "-recovery"
+      );
+      await store.saveIssueWorkspace({
+        ...workspace,
+        workspaceKey: key,
+        issueSubjectId: "issue-" + id,
+        issueIdentifier: identifier,
+        workspacePath: path,
+        repositoryPath: join(path, "repository"),
+      });
+    }
+    fetchImpl.mockResolvedValue(createTrackerResponseWithItems(repository, []));
+    await service.runOnce();
+    expect(inspect).toHaveBeenCalledTimes(3);
+    fetchImpl.mockResolvedValue(
+      createTrackerResponseWithItems(repository, [
+        { id: "issue-5", identifier: "acme/platform#5", state: "Todo" },
+      ])
+    );
+    const during = await service.runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    expect(inspect).toHaveBeenCalledTimes(3);
+    for (const id of [2, 3, 4]) {
+      expect(during.warnings).toContain(
+        "acme/platform#" +
+          id +
+          ": workspace recovery deferred (git_inspection_timeout)"
+      );
+    }
+    advance();
+    inspect.mockResolvedValue(null);
+    const after = await service.runOnce();
+    // The newly dispatched worker may also need inspection on this poll.
+    for (const [input] of inspect.mock.calls.slice(0, 3)) {
+      expect(
+        inspect.mock.calls.filter(
+          ([check]) => check.issueWorkspacePath === input.issueWorkspacePath
+        )
+      ).toHaveLength(2);
+    }
+    expect(after.warnings?.join(" ")).not.toContain("git_inspection_timeout");
+  });
+
+  it("backs off suppressed recovery and redispatches with saved work after Git recovers", async () => {
+    const { service, store, advance, spawnImpl, repositoryDirectory } =
+      await createIncompleteDirtyTurn();
+    await service.runOnce();
+    const inspect = vi
+      .spyOn(gitModule, "inspectIssueWorkspaceDirtyStatus")
+      .mockRejectedValueOnce(new gitModule.GitInspectionTimeoutError());
+    await service.runOnce();
+    const during = await service.runOnce();
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(during.warnings).toContain(
+      "acme/platform#1: workspace recovery deferred (git_inspection_timeout)"
+    );
+    expect(
+      (await store.loadRun("run-incomplete", "tenant-1"))?.recovery?.dirtyFiles
+    ).toContain("partial.txt");
+    await access(join(repositoryDirectory, "partial.txt"));
+    advance();
+    const after = await service.runOnce();
+    expect(spawnImpl).toHaveBeenCalledOnce();
+    expect(after.warnings?.join(" ")).not.toContain("git_inspection_timeout");
+  });
 
   it("dispatches another issue despite an unreadable suppressed recovery checkout", async () => {
     const {
@@ -12903,13 +13103,16 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
         },
       ]),
     });
-    const restart = (writeStderr = vi.fn()) =>
+    const restart = (
+      writeStderr = vi.fn(),
+      now = () => new Date(run.updatedAt)
+    ) =>
       new OrchestratorService(store, projectConfig, {
         spawnImpl: spawnImpl as never,
         fetchImpl: fetchImpl as typeof fetch,
         isProcessRunning: () => false,
         stderr: { write: writeStderr },
-        now: () => new Date(run.updatedAt),
+        now,
       });
     return {
       store,
@@ -12922,6 +13125,43 @@ agent:${mapped ? "\n  runtime_by_state:\n    Ready: alternate" : ""}`
       fetchImpl,
     };
   }
+
+  it("reports deferred cleanup and retries only after the delay", async () => {
+    const { restart, repositoryPath, run } =
+      await createInterruptedWorkerFixture(null);
+    let time = Date.parse(run.updatedAt);
+    const service = restart(undefined, () => new Date(time));
+    const git = (...args: string[]) =>
+      gitModule.runGitCommandCapture(["-C", repositoryPath, ...args]);
+    await git("init", "-b", "main");
+    await git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.org",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "work"
+    );
+    await git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const head = join(repositoryPath, ".git", "HEAD");
+    await writeFile(head, "broken");
+    await service["performStartupCleanup"]();
+    await writeFile(head, "ref: refs/heads/main\n");
+    const during = await service.runOnce();
+    expect(during.warnings).toContain(
+      run.issueIdentifier +
+        ": workspace cleanup deferred (git_inspection_failed)"
+    );
+    await access(repositoryPath);
+    time += 60000;
+    const after = await service.runOnce();
+    expect(after.warnings?.join(" ")).not.toContain("git_inspection_failed");
+    await expect(access(repositoryPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
 
   it.each(["commit", "dirty", "clean", "invalid"] as const)(
     "checks the checkout after losing a streaming worker (%s)",

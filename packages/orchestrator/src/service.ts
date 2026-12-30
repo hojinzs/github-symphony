@@ -147,6 +147,7 @@ import {
   type FinalTrackerProgress,
 } from "./retained-decisions.js";
 
+const WORKSPACE_CHECK_BACKOFF_MS = 60_000;
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
 export const MIN_POLL_INTERVAL_MS = 1_000;
 export const MAX_POLL_INTERVAL_MS = 5 * 60_000;
@@ -499,6 +500,16 @@ class WorkerCredentialMissingError extends Error {
 }
 
 export class OrchestratorService {
+  // Never cache a clean result. Cleanup must verify the checkout immediately
+  // before removal, even if recovery just inspected the same directory.
+  private readonly failedWorkspaceChecks = new Map<
+    string,
+    {
+      reason: "git_inspection_timeout" | "git_inspection_failed";
+      retryAt: number;
+    }
+  >();
+  private readonly workspaceWarnings = new Set<string>();
   private readonly projectPollIntervals = new Map<string, number>();
   private readonly activeWorkerPids = new Set<number>();
   private readonly workerExitResults = new Map<
@@ -1609,6 +1620,10 @@ export class OrchestratorService {
     trackerDependencies: OrchestratorTrackerDependencies = {}
   ): Promise<ProjectStatusSnapshot> {
     const now = this.now();
+    for (const [path, check] of this.failedWorkspaceChecks) {
+      if (check.retryAt <= now.getTime())
+        this.failedWorkspaceChecks.delete(path);
+    }
     const convergenceLockTtlMs = resolveConvergenceLockTtlMs(process.env);
     let lastError: string | null = null;
     let trackerError: unknown = null;
@@ -2331,13 +2346,23 @@ export class OrchestratorService {
         ) {
           continue;
         }
+        // Releasing capacity for a Git check does not start a new retry budget.
+        const resumesRecoveryRetry =
+          latestRun?.status === "suppressed" &&
+          latestRun.retryKind === "recovery" &&
+          latestRun.recovery?.kind === "incomplete-turn-dirty-workspace" &&
+          latestRun.issueState === issue.state;
         const failureRetryRearmed =
+          !resumesRecoveryRetry &&
           !existingIssueRecord?.retryEntry &&
           this.isFailureRetryRearmedIssue(
             issue,
             existingIssueRecord ?? null,
             latestRun
           );
+        const priorFailureRetryCount = failureRetryRearmed
+          ? 0
+          : (existingIssueRecord?.failureRetryCount ?? 0);
         issueRecords = upsertIssueOrchestration(issueRecords, {
           issueId: issue.id,
           identifier: issue.identifier,
@@ -2346,9 +2371,7 @@ export class OrchestratorService {
             existingIssueRecord?.state === "retry_queued"
               ? "retry_queued"
               : "claimed",
-          failureRetryCount: failureRetryRearmed
-            ? 0
-            : (existingIssueRecord?.failureRetryCount ?? 0),
+          failureRetryCount: priorFailureRetryCount,
           failureRetrySuppressedState: failureRetryRearmed
             ? null
             : (existingIssueRecord?.failureRetrySuppressedState ?? null),
@@ -2450,9 +2473,6 @@ export class OrchestratorService {
             tenant,
             issue.repository
           );
-          const priorFailureRetryCount = existingIssueRecord?.retryEntry
-            ? existingIssueRecord.failureRetryCount
-            : 0;
           const failureRetryCount =
             error instanceof NonRetryableTrackerAdapterError
               ? maxFailureRetries
@@ -2964,6 +2984,7 @@ export class OrchestratorService {
             tenant,
             issueWorkspaces
           )),
+          ...this.workspaceWarnings,
           ...dispatchWarnings,
           ...allTenantRuns
             .filter(
@@ -2991,6 +3012,7 @@ export class OrchestratorService {
         workflowResolution,
         workflowSourceIdentity: workflowSourceIdentity ?? undefined,
       });
+    this.workspaceWarnings.clear();
     if (this.telemetry) status.telemetry = this.telemetry.status();
     await this.store.saveProjectStatus({
       ...status,
@@ -6211,10 +6233,33 @@ export class OrchestratorService {
     );
   }
 
+  private deferredCheckReason(repositoryPath: string) {
+    const check = this.failedWorkspaceChecks.get(repositoryPath);
+    return check && this.now().getTime() < check.retryAt ? check.reason : null;
+  }
+
+  private deferWorkspaceCheck(
+    repositoryPath: string,
+    reason: "git_inspection_timeout" | "git_inspection_failed"
+  ) {
+    this.failedWorkspaceChecks.set(repositoryPath, {
+      reason,
+      retryAt: this.now().getTime() + WORKSPACE_CHECK_BACKOFF_MS,
+    });
+  }
+
   private async inspectRecoveryWorkspace(
     issueIdentifier: string,
     issueWorkspacePath: string
   ) {
+    const repositoryPath = resolve(issueWorkspacePath, "repository");
+    const deferred = this.deferredCheckReason(repositoryPath);
+    if (deferred) {
+      this.workspaceWarnings.add(
+        `${issueIdentifier}: workspace recovery deferred (${deferred})`
+      );
+      return "unknown" as const;
+    }
     try {
       return await inspectIssueWorkspaceDirtyStatus({ issueWorkspacePath });
     } catch (error) {
@@ -6222,6 +6267,10 @@ export class OrchestratorService {
         error instanceof GitInspectionTimeoutError
           ? "git_inspection_timeout"
           : "git_inspection_failed";
+      this.deferWorkspaceCheck(repositoryPath, reason);
+      this.workspaceWarnings.add(
+        `${issueIdentifier}: workspace recovery deferred (${reason})`
+      );
       this.writeStderr(
         `[incomplete-turn] ${issueIdentifier} dirty-status=unknown reason=${reason}`
       );
@@ -6271,12 +6320,14 @@ export class OrchestratorService {
     issue: TrackedIssue,
     latestRun: OrchestratorRunRecord | null
   ): Promise<IncompleteTurnRecoveryContext | null | "unknown"> {
+    // Recheck saved work even when a recovery retry was released while inactive.
     const recovery = latestRun?.recovery;
     if (
       latestRun?.status !== "suppressed" ||
       recovery?.kind !== "incomplete-turn-dirty-workspace" ||
-      latestRun.runtimeSession?.exitClassification !==
-        "incomplete-turn-dirty-workspace"
+      (latestRun.retryKind !== "recovery" &&
+        latestRun.runtimeSession?.exitClassification !==
+          "incomplete-turn-dirty-workspace")
     ) {
       return null;
     }
@@ -6304,15 +6355,17 @@ export class OrchestratorService {
   private async resolveRetryRunRecoveryContext(
     tenant: OrchestratorProjectConfig,
     run: OrchestratorRunRecord
-  ): Promise<IncompleteTurnRecoveryContext | null> {
+  ): Promise<IncompleteTurnRecoveryContext | null | "unknown"> {
     const recovery = run.recovery;
     if (recovery?.kind !== "incomplete-turn-dirty-workspace") {
       return null;
     }
 
-    const dirtyStatus = await inspectIssueWorkspaceDirtyStatus({
-      issueWorkspacePath: await this.resolveRunIssueWorkspacePath(tenant, run),
-    });
+    const dirtyStatus = await this.inspectRecoveryWorkspace(
+      run.issueIdentifier,
+      await this.resolveRunIssueWorkspacePath(tenant, run)
+    );
+    if (dirtyStatus === "unknown") return dirtyStatus;
 
     if (!dirtyStatus?.dirty) {
       return null;
@@ -6806,6 +6859,15 @@ export class OrchestratorService {
         refreshedIssue ??
         resolveTrackerAdapter(tenant.tracker).reviveIssue(tenant, run);
       const recovery = await this.resolveRetryRunRecoveryContext(tenant, run);
+      if (recovery === "unknown") {
+        // Preserve the recovery context without reserving capacity during backoff.
+        return this.releaseRetryingRun(
+          { ...run, retryKind: "recovery" },
+          issueRecords,
+          now,
+          run.lastError ?? "Retry released pending workspace inspection."
+        );
+      }
       restarted = await this.startRun(tenant, issue, {
         attempt: run.attempt,
         previousProfileRun: run,
@@ -7885,6 +7947,9 @@ export class OrchestratorService {
       projectRuns
     );
     if (unpublishedGitWork) {
+      this.workspaceWarnings.add(
+        `${issue.identifier}: workspace cleanup deferred (${unpublishedGitWork})`
+      );
       this.writeStderr(
         `[workspace-cleanup-deferred] ${issue.identifier} reason=${unpublishedGitWork}`
       );
@@ -7921,11 +7986,21 @@ export class OrchestratorService {
     }
 
     // A dead worker may never have reached its final sync heartbeat.
-    const reason = await inspectGitWorkBeforeRemoval(
-      workspaceRecord.repositoryPath,
-      workspaceRecord.publishedHead
-    );
+    const repositoryPath = resolve(workspaceRecord.repositoryPath);
+    const deferred = this.deferredCheckReason(repositoryPath);
+    const reason =
+      deferred ??
+      (await inspectGitWorkBeforeRemoval(
+        workspaceRecord.repositoryPath,
+        workspaceRecord.publishedHead
+      ));
     if (reason) {
+      this.workspaceWarnings.add(
+        `${issue.identifier}: workspace cleanup deferred (${reason})`
+      );
+      if (deferred) return;
+      if (reason === "git_inspection_failed")
+        this.deferWorkspaceCheck(repositoryPath, reason);
       this.writeStderr(
         `[workspace-cleanup-deferred] ${issue.identifier} reason=${reason}`
       );
