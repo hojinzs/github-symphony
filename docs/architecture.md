@@ -114,6 +114,10 @@ the tracker adapter:
 - C13 host CLI configuration: `cli/src/agent-config.ts` owns strict private host-path JSON and `agent-input.ts` owns hidden/piped bounded token input; `commands/agent.ts` routes setup/enrollment, registrations and native services. `agent-entry.ts` is the bundled native foreground entry, distinct from the project web server. `agent-runtime.ts` composes existing session, journal/executor and bounded-read adapters. Its typed `AgentRuntimePorts.resolveIdentities` preserves the fleet-owned UUID allocation boundary; the default resolver calls the authenticated fleet allocation endpoint with the active foreground session, including after reconnect.
 
 - Local management allowlist and enrollment persistence: `packages/management-agent` (C03, #1007), with canonical folder IDs and a user-only registry; the CLI remains responsible for workflow validation.
+- The Integration Layer validates optional project supervision and command
+  origins in `management-protocol`. Its session-specific schemas gate autostart
+  delivery. The bundled agent journal preserves command origin and rejects
+  unsupported operations on receipt and recovery.
 - Management v1 identity, capacity, wire contracts and strict runtime schemas: `packages/management-protocol`, a dependency-free repository-local extension (C01, #1005; Epic #983). It preserves upstream workflow configuration ownership.
 
 - Direct workflow creation and overwrite confirmation for both tracker types live in `packages/cli/src/commands/workflow-init.ts`.

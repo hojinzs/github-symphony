@@ -51,6 +51,23 @@ representation choices, not changes to the upstream Symphony specification.
 Neither encoded body size nor a page-local count establishes that an entire
 multi-page revision is within the 100-project per-agent limit.
 
+### Supervision and v1 peers
+
+Sessions may advertise `capabilities.setAutostart`. Pass the authenticated
+session's capabilities to `commandSchemasForSession` for submission, poll and
+claim validation. Only explicit `true` permits `{ operation: "set-autostart",
+enabled: boolean }` or delivery of an audit `origin`. The default schemas
+keep the current fleet service and agent on start and stop. The service owns
+the origin. Operator requests cannot supply it.
+
+Projects may report `supervision` independently of process state. Older v1
+Control Planes reject unknown fields. When targeting one, use
+`legacySessionRequest` and `legacyObservationRequest` before transmission.
+These functions validate and copy the message, omitting only capabilities
+and supervision respectively. No version bump or automatic negotiation occurs.
+
+### Command records
+
 The command schema requires durable claim ownership and time for executing,
 unknown and completed states; accepted/expired states have no claim. Only unknown
 records can carry audited unresolved closure. Replayed claims retain command

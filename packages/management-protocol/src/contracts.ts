@@ -1,3 +1,4 @@
+import type { ExitRecord } from "./lifecycle.js";
 import type {
   COMMAND_STATES,
   ErrorCode,
@@ -18,7 +19,40 @@ export type JsonValue =
 export type CommandState = (typeof COMMAND_STATES)[number];
 export type ReadState = (typeof READ_STATES)[number];
 export type LogStream = (typeof LOG_STREAMS)[number];
-export type LifecycleOperation = "start" | "stop";
+export type CommandOrigin =
+  | "control-plane"
+  | "agent-cli"
+  | "local-cli"
+  | "reconciler";
+export type DesiredState = "unset" | "running" | "stopped";
+export type SupervisionState =
+  | "idle"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "stopped"
+  | "backoff"
+  | "crash_loop"
+  | "blocked_config";
+export type StartCause =
+  | "operator"
+  | "control_plane"
+  | "agent_cli"
+  | "boot_recovery"
+  | "crash_recovery";
+export interface SupervisionObservation {
+  desired: DesiredState;
+  desiredSetAt: UtcTimestamp;
+  desiredSetBy: CommandOrigin;
+  state: SupervisionState;
+  restartsInWindow: number;
+  lastExit?: Pick<ExitRecord, "reason" | "exitedAt" | "signal">;
+  lastStartCause?: StartCause;
+}
+export type SubmitCommandRequest =
+  | { operation: "start" | "stop" }
+  | { operation: "set-autostart"; enabled: boolean };
+export type LifecycleOperation = SubmitCommandRequest["operation"];
 
 export interface ErrorResponse {
   error: { code: ErrorCode; message: string; requestId: UUID };
@@ -73,6 +107,7 @@ export interface ProjectObservation {
   validation: ProjectValidation;
   process: ProcessObservation;
   observedAt: UtcTimestamp;
+  supervision?: SupervisionObservation;
   snapshot?: JsonValue;
   snapshotObservedAt?: UtcTimestamp;
   snapshotError?: Diagnostic;
@@ -107,6 +142,7 @@ export interface SessionRequest {
   environmentId: UUID;
   agentId: UUID;
   agentVersion: string;
+  capabilities?: { setAutostart?: boolean };
   host: { hostname: string; os: "linux" | "darwin" };
 }
 export interface SessionResponse extends AgentEnvelope {
@@ -115,19 +151,19 @@ export interface SessionResponse extends AgentEnvelope {
 export interface Acknowledgment extends AgentEnvelope {
   receivedAt: UtcTimestamp;
 }
-export interface LifecycleCommand {
+export type LifecycleCommand = SubmitCommandRequest & {
   commandId: UUID;
   projectId: UUID;
   environmentId: UUID;
   localProjectId: string;
   sessionId: UUID;
-  operation: LifecycleOperation;
+  origin?: CommandOrigin;
   actor: "local-owner";
   idempotencyKey: string;
   submittedAt: UtcTimestamp;
   expiresAt: UtcTimestamp;
-}
-export interface CommandRecord extends LifecycleCommand {
+};
+export type CommandRecord = LifecycleCommand & {
   state: CommandState;
   claimedAt?: UtcTimestamp;
   owner?: { agentId: UUID; sessionId: UUID };
@@ -136,7 +172,7 @@ export interface CommandRecord extends LifecycleCommand {
   diagnostic?: Diagnostic;
   /** Unknown remains unknown after explicit closure. */
   closure?: { closedAt: UtcTimestamp; actor: "local-owner"; reason: string };
-}
+};
 export interface ClaimRequest extends AgentEnvelope {
   commandId: UUID;
 }
@@ -232,9 +268,6 @@ export interface EnvironmentRecord {
   lastContactAt?: UtcTimestamp;
   agentVersion?: string;
   host?: { hostname: string; os: "linux" | "darwin" };
-}
-export interface SubmitCommandRequest {
-  operation: LifecycleOperation;
 }
 /** Idempotency-Key is an HTTP header; actor is resolved by the service. */
 export interface SubmitCommandResponse {

@@ -1032,6 +1032,8 @@ rendering and validation-only diagnostics leave them unloaded.
 
 The bundled `@gh-symphony/cli/management-agent` module provides C05 enrollment
 and foreground outbound HTTPS transport for application/service composition.
+The journal preserves optional command origin across restarts and rejects
+`set-autostart` because this agent does not advertise that capability.
 C08 adds `CommandJournal` and `CommandExecutor` for durable claim replay,
 verified lifecycle execution and read-only restart reconciliation:
 
