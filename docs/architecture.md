@@ -395,6 +395,12 @@ the daemon should clear the visit history. Failed comparisons clear it too.
 
 The local `packages/management-agent` registry holds a process-identity heartbeat
 lock for its canonical data directory, reusing the orchestrator lock contract.
+On startup, before connecting, the foreground agent awaits the local lifecycle
+scan. The adapter watches canonical lifecycle directories and polls every five
+seconds even during network outages. Under the owner lock, the registry compares
+event times against the latest desired state and persists accepted changes with
+their local journal entries in one atomic rename. They stay outside the command
+delivery queue and v1 inventory.
 Configuration removal does not signal or delete project processes or runtimes.
 `packages/management-agent/src/lifecycle.ts` serializes per-project operations,
 requires consumer-owned durable stop-target persistence and independently verifies

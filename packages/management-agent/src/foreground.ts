@@ -19,6 +19,7 @@ import { AgentTransportError } from "./transport.js";
 
 export interface ForegroundOptions {
   directory: string;
+  observeLifecycle?: (registry: AgentRegistry) => Promise<() => Promise<void>>;
   agentVersion: string;
   signal: AbortSignal;
   client: (identity: AgentIdentity, signal: AbortSignal) => ForegroundClient;
@@ -148,12 +149,14 @@ export async function runForegroundAgent(
     throw new AgentTransportError("unsupported_os", false);
   const registry = await AgentRegistry.open(options.directory);
   const pause = options.wait ?? wait;
+  let stopObserving: (() => Promise<void>) | undefined;
   let session: SessionResponse | undefined;
   let sequence = 0;
   let attempt = 0;
   try {
     const identity = registry.identity;
     if (!identity) throw new AgentTransportError("identity_required", false);
+    stopObserving = await options.observeLifecycle?.(registry);
     while (!options.signal.aborted) {
       const connection = new AbortController();
       const signal = AbortSignal.any([options.signal, connection.signal]);
@@ -282,6 +285,10 @@ export async function runForegroundAgent(
       }
     }
   } finally {
-    await registry.close();
+    try {
+      await stopObserving?.();
+    } finally {
+      await registry.close();
+    }
   }
 }

@@ -178,46 +178,84 @@ const origin = enumeration([
   "local-cli",
   "reconciler",
 ]);
+const startCause = enumeration([
+  "operator",
+  "control_plane",
+  "agent_cli",
+  "boot_recovery",
+  "crash_recovery",
+]);
+const exitSummary = {
+  reason: enumeration([
+    "operator_stop",
+    "signal",
+    "lease_lost",
+    "fatal_startup",
+    "fatal_runtime",
+    "completed",
+  ]),
+  exitedAt: timestampSchema,
+  signal: optional(text),
+};
+const supervisionFields = {
+  desired: enumeration(["unset", "running", "stopped"]),
+  desiredSetAt: timestampSchema,
+  desiredSetBy: origin,
+  state: enumeration([
+    "idle",
+    "starting",
+    "running",
+    "stopping",
+    "stopped",
+    "backoff",
+    "crash_loop",
+    "blocked_config",
+  ]),
+  lastStartCause: optional(startCause),
+};
 export const supervisionObservationSchema: Schema<C.SupervisionObservation> =
   object({
-    desired: enumeration(["unset", "running", "stopped"]),
-    desiredSetAt: timestampSchema,
-    desiredSetBy: origin,
-    state: enumeration([
-      "idle",
-      "starting",
-      "running",
-      "stopping",
-      "stopped",
-      "backoff",
-      "crash_loop",
-      "blocked_config",
-    ]),
+    ...supervisionFields,
     restartsInWindow: integer(0),
-    lastExit: optional(
-      object({
-        reason: enumeration([
-          "operator_stop",
-          "signal",
-          "lease_lost",
-          "fatal_startup",
-          "fatal_runtime",
-          "completed",
-        ]),
-        exitedAt: timestampSchema,
-        signal: optional(text),
-      })
-    ),
-    lastStartCause: optional(
-      enumeration([
-        "operator",
-        "control_plane",
-        "agent_cli",
-        "boot_recovery",
-        "crash_recovery",
-      ])
-    ),
+    lastExit: optional(object(exitSummary)),
   });
+
+// Local disk records carry instance details that must stay off the wire.
+const processFields = {
+  pid: integer(1),
+  processIdentity: schema((value, path) =>
+    value === null ? null : text.parse(value, path)
+  ),
+};
+export const startRecordSchema = object({
+  version: literal(1),
+  instanceId: uuidSchema,
+  ...processFields,
+  startedAt: timestampSchema,
+  startCause,
+  cliVersion: text,
+});
+export const stopIntentSchema = object({
+  version: literal(1),
+  requestId: optional(uuidSchema),
+  requestedAt: timestampSchema,
+  requestedBy: enumeration(["local-cli", "agent"]),
+  commandId: optional(uuidSchema),
+  target: object({ ...processFields, instanceId: optional(uuidSchema) }),
+  force: boolean,
+  signaledAt: optional(timestampSchema),
+});
+export const exitRecordSchema = object({
+  version: literal(1),
+  instanceId: optional(uuidSchema),
+  ...exitSummary,
+  diagnostic: optional(object({ code: text })),
+});
+export const projectSupervisionSchema = object({
+  ...supervisionFields,
+  restartWindow: object({ startedAt: timestampSchema, count: integer(0) }),
+  lastExit: optional(exitRecordSchema),
+});
 export const projectObservationSchema: Schema<C.ProjectObservation> = object({
   projectId: uuidSchema,
   localProjectId: text,

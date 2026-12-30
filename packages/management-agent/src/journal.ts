@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   agentResultSchema,
   LIMITS,
+  timestampSchema,
   commandRecordSchema,
   lifecycleCommandSchema,
   type AgentResult,
@@ -12,6 +13,34 @@ import {
 } from "@gh-symphony/management-protocol";
 import type { AgentRegistry } from "./registry.js";
 import type { StopTarget } from "./lifecycle.js";
+
+/** Stored with registry state so a crash cannot separate intent and audit. */
+export interface LocalIntent {
+  localProjectId: string;
+  origin: "local-cli";
+  operation: "start" | "stop";
+  requestedAt: string;
+}
+const intentLimit = 256;
+export function localIntentJournal(
+  entries: LocalIntent[],
+  next?: LocalIntent
+): LocalIntent[] {
+  if (!Array.isArray(entries) || entries.length > intentLimit)
+    throw new Error("Invalid local journal");
+  return (next ? [...entries, next].slice(-intentLimit) : entries).map(
+    (entry) => {
+      if (
+        typeof entry.localProjectId !== "string" ||
+        entry.origin !== "local-cli" ||
+        !["start", "stop"].includes(entry.operation)
+      )
+        throw new Error("Invalid local intent");
+      timestampSchema.parse(entry.requestedAt);
+      return { ...entry };
+    }
+  );
+}
 
 export type CommandResult = Extract<AgentResult, { kind: "command" }>;
 export interface JournalEntry {

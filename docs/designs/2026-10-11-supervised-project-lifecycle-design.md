@@ -339,8 +339,8 @@ interface ProjectObservation {
 type LifecycleOperation = "start" | "stop" | "set-autostart";
 ```
 
-`supervision` is optional, so a v1 Control Plane ignores it and a v1 agent omits
-it. `set-autostart` requires an agent that advertises the capability in its
+Released v1 Control Planes reject unknown fields. Agents omit `capabilities`
+and `supervision` until server support is confirmed. A v1 agent omits both. `set-autostart` requires an agent that advertises the capability in its
 session request. A Control Plane must not send it to an agent that does not.
 
 ## Observability (OTLP)

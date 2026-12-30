@@ -60,6 +60,53 @@ afterEach(async () => {
 });
 
 describe("local management registry", () => {
+  it("migrates v1 to durable unset supervision without losing enrollment", async () => {
+    await registry.saveIdentity("https://control.example", enrollment);
+    const identity = registry.identity;
+    const project = {
+      canonicalPath: root,
+      registeredPath: root,
+      localProjectId: localProjectId(root),
+    };
+    await registry.close();
+    const file = join(root, "agent", "registry.json");
+    await writeFile(
+      file,
+      JSON.stringify({ version: 1, identity, projects: [project] })
+    );
+    registry = await AgentRegistry.open(join(root, "agent"));
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+      version: 2,
+      identity,
+      projects: [
+        {
+          ...project,
+          supervision: {
+            desired: "unset",
+            state: "idle",
+            restartWindow: { count: 0 },
+          },
+        },
+      ],
+    });
+  });
+  it("serializes competing desired writes and ignores unset, repeated and older intents", async () => {
+    const { localProjectId: id } = await registry.add(root);
+    const at = new Date(Date.now() + 1).toISOString();
+    const later = new Date(Date.now() + 100).toISOString();
+    await registry.setDesired(id, "running", "local-cli", at);
+    expect(registry.list()[0].supervision.desired).toBe("unset");
+    await Promise.all([
+      registry.setDesired(id, "running", "agent-cli", at),
+      registry.setDesired(id, "stopped", "local-cli", later),
+      registry.setDesired(id, "stopped", "local-cli", later),
+      registry.setDesired(id, "running", "local-cli", at),
+    ]);
+    await registry.close();
+    registry = await AgentRegistry.open(join(root, "agent"));
+    expect(registry.list()[0].supervision.desired).toBe("stopped");
+    expect(registry.localIntents()).toHaveLength(1);
+  });
   it("holds the owner lock until admitted durable operations finish during close", async () => {
     let release!: () => void;
     const barrier = new Promise<void>((resolve) => {
@@ -223,7 +270,7 @@ describe("local management registry", () => {
     const file = join(root, "agent", "registry.json");
     expect(JSON.parse(await readFile(file, "utf8")).projects).toHaveLength(2);
     await registry.close();
-    await writeFile(file, '{"version":2,"identity":null,"projects":[]}');
+    await writeFile(file, '{"version":3,"identity":null,"projects":[]}');
     await expect(AgentRegistry.open(join(root, "agent"))).rejects.toThrow(
       "Invalid agent registry"
     );

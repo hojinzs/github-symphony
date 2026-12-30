@@ -1,11 +1,12 @@
 export { AgentRegistry, localProjectId } from "./registry.js";
 export { CommandJournal } from "./journal.js";
-export type { JournalEntry, CommandResult } from "./journal.js";
+export type { JournalEntry, CommandResult, LocalIntent } from "./journal.js";
 export { CommandExecutor } from "./executor.js";
 export type { CommandClient } from "./executor.js";
 export type {
   AgentIdentity,
   RegisteredProject,
+  ProjectSupervision,
   LocalInventory,
   LocalInventoryReader,
   LocalProjectMetadata,

@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, watch, type FSWatcher } from "node:fs";
 import {
   lstat,
   open,
@@ -10,6 +10,11 @@ import {
 import { join, relative, resolve, sep } from "node:path";
 import {
   LIMITS,
+  classifyExit,
+  startRecordSchema,
+  stopIntentSchema,
+  exitRecordSchema,
+  type Schema,
   readRequestSchema,
   runSummarySchema,
   type ReadPayload,
@@ -41,13 +46,171 @@ const STREAM_FILES = {
   orchestrator: "orchestrator.log",
 } as const;
 
-/** On-demand reads only: no lifecycle slot, process effects or persistent logs. */
+/** Local reads never launch or stop processes. */
 export class LocalReadAdapter {
   private readonly cursorKey = randomBytes(32);
   constructor(
     private readonly registry: AgentRegistry,
     private readonly resolveRuntime: LocalReadRuntimeResolver
   ) {}
+
+  /** Run independently of the network session, including during reconnects. */
+  async observeLifecycle(intervalMs = 5000): Promise<() => Promise<void>> {
+    const watchers = new Map<string, FSWatcher>();
+    let closed = false;
+    let pending = false;
+    let active: Promise<void> | undefined;
+    const refresh = (): Promise<void> => {
+      pending = true;
+      return (active ??= (async () => {
+        while (pending && !closed) {
+          pending = false;
+          await this.scanLifecycle(watchers, trigger);
+        }
+      })().finally(() => {
+        active = undefined;
+      }));
+    };
+    // A failed durable write is retried from the same records on the next tick.
+    function trigger() {
+      void refresh().catch(() => {});
+    }
+    try {
+      await refresh();
+    } catch (error) {
+      for (const watcher of watchers.values()) watcher.close();
+      throw error;
+    }
+    const timer = setInterval(trigger, intervalMs);
+    return async () => {
+      closed = true;
+      clearInterval(timer);
+      try {
+        await active;
+      } finally {
+        for (const watcher of watchers.values()) watcher.close();
+      }
+    };
+  }
+
+  private async scanLifecycle(
+    watchers: Map<string, FSWatcher>,
+    trigger: () => void
+  ) {
+    const watched = new Set<string>();
+    for (const { localProjectId, supervision } of this.registry.list()) {
+      if (supervision.desired === "unset") continue;
+      let directory: string;
+      try {
+        const project = await this.registry.resolveManaged(localProjectId);
+        const runtime = await this.resolveRuntime(project);
+        if (!runtime) continue;
+        const root = resolve(runtime.projectDirectory);
+        directory = await this.directory(root, join(root, "lifecycle"));
+      } catch {
+        continue;
+      }
+      watched.add(directory);
+      if (!watchers.has(directory)) {
+        try {
+          const watcher = watch(directory, { persistent: false }, trigger);
+          watchers.set(directory, watcher);
+          watcher.on("error", () => {
+            watcher.close();
+            watchers.delete(directory);
+          });
+        } catch {
+          /* Polling remains available when watch limits are exhausted. */
+        }
+      }
+      await this.applyLifecycle(localProjectId, directory);
+    }
+    for (const [path, watcher] of watchers)
+      if (!watched.has(path)) {
+        watcher.close();
+        watchers.delete(path);
+      }
+  }
+
+  private async record<T>(
+    directory: string,
+    name: string,
+    schema: Schema<T>
+  ): Promise<T | null> {
+    try {
+      const file = await this.file(directory, join(directory, name));
+      try {
+        const buffer = Buffer.alloc(16385);
+        const { bytesRead } = await file.read(buffer);
+        if (bytesRead === buffer.length) return null;
+        return schema.parse(JSON.parse(buffer.toString("utf8", 0, bytesRead)));
+      } finally {
+        await file.close();
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  private async applyLifecycle(id: string, directory: string) {
+    const start = await this.record(directory, "start.json", startRecordSchema);
+    if (!start) return;
+    const intent = await this.record(
+      directory,
+      "stop-intent.json",
+      stopIntentSchema
+    );
+    const exit = await this.record(
+      directory,
+      "last-exit.json",
+      exitRecordSchema
+    );
+    const now = Date.now();
+    if (Date.parse(start.startedAt) > now) return;
+    if (
+      intent?.requestedBy === "local-cli" &&
+      !intent.commandId &&
+      Date.parse(intent.requestedAt) >= Date.parse(start.startedAt) &&
+      Date.parse(intent.requestedAt) <= now
+    ) {
+      const sameExit =
+        exit?.instanceId === start.instanceId &&
+        Date.parse(exit.exitedAt) >= Date.parse(intent.requestedAt);
+      // The daemon can confirm a stop even if the stopper died before signaledAt.
+      const confirmed = sameExit && exit.reason === "operator_stop";
+      const classification = classifyExit(
+        start,
+        confirmed ? { ...intent, signaledAt: exit.exitedAt } : intent,
+        exit,
+        now
+      );
+      if (classification.kind === "operator_stop") {
+        // A watch can fire before kill(). Don't commit a still-revocable request.
+        if (!intent.signaledAt && !sameExit) {
+          try {
+            process.kill(start.pid, 0);
+            return;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+          }
+        }
+        await this.registry.setDesired(
+          id,
+          "stopped",
+          "local-cli",
+          intent.requestedAt
+        );
+        return;
+      }
+    }
+    if (start.startCause === "operator")
+      await this.registry.setDesired(
+        id,
+        "running",
+        "local-cli",
+        start.startedAt
+      );
+  }
 
   async read(input: ReadRequest): Promise<ReadResult> {
     const unavailable = (
