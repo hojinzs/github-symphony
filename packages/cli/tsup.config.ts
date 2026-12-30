@@ -34,6 +34,7 @@ export default defineConfig({
   },
   noExternal: [/^@gh-symphony\//],
   async onSuccess() {
+    cpSync("../control-plane/client/dist", "dist/client", { recursive: true });
     cpSync("../fleet-control-plane/assets", "assets", { recursive: true });
     mkdirSync("dist/browser", { recursive: true });
     copyFileSync(

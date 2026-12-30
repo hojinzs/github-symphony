@@ -4,6 +4,7 @@ export type {
   ControlPlaneServerStartResult,
 } from "./server.js";
 export {
+  assertDashboardAvailable,
   createControlPlaneHandler,
   startControlPlaneServer,
 } from "./server.js";
