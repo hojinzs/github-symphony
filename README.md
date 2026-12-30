@@ -47,7 +47,7 @@ gh-symphony setup
 gh-symphony project start --project-dir "$PWD" --once
 ```
 
-Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. If the workflow references a missing runtime or hook, fix it before starting. Run `doctor` again after starting for full project checks.
+Before the first start, `doctor` checks Node.js, Git, GitHub CLI, authentication, and scopes. It suggests `gh-symphony setup` to create `WORKFLOW.md` or `gh-symphony project start --once` if the workflow is already valid. If the workflow references a missing runtime or hook, fix it before starting. Run `doctor` again after starting for full project checks. Claude preflight suggests fixes for common mise trust, installation, version and shim errors. For parse or template errors, check configuration and env files locally. Preflight omits source excerpts that could contain secrets.
 
 For a configured GitHub repository, `gh-symphony doctor` warns when the default branch has no required checks. In that case Land waits for every check on the PR head. Land reads required check names from the PR base branch’s protection rules and rulesets on every poll. Missing checks, incomplete rules reads, unexplained GitHub blocks after approval and passing checks, and merge refusals citing missing checks share a five-minute registration window per head commit. Land defers expiry while checks run so dependent jobs can appear. A consistently empty head with no expected checks can proceed. Missing expected checks return to review. Pending CI gets one continuation and returns to review after 30 minutes total or by the end of turn two.
 
@@ -1324,8 +1324,10 @@ CLI credentials remain outside the child boundary.
 Claude excludes OpenAI variables and credentials declared by the default
 runtime or named profiles, except for Claude provider sign-in variables.
 Custom commands receive only their declared provider keys by default. Set [`runtime.auth.env`](docs/configuration.md#agent-runtime-authentication)
-to one name or a list such as `[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`
-on a Claude or custom profile. `gh-symphony doctor` lists withheld provider
+on a Claude or custom profile to one name or a non-empty list such as
+`[AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]`. Omit the field for no extra
+keys. Names must be unique within the list even when case differs, and
+cannot contain whitespace, control characters or `=`. `gh-symphony doctor` lists withheld provider
 and profile credentials by name only. Before the first start, it reads
 `.env` beside `WORKFLOW.md` when checking credentials. Workflow
 validation rejects reserved names such as `PATH` and `HOME` for all runtimes.

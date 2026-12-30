@@ -846,6 +846,19 @@ check every declared custom credential. For each runtime, `doctor` also lists
 the names of configured profile and known provider variables that are set
 but withheld by credential isolation. It never prints their values.
 
+For both default and named runtimes, omit `auth.env` or set it to `null` to
+declare no additional keys. Workflows that used `[]` must now omit the field
+or supply at least one name. Scalar names and list entries must be non-empty
+strings without whitespace, control characters or `=`. Replace assignments
+like `KEY=value` with the name alone and supply the value in the environment.
+Custom commands can still read names like `1.Acme-key` directly even if a
+shell cannot export them as identifiers.
+
+Remove repeated entries within a list. Validation compares uppercase spellings
+on every host to avoid Windows key collisions, so even `[Token, TOKEN]` now
+fails on case-sensitive systems. Rename one key if both are needed. Lookup
+keeps the original spelling, and separate profiles can declare the same name.
+
 For every runtime kind, `runtime.auth.env` and `runtimes.<name>.auth.env` reject
 the following names. Declaring one as a credential could remove it from another
 profile's environment and prevent the runtime from starting.
