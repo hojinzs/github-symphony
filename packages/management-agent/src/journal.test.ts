@@ -263,3 +263,19 @@ it("never prunes an acknowledged unknown until explicit fleet retirement", async
   await journal.prune(new Date(Date.now() + 31 * 86_400_000));
   expect(journal.get(command.commandId)).toBeUndefined();
 });
+
+it("preserves origin across restart and rejects conflicting receipts", async () => {
+  await journal.receive({ ...command, origin: "reconciler" });
+  await reopen();
+  expect(journal.get(command.commandId)?.command.origin).toBe("reconciler");
+  await expect(
+    journal.receive({ ...command, origin: "local-cli" })
+  ).rejects.toThrow("conflicts");
+});
+
+it("fences unsupported autostart commands before durable receipt", async () => {
+  await expect(
+    journal.receive({ ...command, operation: "set-autostart", enabled: true })
+  ).rejects.toThrow("Unsupported journal operation");
+  expect(journal.list()).toEqual([]);
+});

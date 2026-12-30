@@ -333,7 +333,9 @@ export async function startFleetServer(file: string): Promise<FleetServer> {
                 environmentId: c.environmentId,
                 localProjectId: c.localProjectId,
                 sessionId: c.sessionId,
-                operation: c.operation,
+                ...(c.operation === "set-autostart"
+                  ? { operation: c.operation, enabled: c.enabled }
+                  : { operation: c.operation }),
                 actor: c.actor,
                 idempotencyKey: c.idempotencyKey,
                 submittedAt: c.submittedAt,

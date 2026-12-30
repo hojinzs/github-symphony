@@ -180,6 +180,9 @@ gate. Fleet management is a repository-local extension to Symphony, with no
 global scheduler, Docker management deployment, public/OIDC deployment or UI
 project provisioning in this release.
 
+The [management protocol](packages/management-protocol/README.md#supervision-and-v1-peers)
+supports optional supervision reports. The bundled agent still executes only start and stop.
+
 For agent configuration and recovery details, see the
 [CLI host agent guide](packages/cli/README.md#host-management-agent-c13).
 

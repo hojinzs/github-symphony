@@ -134,6 +134,7 @@ export const sessionRequestSchema: Schema<C.SessionRequest> = object({
   environmentId: uuidSchema,
   agentId: uuidSchema,
   agentVersion: text,
+  capabilities: optional(object({ setAutostart: optional(boolean) })),
   host,
 });
 export const sessionResponseSchema: Schema<C.SessionResponse> = object({
@@ -171,6 +172,52 @@ export const runSummarySchema: Schema<C.RunSummary> = object({
   updatedAt: timestampSchema,
 });
 const runs = array(runSummarySchema, LIMITS.runSummariesPerProject);
+const origin = enumeration([
+  "control-plane",
+  "agent-cli",
+  "local-cli",
+  "reconciler",
+]);
+export const supervisionObservationSchema: Schema<C.SupervisionObservation> =
+  object({
+    desired: enumeration(["unset", "running", "stopped"]),
+    desiredSetAt: timestampSchema,
+    desiredSetBy: origin,
+    state: enumeration([
+      "idle",
+      "starting",
+      "running",
+      "stopping",
+      "stopped",
+      "backoff",
+      "crash_loop",
+      "blocked_config",
+    ]),
+    restartsInWindow: integer(0),
+    lastExit: optional(
+      object({
+        reason: enumeration([
+          "operator_stop",
+          "signal",
+          "lease_lost",
+          "fatal_startup",
+          "fatal_runtime",
+          "completed",
+        ]),
+        exitedAt: timestampSchema,
+        signal: optional(text),
+      })
+    ),
+    lastStartCause: optional(
+      enumeration([
+        "operator",
+        "control_plane",
+        "agent_cli",
+        "boot_recovery",
+        "crash_recovery",
+      ])
+    ),
+  });
 export const projectObservationSchema: Schema<C.ProjectObservation> = object({
   projectId: uuidSchema,
   localProjectId: text,
@@ -183,6 +230,7 @@ export const projectObservationSchema: Schema<C.ProjectObservation> = object({
   cliVersion: text,
   validation: projectValidationSchema,
   process: processObservationSchema,
+  supervision: optional(supervisionObservationSchema),
   observedAt: timestampSchema,
   snapshot: optional(jsonValueSchema),
   snapshotObservedAt: optional(timestampSchema),
@@ -237,6 +285,22 @@ export function parseObservationBody(body: string): C.ObservationRequest {
   return observationRequestSchema.parse(value);
 }
 
+/** Pre-extension v1 peers reject unknown keys. Project only validated messages. */
+export function legacySessionRequest(
+  input: C.SessionRequest
+): C.SessionRequest {
+  const request = sessionRequestSchema.parse(input);
+  delete request.capabilities;
+  return request;
+}
+export function legacyObservationRequest(
+  input: C.ObservationRequest
+): C.ObservationRequest {
+  const request = observationRequestSchema.parse(input);
+  for (const project of request.inventory.projects) delete project.supervision;
+  return request;
+}
+
 function positiveLifetime(v: {
   submittedAt: string;
   expiresAt: string;
@@ -244,40 +308,49 @@ function positiveLifetime(v: {
   return Date.parse(v.submittedAt) < Date.parse(v.expiresAt);
 }
 
+const processOperation = { operation: enumeration(["start", "stop"]) };
+const autostart = { operation: literal("set-autostart"), enabled: boolean };
 const command = {
   commandId: uuidSchema,
   projectId: uuidSchema,
   environmentId: uuidSchema,
   localProjectId: text,
   sessionId: uuidSchema,
-  operation: enumeration(["start", "stop"] as const),
+  origin: optional(origin),
   actor: literal(OPERATOR_ACTOR),
   idempotencyKey: text,
   submittedAt: timestampSchema,
   expiresAt: timestampSchema,
 };
 export const lifecycleCommandSchema: Schema<C.LifecycleCommand> = refine(
-  object(command),
+  union<C.LifecycleCommand>(
+    object({ ...command, ...processOperation }),
+    object({ ...command, ...autostart })
+  ),
   positiveLifetime,
   "expiry must follow submission"
 );
+const record = {
+  ...command,
+  state: enumeration(COMMAND_STATES),
+  claimedAt: optional(timestampSchema),
+  owner: optional(object({ agentId: uuidSchema, sessionId: uuidSchema })),
+  completedAt: optional(timestampSchema),
+  evidence: optional(jsonValueSchema),
+  diagnostic: optional(diagnosticSchema),
+  closure: optional(
+    object({
+      closedAt: timestampSchema,
+      actor: literal(OPERATOR_ACTOR),
+      reason: text,
+    })
+  ),
+};
 export const commandRecordSchema: Schema<C.CommandRecord> = refine(
-  object({
-    ...command,
-    state: enumeration(COMMAND_STATES),
-    claimedAt: optional(timestampSchema),
-    owner: optional(object({ agentId: uuidSchema, sessionId: uuidSchema })),
-    completedAt: optional(timestampSchema),
-    evidence: optional(jsonValueSchema),
-    diagnostic: optional(diagnosticSchema),
-    closure: optional(
-      object({
-        closedAt: timestampSchema,
-        actor: literal(OPERATOR_ACTOR),
-        reason: text,
-      })
-    ),
-  }),
+  union<C.CommandRecord>(
+    object({ ...record, ...processOperation }),
+    object({ ...record, ...autostart })
+  ),
   (v) => {
     const claimed = !["accepted", "expired"].includes(v.state);
     return (
@@ -303,7 +376,7 @@ export const claimRequestSchema: Schema<C.ClaimRequest> = object({
   ...envelope,
   commandId: uuidSchema,
 });
-export const claimResponseSchema: Schema<C.ClaimResponse> = refine(
+const claimResponse: Schema<C.ClaimResponse> = refine(
   object({ ...envelope, command: commandRecordSchema }),
   (v) =>
     v.environmentId === v.command.environmentId &&
@@ -373,7 +446,7 @@ export const readResultSchema: Schema<C.ReadResult> = union<C.ReadResult>(
   })
 );
 export const pollRequestSchema = agentEnvelopeSchema;
-export const pollResponseSchema: Schema<C.PollResponse> = refine(
+const pollResponse: Schema<C.PollResponse> = refine(
   object({
     ...envelope,
     commands: array(lifecycleCommandSchema, LIMITS.activeCommandsPerAgent),
@@ -435,8 +508,37 @@ export const environmentRecordSchema: Schema<C.EnvironmentRecord> = refine(
       (v.enrollment === "enrolled" && v.lastContactAt !== undefined)),
   "revoked requires offline; online requires enrolled agent and authenticated contact"
 );
-export const submitCommandRequestSchema: Schema<C.SubmitCommandRequest> =
-  object({ operation: command.operation });
+export const submitCommandRequestSchema = object(processOperation);
+/** Use capabilities from the authenticated target session, never the operator payload. */
+export function commandSchemasForSession(
+  capabilities: C.SessionRequest["capabilities"]
+) {
+  const supported = capabilities?.setAutostart === true;
+  const allowed = (command: C.LifecycleCommand) =>
+    supported ||
+    (command.operation !== "set-autostart" && command.origin === undefined);
+  const message = "session does not support supervision fields";
+  return {
+    submitCommandRequestSchema: supported
+      ? union<C.SubmitCommandRequest>(
+          object(processOperation),
+          object(autostart)
+        )
+      : submitCommandRequestSchema,
+    pollResponseSchema: refine(
+      pollResponse,
+      (v) => v.commands.every(allowed),
+      message
+    ),
+    claimResponseSchema: refine(
+      claimResponse,
+      (v) => allowed(v.command),
+      message
+    ),
+  };
+}
+export const { pollResponseSchema, claimResponseSchema } =
+  commandSchemasForSession(undefined);
 export const submitCommandResponseSchema: Schema<C.SubmitCommandResponse> =
   object({ commandId: uuidSchema, state: literal("accepted") });
 export const closeUnresolvedRequestSchema: Schema<C.CloseUnresolvedRequest> =

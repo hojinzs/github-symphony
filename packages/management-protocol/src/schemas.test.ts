@@ -560,3 +560,133 @@ it("round-trips C06 freshness and bounded scope warnings while accepting pre-pro
     },
   ]);
 });
+
+describe("supervised lifecycle compatibility", () => {
+  const supervision = {
+    desired: "running",
+    desiredSetAt: F.time,
+    desiredSetBy: "agent-cli",
+    state: "backoff",
+    restartsInWindow: 2,
+    lastExit: { reason: "signal", exitedAt: F.time, signal: "SIGTERM" },
+    lastStartCause: "crash_recovery",
+  } as const;
+  const project = F.observation.inventory.projects[0];
+  const observation = {
+    ...F.observation,
+    inventory: {
+      ...F.observation.inventory,
+      projects: [{ ...project, supervision }],
+    },
+  };
+  const session = { ...F.session, capabilities: { setAutostart: true } };
+  const toggle = { operation: "set-autostart", enabled: false } as const;
+  const poll = { ...F.poll, commands: [{ ...F.poll.commands[0], ...toggle }] };
+  const claim = { ...F.claimReplay, command: { ...F.executing, ...toggle } };
+
+  it("round-trips supervision and projects exact strict v1 requests", () => {
+    expect(S.sessionRequestSchema.parse(wire(session))).toStrictEqual(session);
+    expect(S.observationRequestSchema.parse(wire(observation))).toStrictEqual(
+      observation
+    );
+    expect(S.legacySessionRequest(session)).toStrictEqual(F.session);
+    expect(S.legacyObservationRequest(observation)).toStrictEqual(
+      F.observation
+    );
+    expect(observation.inventory.projects[0].supervision).toEqual(supervision);
+    expect(S.sessionRequestSchema.parse(wire(F.session))).toStrictEqual(
+      F.session
+    );
+    expect(S.observationRequestSchema.parse(wire(F.observation))).toStrictEqual(
+      F.observation
+    );
+  });
+
+  it("rejects malformed supervision and capability fields", () => {
+    rejects(
+      S.projectObservationSchema,
+      [
+        null,
+        {},
+        { ...supervision, desired: "paused" },
+        { ...supervision, desiredSetAt: "yesterday" },
+        { ...supervision, desiredSetBy: "admin" },
+        { ...supervision, state: "ready" },
+        { ...supervision, restartsInWindow: -1 },
+        { ...supervision, restartsInWindow: 0.5 },
+        {
+          ...supervision,
+          lastExit: { ...supervision.lastExit, reason: "unknown" },
+        },
+        {
+          ...supervision,
+          lastExit: { ...supervision.lastExit, diagnostic: "private" },
+        },
+        { ...supervision, lastStartCause: "restart" },
+      ].map((supervision) => ({ ...project, supervision }))
+    );
+    rejects(
+      S.sessionRequestSchema,
+      [null, { setAutostart: 1 }, { unknown: true }].map((capabilities) => ({
+        ...F.session,
+        capabilities,
+      }))
+    );
+  });
+
+  it("requires explicit support for submission, polling and claim replay", () => {
+    for (const capabilities of [undefined, {}, { setAutostart: false }]) {
+      const schemas = S.commandSchemasForSession(capabilities);
+      rejects(schemas.submitCommandRequestSchema, [toggle]);
+      rejects(schemas.pollResponseSchema, [
+        poll,
+        {
+          ...F.poll,
+          commands: [{ ...F.poll.commands[0], origin: "local-cli" }],
+        },
+      ]);
+      rejects(schemas.claimResponseSchema, [claim]);
+      expect(schemas.pollResponseSchema.parse(wire(F.poll))).toStrictEqual(
+        F.poll
+      );
+    }
+    rejects(S.submitCommandRequestSchema, [toggle]);
+    rejects(S.pollResponseSchema, [poll]);
+    rejects(S.claimResponseSchema, [claim]);
+    const schemas = S.commandSchemasForSession(
+      S.sessionRequestSchema.parse(wire(session)).capabilities
+    );
+    expect(
+      schemas.submitCommandRequestSchema.parse(wire(toggle))
+    ).toStrictEqual(toggle);
+    expect(schemas.pollResponseSchema.parse(wire(poll))).toStrictEqual(poll);
+    expect(schemas.claimResponseSchema.parse(wire(claim))).toStrictEqual(claim);
+  });
+
+  it("binds enabled to autostart and validates audit origins", () => {
+    const schemas = S.commandSchemasForSession(session.capabilities);
+    const invalid = [
+      { operation: "set-autostart" },
+      { ...toggle, enabled: 1 },
+      { operation: "start", enabled: false },
+    ];
+    rejects(schemas.submitCommandRequestSchema, [
+      ...invalid,
+      { ...toggle, origin: "reconciler" },
+    ]);
+    rejects(
+      S.lifecycleCommandSchema,
+      invalid.map((fields) => ({ ...F.poll.commands[0], ...fields }))
+    );
+    rejects(S.commandRecordSchema, [{ ...F.executing, origin: "operator" }]);
+    for (const origin of [
+      "local-cli",
+      "agent-cli",
+      "control-plane",
+      "reconciler",
+    ]) {
+      const record = { ...F.executing, ...toggle, enabled: true, origin };
+      expect(S.commandRecordSchema.parse(wire(record))).toStrictEqual(record);
+    }
+  });
+});

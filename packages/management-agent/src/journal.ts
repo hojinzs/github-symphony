@@ -15,7 +15,7 @@ import type { StopTarget } from "./lifecycle.js";
 
 export type CommandResult = Extract<AgentResult, { kind: "command" }>;
 export interface JournalEntry {
-  command: LifecycleCommand;
+  command: Extract<LifecycleCommand, { operation: "start" | "stop" }>;
   agentId: string;
   canonicalPath: string;
   claim?: CommandRecord;
@@ -82,7 +82,7 @@ export class CommandJournal {
     return this.list().find((entry) => entry.command.commandId === id);
   }
   async receive(command: LifecycleCommand): Promise<JournalEntry> {
-    const parsed = lifecycleCommandSchema.parse(command);
+    const parsed = parseProcessCommand(command);
     const identity = this.registry.identity;
     if (!identity || parsed.environmentId !== identity.environmentId)
       throw new Error("Command targets another enrolled identity");
@@ -269,6 +269,7 @@ export function sameCommand(
     left.environmentId === right.environmentId &&
     left.localProjectId === right.localProjectId &&
     left.operation === right.operation &&
+    left.origin === right.origin &&
     left.actor === right.actor &&
     left.idempotencyKey === right.idempotencyKey &&
     left.submittedAt === right.submittedAt &&
@@ -287,6 +288,13 @@ async function privateFile(path: string): Promise<void> {
       "Command journal must be a private user-owned regular file"
     );
 }
+// This executor has no autostart handler. Fence both receipt and recovery.
+function parseProcessCommand(input: unknown) {
+  const command = lifecycleCommandSchema.parse(input);
+  if (command.operation === "set-autostart")
+    throw new Error("Unsupported journal operation");
+  return command;
+}
 function parseState(text: string): JournalState {
   let state: JournalState;
   try {
@@ -298,7 +306,7 @@ function parseState(text: string): JournalState {
     throw new Error("Invalid command journal version");
   const ids = new Set<string>();
   for (const entry of state.entries) {
-    const command = lifecycleCommandSchema.parse(entry.command);
+    const command = parseProcessCommand(entry.command);
     if (
       ids.has(command.commandId) ||
       typeof entry.canonicalPath !== "string" ||
