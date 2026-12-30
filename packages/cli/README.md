@@ -121,6 +121,12 @@ gh-symphony workflow preview --issue owner/repo#123
 gh-symphony doctor --smoke --issue owner/repo#123
 ```
 
+When mise fails during the Claude version check, worker logs, `doctor` and
+`workflow init` omit parse and template excerpts that could contain secrets.
+Check `mise.toml`, referenced env files and template variables locally.
+For trust, installation, version and shim errors, preflight suggests a mise
+command. Review the configuration before trusting it.
+
 If a Claude wrapper needs extra environment variables, bypass it during
 `workflow init` by putting the real binary’s directory first on `PATH`
 (for example, `PATH="/opt/claude/bin:$PATH" gh-symphony workflow init`).

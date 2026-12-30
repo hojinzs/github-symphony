@@ -155,9 +155,10 @@ function shimDiagnostic(
   projectDir?: string
 ): string {
   if (typeof output !== "string" && !Buffer.isBuffer(output)) return "";
+  const raw = output.toString();
   // mise may quote malformed input from any dotenv file, including values
   // that our parser never sees. Hide the payload even if stderr ends early.
-  let text = normalizeDiagnostic(output.toString()).replace(
+  let text = normalizeDiagnostic(raw).replace(
     /Error parsing line: '.*?(?=', error at line index|$)/gis,
     "Error parsing line: '[REDACTED]"
   );
@@ -198,10 +199,59 @@ function shimDiagnostic(
   for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
     text = text.replaceAll(secret, "[REDACTED]");
   }
-  return redactObservabilityText(text)
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 512);
+  const diagnostic = redactObservabilityText(text).replace(/\s+/g, " ").trim();
+  const source = stripVTControlCharacters(raw);
+  if (/\bmise\b|\.rtx\.toml\b/i.test(source)) {
+    return miseDiagnostic(diagnostic, source);
+  }
+  return diagnostic.slice(0, 512);
+}
+
+// mise can echo entire templates, neighbouring lines and arbitrary typed
+// values. Only forward known messages whose payload has been fully masked.
+function miseDiagnostic(text: string, source: string): string {
+  const version = text.match(/^mise: (?:no version selected|invalid version)/i);
+  if (version) return version[0];
+  if (
+    /^mise ERROR Error parsing line: '\[REDACTED\](?:', error at line index: \d+)?$/i.test(
+      text
+    ) ||
+    /^mise ERROR (?:parsing (?:line: )?)?\[REDACTED\](?: (?:and )?\[REDACTED\])*$/i.test(
+      text
+    )
+  ) {
+    return text.slice(0, 512);
+  }
+  // Match before redaction can obscure the cause. Never interpolate source.
+  if (
+    /template error|(?:render|parse|rendering|parsing) (?:a )?template/i.test(
+      source
+    )
+  ) {
+    return "mise template error. Check template variables and syntax.";
+  }
+  // mise can precede a trust failure with a generic parse header.
+  // Only a diagnostic line should override it, never a quoted source snippet.
+  if (
+    /^mise (?:ERROR|WARN)[ \t]+Config files? in .* are not trusted\b/im.test(
+      source
+    )
+  ) {
+    return "mise configuration is not trusted. Review the file before running mise trust.";
+  }
+  if (/parse error|failed to parse|error parsing|invalid type/i.test(source)) {
+    return "mise parse error. Check configuration and env files for invalid syntax or values.";
+  }
+  if (/not installed|missing tool version/i.test(source)) {
+    return "mise tool is not installed. Run mise install.";
+  }
+  if (/no version (?:is )?set/i.test(source)) {
+    return "mise has no version set. Select a version with mise use.";
+  }
+  if (/not a valid shim/i.test(source)) {
+    return "mise shim is invalid. Run mise reshim.";
+  }
+  return "mise failed. Check configuration, env files and templates.";
 }
 
 function checkClaudeBinary(
