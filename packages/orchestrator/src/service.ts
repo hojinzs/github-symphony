@@ -2346,13 +2346,23 @@ export class OrchestratorService {
         ) {
           continue;
         }
+        // Releasing capacity for a Git check does not start a new retry budget.
+        const resumesRecoveryRetry =
+          latestRun?.status === "suppressed" &&
+          latestRun.retryKind === "recovery" &&
+          latestRun.recovery?.kind === "incomplete-turn-dirty-workspace" &&
+          latestRun.issueState === issue.state;
         const failureRetryRearmed =
+          !resumesRecoveryRetry &&
           !existingIssueRecord?.retryEntry &&
           this.isFailureRetryRearmedIssue(
             issue,
             existingIssueRecord ?? null,
             latestRun
           );
+        const priorFailureRetryCount = failureRetryRearmed
+          ? 0
+          : (existingIssueRecord?.failureRetryCount ?? 0);
         issueRecords = upsertIssueOrchestration(issueRecords, {
           issueId: issue.id,
           identifier: issue.identifier,
@@ -2361,9 +2371,7 @@ export class OrchestratorService {
             existingIssueRecord?.state === "retry_queued"
               ? "retry_queued"
               : "claimed",
-          failureRetryCount: failureRetryRearmed
-            ? 0
-            : (existingIssueRecord?.failureRetryCount ?? 0),
+          failureRetryCount: priorFailureRetryCount,
           failureRetrySuppressedState: failureRetryRearmed
             ? null
             : (existingIssueRecord?.failureRetrySuppressedState ?? null),
@@ -2465,9 +2473,6 @@ export class OrchestratorService {
             tenant,
             issue.repository
           );
-          const priorFailureRetryCount = existingIssueRecord?.retryEntry
-            ? existingIssueRecord.failureRetryCount
-            : 0;
           const failureRetryCount =
             error instanceof NonRetryableTrackerAdapterError
               ? maxFailureRetries
@@ -6315,6 +6320,7 @@ export class OrchestratorService {
     issue: TrackedIssue,
     latestRun: OrchestratorRunRecord | null
   ): Promise<IncompleteTurnRecoveryContext | null | "unknown"> {
+    // Recheck saved work even when a recovery retry was released while inactive.
     const recovery = latestRun?.recovery;
     if (
       latestRun?.status !== "suppressed" ||
@@ -6859,7 +6865,7 @@ export class OrchestratorService {
           { ...run, retryKind: "recovery" },
           issueRecords,
           now,
-          "Retry released pending workspace inspection."
+          run.lastError ?? "Retry released pending workspace inspection."
         );
       }
       restarted = await this.startRun(tenant, issue, {

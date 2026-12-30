@@ -1243,8 +1243,9 @@ A later successful publish with a clean worktree allows terminal cleanup.
 or recovery. The daemon waits 60 seconds after a failed inspection before
 checking that checkout again. A retry waiting for this check releases its slot
 so other issues can start. The daemon keeps the recovery details and refreshes
-the file list before resuming work. Restarting the
-daemon clears the delay. Recovery and cleanup skip optional
+the file list before resuming work. If the tracker state stays the same, the
+retry keeps its failure count and a failed launch adds one to that count.
+Restarting the daemon clears the delay. Recovery and cleanup skip optional
 Git locks so a timed-out status check leaves the index available for new commits.
 
 Recovery and cleanup disable Git hooks and filesystem monitors. Repository

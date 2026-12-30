@@ -3420,94 +3420,111 @@ Retry hook validation.
     };
   }
 
-  it("releases the only slot when a due retry cannot inspect saved work", async () => {
-    const {
-      service,
-      store,
-      repository,
-      workspaceKey,
-      fetchImpl,
-      spawnImpl,
-      advance,
-      repositoryDirectory,
-    } = await createIncompleteDirtyTurn(1);
-    await service.runOnce();
-    const run = (await store.loadRun("run-incomplete", "tenant-1"))!;
-    const dueAt = run.updatedAt;
-    await store.saveRun({
-      ...run,
-      status: "retrying",
-      retryKind: "recovery",
-      issueState: "Todo",
-      nextRetryAt: dueAt,
-      completedAt: null,
-      runtimeSession: null,
-    });
-    await store.saveProjectIssueOrchestrations("tenant-1", [
-      {
-        issueId: run.issueId,
-        identifier: run.issueIdentifier,
+  it.each([false, true])(
+    "releases the only slot when a due retry cannot inspect saved work (launch fails: %s)",
+    async (launchFails) => {
+      const {
+        service,
+        store,
+        repository,
         workspaceKey,
-        completedOnce: false,
-        failureRetryCount: 0,
-        state: "retry_queued",
-        currentRunId: run.runId,
-        retryEntry: { attempt: run.attempt, dueAt, error: run.lastError },
-        updatedAt: dueAt,
-      },
-    ]);
-    const first = {
-      id: "issue-1",
-      identifier: "acme/platform#1",
-      state: "Todo",
-    };
-    fetchImpl
-      .mockResolvedValueOnce(
-        Response.json({
-          data: {
-            nodes: [makeTrackerIssueStateLookupNode(repository, "Todo")],
-          },
-        })
-      )
-      .mockResolvedValue(
-        createTrackerResponseWithItems(repository, [
-          first,
-          { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
-        ])
+        fetchImpl,
+        spawnImpl,
+        advance,
+        repositoryDirectory,
+      } = await createIncompleteDirtyTurn(1);
+      await service.runOnce();
+      const run = (await store.loadRun("run-incomplete", "tenant-1"))!;
+      const dueAt = run.updatedAt;
+      await store.saveRun({
+        ...run,
+        status: "retrying",
+        retryKind: "recovery",
+        lastError: "original retry failure",
+        issueState: "Todo",
+        nextRetryAt: dueAt,
+        completedAt: null,
+        runtimeSession: null,
+      });
+      await store.saveProjectIssueOrchestrations("tenant-1", [
+        {
+          issueId: run.issueId,
+          identifier: run.issueIdentifier,
+          workspaceKey,
+          completedOnce: false,
+          failureRetryCount: 2,
+          state: "retry_queued",
+          currentRunId: run.runId,
+          retryEntry: { attempt: run.attempt, dueAt, error: run.lastError },
+          updatedAt: dueAt,
+        },
+      ]);
+      const first = {
+        id: "issue-1",
+        identifier: "acme/platform#1",
+        state: "Todo",
+      };
+      fetchImpl
+        .mockResolvedValueOnce(
+          Response.json({
+            data: {
+              nodes: [makeTrackerIssueStateLookupNode(repository, "Todo")],
+            },
+          })
+        )
+        .mockResolvedValue(
+          createTrackerResponseWithItems(repository, [
+            first,
+            { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+          ])
+        );
+      const inspect = vi
+        .spyOn(gitModule, "inspectIssueWorkspaceDirtyStatus")
+        .mockRejectedValueOnce(new gitModule.GitInspectionTimeoutError());
+      const poll = await service.runOnce();
+      expect(poll.warnings).toContain(
+        "acme/platform#1: workspace recovery deferred (git_inspection_timeout)"
       );
-    const inspect = vi
-      .spyOn(gitModule, "inspectIssueWorkspaceDirtyStatus")
-      .mockRejectedValueOnce(new gitModule.GitInspectionTimeoutError());
-    const poll = await service.runOnce();
-    expect(poll.warnings).toContain(
-      "acme/platform#1: workspace recovery deferred (git_inspection_timeout)"
-    );
-    expect(spawnImpl.mock.calls[0]?.[2]?.env.SYMPHONY_ISSUE_ID).toBe("issue-2");
-    expect(inspect).toHaveBeenCalledOnce();
-    expect(await store.loadRun(run.runId, "tenant-1")).toMatchObject({
-      status: "suppressed",
-      nextRetryAt: null,
-      recovery: run.recovery,
-    });
-    const other = (await store.loadAllRuns()).find(
-      (candidate) => candidate.issueId === "issue-2"
-    )!;
-    await store.saveRun({
-      ...other,
-      status: "succeeded",
-      processId: null,
-      completedAt: other.updatedAt,
-    });
-    await writeFile(join(repositoryDirectory, "later.txt"), "more work");
-    fetchImpl.mockResolvedValue(
-      createTrackerResponseWithItems(repository, [first])
-    );
-    advance();
-    await service.runOnce();
-    expect(
-      spawnImpl.mock.calls[1]?.[2]?.env.SYMPHONY_RECOVERY_DIRTY_FILES
-    ).toContain("later.txt");
-  });
+      expect(spawnImpl.mock.calls[0]?.[2]?.env.SYMPHONY_ISSUE_ID).toBe(
+        "issue-2"
+      );
+      expect(inspect).toHaveBeenCalledOnce();
+      expect(await store.loadRun(run.runId, "tenant-1")).toMatchObject({
+        status: "suppressed",
+        lastError: "original retry failure",
+        nextRetryAt: null,
+        recovery: run.recovery,
+      });
+      const other = (await store.loadAllRuns()).find(
+        (candidate) => candidate.issueId === "issue-2"
+      )!;
+      await store.saveRun({
+        ...other,
+        status: "succeeded",
+        processId: null,
+        completedAt: other.updatedAt,
+      });
+      await writeFile(join(repositoryDirectory, "later.txt"), "more work");
+      fetchImpl.mockResolvedValue(
+        createTrackerResponseWithItems(repository, [first])
+      );
+      if (launchFails) {
+        spawnImpl.mockImplementationOnce(() => {
+          throw new Error("launch failed");
+        });
+      }
+      advance();
+      await service.runOnce();
+      expect(
+        spawnImpl.mock.calls[1]?.[2]?.env.SYMPHONY_RECOVERY_DIRTY_FILES
+      ).toContain("later.txt");
+      const records = await store.loadProjectIssueOrchestrations("tenant-1");
+      expect(
+        records.find((record) => record.issueId === run.issueId)
+          ?.failureRetryCount
+      ).toBe(launchFails ? 3 : 2);
+    }
+  );
 
   it("backs off three slow retained checkouts independently across polls", async () => {
     const {
