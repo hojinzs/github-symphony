@@ -6319,8 +6319,9 @@ export class OrchestratorService {
     if (
       latestRun?.status !== "suppressed" ||
       recovery?.kind !== "incomplete-turn-dirty-workspace" ||
-      latestRun.runtimeSession?.exitClassification !==
-        "incomplete-turn-dirty-workspace"
+      (latestRun.retryKind !== "recovery" &&
+        latestRun.runtimeSession?.exitClassification !==
+          "incomplete-turn-dirty-workspace")
     ) {
       return null;
     }
@@ -6852,7 +6853,15 @@ export class OrchestratorService {
         refreshedIssue ??
         resolveTrackerAdapter(tenant.tracker).reviveIssue(tenant, run);
       const recovery = await this.resolveRetryRunRecoveryContext(tenant, run);
-      if (recovery === "unknown") return { issueRecords, recovered: false };
+      if (recovery === "unknown") {
+        // Preserve the recovery context without reserving capacity during backoff.
+        return this.releaseRetryingRun(
+          { ...run, retryKind: "recovery" },
+          issueRecords,
+          now,
+          "Retry released pending workspace inspection."
+        );
+      }
       restarted = await this.startRun(tenant, issue, {
         attempt: run.attempt,
         previousProfileRun: run,

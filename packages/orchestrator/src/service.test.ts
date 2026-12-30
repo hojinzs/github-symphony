@@ -3267,7 +3267,7 @@ Retry hook validation.
     );
   });
 
-  async function createIncompleteDirtyTurn() {
+  async function createIncompleteDirtyTurn(maxConcurrentAgents?: number) {
     process.env.GITHUB_GRAPHQL_TOKEN = "test-token";
     const tempRoot = await mkdtemp(
       join(tmpdir(), "orchestrator-incomplete-dirty-recovery-")
@@ -3275,7 +3275,8 @@ Retry hook validation.
     const repository = await createRepositoryFixture(
       tempRoot,
       "acme",
-      "platform"
+      "platform",
+      { maxConcurrentAgents }
     );
     const store = new OrchestratorFsStore(tempRoot);
     const projectConfig = createProjectConfig(tempRoot, repository);
@@ -3418,6 +3419,95 @@ Retry hook validation.
       },
     };
   }
+
+  it("releases the only slot when a due retry cannot inspect saved work", async () => {
+    const {
+      service,
+      store,
+      repository,
+      workspaceKey,
+      fetchImpl,
+      spawnImpl,
+      advance,
+      repositoryDirectory,
+    } = await createIncompleteDirtyTurn(1);
+    await service.runOnce();
+    const run = (await store.loadRun("run-incomplete", "tenant-1"))!;
+    const dueAt = run.updatedAt;
+    await store.saveRun({
+      ...run,
+      status: "retrying",
+      retryKind: "recovery",
+      issueState: "Todo",
+      nextRetryAt: dueAt,
+      completedAt: null,
+      runtimeSession: null,
+    });
+    await store.saveProjectIssueOrchestrations("tenant-1", [
+      {
+        issueId: run.issueId,
+        identifier: run.issueIdentifier,
+        workspaceKey,
+        completedOnce: false,
+        failureRetryCount: 0,
+        state: "retry_queued",
+        currentRunId: run.runId,
+        retryEntry: { attempt: run.attempt, dueAt, error: run.lastError },
+        updatedAt: dueAt,
+      },
+    ]);
+    const first = {
+      id: "issue-1",
+      identifier: "acme/platform#1",
+      state: "Todo",
+    };
+    fetchImpl
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            nodes: [makeTrackerIssueStateLookupNode(repository, "Todo")],
+          },
+        })
+      )
+      .mockResolvedValue(
+        createTrackerResponseWithItems(repository, [
+          first,
+          { id: "issue-2", identifier: "acme/platform#2", state: "Todo" },
+        ])
+      );
+    const inspect = vi
+      .spyOn(gitModule, "inspectIssueWorkspaceDirtyStatus")
+      .mockRejectedValueOnce(new gitModule.GitInspectionTimeoutError());
+    const poll = await service.runOnce();
+    expect(poll.warnings).toContain(
+      "acme/platform#1: workspace recovery deferred (git_inspection_timeout)"
+    );
+    expect(spawnImpl.mock.calls[0]?.[2]?.env.SYMPHONY_ISSUE_ID).toBe("issue-2");
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(await store.loadRun(run.runId, "tenant-1")).toMatchObject({
+      status: "suppressed",
+      nextRetryAt: null,
+      recovery: run.recovery,
+    });
+    const other = (await store.loadAllRuns()).find(
+      (candidate) => candidate.issueId === "issue-2"
+    )!;
+    await store.saveRun({
+      ...other,
+      status: "succeeded",
+      processId: null,
+      completedAt: other.updatedAt,
+    });
+    await writeFile(join(repositoryDirectory, "later.txt"), "more work");
+    fetchImpl.mockResolvedValue(
+      createTrackerResponseWithItems(repository, [first])
+    );
+    advance();
+    await service.runOnce();
+    expect(
+      spawnImpl.mock.calls[1]?.[2]?.env.SYMPHONY_RECOVERY_DIRTY_FILES
+    ).toContain("later.txt");
+  });
 
   it("backs off three slow retained checkouts independently across polls", async () => {
     const {

@@ -473,7 +473,9 @@ It keeps local commits reachable from HEAD (`git_unpublished_commits`), tracked 
 A later successful publish with a clean worktree allows terminal cleanup.
 `gh-symphony project status` shows the issue and reason when Git defers cleanup
 or recovery. The daemon waits 60 seconds after a failed inspection before
-checking that checkout again. Other issues can still start. Restarting the
+checking that checkout again. A retry waiting for this check releases its slot
+so other issues can start. The daemon keeps the recovery details and refreshes
+the file list before resuming work. Restarting the
 daemon clears the delay. Recovery and cleanup skip optional
 Git locks so a timed-out status check leaves the index available for new commits.
 
