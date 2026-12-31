@@ -122,7 +122,7 @@ jobs:
           Smoke test workflow.
           EOF
 
-          echo "[]" > "${TMPDIR}/config/issues.json"
+          echo "[]" > "${TMPDIR}/config/repo/issues.json"
           git -C "${TMPDIR}/config/repo" init
           git -C "${TMPDIR}/config/repo" remote add origin https://github.com/smoke-org/smoke-repo.git
           sudo chown -R 1000:1000 "${TMPDIR}/config"
@@ -130,9 +130,25 @@ jobs:
           docker run --rm gh-symphony:test gh-symphony --version
           docker run --rm \
             -v "${TMPDIR}/config:/var/lib/gh-symphony" \
-            -e GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/var/lib/gh-symphony/issues.json \
+            -e GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/var/lib/gh-symphony/repo/issues.json \
             gh-symphony:test \
             gh-symphony project start --project-dir /var/lib/gh-symphony/repo --once
+
+          # Exercise the README layout with only the project mounted and the default CMD.
+          default_container="$(docker run -d \
+            -v "${TMPDIR}/config/repo:/var/lib/gh-symphony/repo" \
+            -e GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/var/lib/gh-symphony/repo/issues.json \
+            -w /var/lib/gh-symphony/repo \
+            gh-symphony:test)"
+          trap 'docker rm -fv "${default_container}" >/dev/null 2>&1 || true' EXIT
+          sleep 5
+
+          if [ "$(docker inspect -f '{{.State.Running}}' "${default_container}")" != "true" ]; then
+            docker logs "${default_container}" || true
+            status="$(docker inspect -f '{{.State.ExitCode}}' "${default_container}")"
+            echo "Expected the image default CMD to keep the orchestrator running; got exit ${status}."
+            exit 1
+          fi
 
   standalone-docker-e2e:
     name: Standalone Docker E2E

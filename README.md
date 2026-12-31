@@ -658,7 +658,7 @@ The container writes to two directories:
 - The project folder (`/var/lib/gh-symphony/repo`) holds `WORKFLOW.md`, `.env` and optional skills. Setup writes here, and startup creates `.gh-symphony-start.lock`. For setup, long-running Docker and the first Compose example below, the host project folder must be writable by `1000:1000`. Otherwise startup can fail repeatedly under `unless-stopped`.
 - The config directory (`/var/lib/gh-symphony`) holds `project.json`, status and lifecycle records. With only the project mounted, Docker keeps these in an anonymous volume across restarts of the same container. After you remove the container, a new container will not automatically reuse that volume. To reuse this state, mount a named volume or a host directory writable by the container user.
 
-To run an initialized project as your host user, create `./data` as that user and make sure both the project and `./data` are writable by that UID/GID:
+Add `/data/` to the project’s `.gitignore` to keep local runtime state out of Git. To run an initialized project as your host user, create `./data` as that user and make sure both the project and `./data` are writable by that UID/GID:
 
 ```bash
 mkdir -p ./data
@@ -723,7 +723,7 @@ services:
   gh-symphony:
     image: ghcr.io/hojinzs/github-symphony:latest
     working_dir: /var/lib/gh-symphony/repo
-    user: "${UID:-1000}:${GID:-1000}"
+    user: "${HOST_UID:?Set HOST_UID}:${HOST_GID:?Set HOST_GID}"
     environment:
       GITHUB_GRAPHQL_TOKEN: ${GITHUB_GRAPHQL_TOKEN}
     volumes:
@@ -731,7 +731,13 @@ services:
       - ./data:/var/lib/gh-symphony
 ```
 
-Create `./data` ahead of time and ensure both the project and `./data` are writable by the UID/GID you pass through `user`.
+From the project folder, create `./data` and pass your numeric user and group IDs to Compose. Your user needs write access to both folders. Repeat the `export` in each new shell before running Compose commands.
+
+```bash
+mkdir -p ./data
+export HOST_UID="$(id -u)" HOST_GID="$(id -g)"
+docker compose up -d
+```
 
 For a first-run smoke check against an existing mounted config directory:
 
