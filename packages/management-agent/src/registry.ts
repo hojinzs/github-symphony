@@ -181,22 +181,18 @@ export class AgentRegistry {
       )
         return state;
       const delta = Date.parse(at) - Date.parse(current.desiredSetAt);
-      // A future running decision cannot safely override a confirmed local stop.
-      const clockRollback =
+      // Only local decisions share a clock. A stop also wins a local tie.
+      const localStopAfterLocalStart =
         by === "local-cli" &&
         desired === "stopped" &&
         current.desired === "running" &&
+        current.desiredSetBy === "local-cli";
+      const clockRollback =
+        localStopAfterLocalStart &&
         Date.parse(current.desiredSetAt) > Date.now();
-      // A stop wins an equal-time local start. Replays never refresh the clock.
       if (
         (delta < 0 && !clockRollback) ||
-        (delta === 0 &&
-          by === "local-cli" &&
-          !(
-            desired === "stopped" &&
-            current.desired === "running" &&
-            current.desiredSetBy === "local-cli"
-          ))
+        (delta === 0 && by === "local-cli" && !localStopAfterLocalStart)
       )
         return state;
       const supervision = projectSupervisionSchema.parse({

@@ -35,8 +35,8 @@ async function fixture(desired: "running" | "stopped") {
     force: false,
     signaledAt: time(2010),
   };
-  const lifecycle = join(root, "lifecycle");
-  const write = async (name: string, value: unknown) => {
+  const write = async (name: string, value: unknown, runtime = root) => {
+    const lifecycle = join(runtime, "lifecycle");
     await mkdir(lifecycle, { recursive: true });
     await writeFile(join(lifecycle, name + ".json"), JSON.stringify(value));
   };
@@ -208,19 +208,60 @@ it("orders a matching stop after its start across a backward clock step", async 
   expect(f.owner.localIntents().at(-1)?.requestedAt).toBe(requestedAt);
 });
 
-it("accepts a local stop despite a future running decision", async ({
+it.for(["agent-cli", "control-plane", "local-cli"] as const)(
+  "reconciles an older local stop against a future %s start",
+  async (by, { onTestFinished }) => {
+    const f = await fixture("running");
+    onTestFinished(f.cleanup);
+    const at = new Date(Date.now() + 60000).toISOString();
+    await f.owner.setDesired(
+      f.owner.list()[0].localProjectId,
+      "running",
+      by,
+      at
+    );
+    await f.write("start", f.start);
+    await f.write("stop-intent", f.stop);
+    await f.observe();
+    expect(f.owner.list()[0].supervision).toMatchObject(
+      by === "local-cli"
+        ? { desired: "stopped", desiredSetBy: by }
+        : { desired: "running", desiredSetBy: by, desiredSetAt: at }
+    );
+  }
+);
+
+it("selects the newer local stop across two runtime caches for one folder", async ({
   onTestFinished,
 }) => {
   const f = await fixture("running");
   onTestFinished(f.cleanup);
-  await f.owner.setDesired(
-    f.owner.list()[0].localProjectId,
-    "running",
-    "agent-cli",
-    new Date(Date.now() + 60000).toISOString()
+  const canonical = join(f.directory, "canonical");
+  const alias = join(f.directory, "alias");
+  await f.write("start", f.start, canonical);
+  const instanceId = randomUUID();
+  await f.write(
+    "start",
+    { ...f.start, instanceId, startCause: "boot_recovery" },
+    alias
   );
-  await f.write("start", f.start);
-  await f.write("stop-intent", f.stop);
-  await f.observe();
+  await f.write(
+    "stop-intent",
+    {
+      ...f.stop,
+      target: { ...f.stop.target, instanceId },
+    },
+    alias
+  );
+  const reader = new LocalReadAdapter(
+    f.owner,
+    async () => null,
+    async () => [canonical, alias]
+  );
+  const close = await reader.observeLifecycle();
+  await close();
   expect(f.owner.list()[0].supervision.desired).toBe("stopped");
+  expect(f.owner.localIntents().map((entry) => entry.operation)).toEqual([
+    "stop",
+  ]);
 });
