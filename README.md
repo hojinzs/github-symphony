@@ -639,8 +639,8 @@ The project folder is the runtime source of truth and the address: every command
 The official image is designed for headless orchestration and defaults to:
 
 - image: `ghcr.io/hojinzs/github-symphony:<tag>`
-- project folder mount: `/project`
-- default command: `gh-symphony project start --project-dir <path>`
+- project folder mount: `/var/lib/gh-symphony/repo`
+- default command: `gh-symphony project start --project-dir /var/lib/gh-symphony/repo`
 - runtime user: `symphony` (`UID:GID 1000:1000`)
 
 Supported container environment variables:
@@ -672,18 +672,22 @@ If you need to run the container with your host user instead, pass `--user "$(id
 docker run --rm -it \
   --user "$(id -u):$(id -g)" \
   -e GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token \
-  -v "$(pwd)/data:/var/lib/gh-symphony" \
+  -v "$(pwd):/var/lib/gh-symphony/repo" \
   ghcr.io/hojinzs/github-symphony:latest \
-  gh-symphony project start --project-dir <path> --once
+  gh-symphony project start --project-dir /var/lib/gh-symphony/repo --once
 ```
+
+The image always starts the project at `/var/lib/gh-symphony/repo` by default.
+If you mount the project elsewhere, pass `gh-symphony project start --project-dir /your/mount`
+after the image name. Changing the working directory alone leaves the default command unchanged.
 
 Initialize the mounted project folder once:
 
 ```bash
 docker run --rm -it \
   -e GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token \
-  -v "$(pwd):/project" \
-  -w /project \
+  -v "$(pwd):/var/lib/gh-symphony/repo" \
+  -w /var/lib/gh-symphony/repo \
   ghcr.io/hojinzs/github-symphony:latest \
   gh-symphony setup --non-interactive
 ```
@@ -696,8 +700,8 @@ docker run -d \
   --name gh-symphony \
   --restart unless-stopped \
   -e GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token \
-  -v "$(pwd):/project" \
-  -w /project \
+  -v "$(pwd):/var/lib/gh-symphony/repo" \
+  -w /var/lib/gh-symphony/repo \
   ghcr.io/hojinzs/github-symphony:latest
 ```
 
@@ -708,28 +712,28 @@ services:
   gh-symphony:
     image: ghcr.io/hojinzs/github-symphony:latest
     restart: unless-stopped
-    working_dir: /project
+    working_dir: /var/lib/gh-symphony/repo
     environment:
       GITHUB_GRAPHQL_TOKEN: ${GITHUB_GRAPHQL_TOKEN}
     volumes:
-      - ./:/project
+      - ./:/var/lib/gh-symphony/repo
 ```
 
 Run `gh-symphony setup` once before starting the service so the mounted project
 folder has `WORKFLOW.md`.
 
-If you prefer a host bind mount in `docker compose`, align the container user with the host directory owner:
+To also persist the configuration directory on the host, align the container user with the host directory owner:
 
 ```yaml
 services:
   gh-symphony:
     image: ghcr.io/hojinzs/github-symphony:latest
-    working_dir: /project
+    working_dir: /var/lib/gh-symphony/repo
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       GITHUB_GRAPHQL_TOKEN: ${GITHUB_GRAPHQL_TOKEN}
     volumes:
-      - ./:/project
+      - ./:/var/lib/gh-symphony/repo
       - ./data:/var/lib/gh-symphony
 ```
 
