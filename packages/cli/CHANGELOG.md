@@ -1,5 +1,19 @@
 # @gh-symphony/cli
 
+## 3.0.5
+
+### Patch Changes
+
+- [#1262](https://github.com/hojinzs/github-symphony/pull/1262) [`9c624fb`](https://github.com/hojinzs/github-symphony/commit/9c624fb7c1176856d14819f426a0a92603f07f3b) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Declare a favicon for the `project start --web` dashboard so Chrome no longer requests a missing `/favicon.ico` ([#1259](https://github.com/hojinzs/github-symphony/issues/1259)).
+
+- [#1263](https://github.com/hojinzs/github-symphony/pull/1263) [`d7600e8`](https://github.com/hojinzs/github-symphony/commit/d7600e852774a78af5b69e38852141a13c2b047f) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Keep an older local stop from overriding a newer agent CLI or control plane start when clocks differ ([#1261](https://github.com/hojinzs/github-symphony/issues/1261)).
+
+- [#1257](https://github.com/hojinzs/github-symphony/pull/1257) [`0b01c0c`](https://github.com/hojinzs/github-symphony/commit/0b01c0c2c5e6fb086dff80b3d46f91722a129361) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Upgrade the agent registry to v2 with supervision disabled by default. Supervised projects now remember local starts and stops, including actions taken while the agent was offline ([#1069](https://github.com/hojinzs/github-symphony/issues/1069)).
+
+- [#1260](https://github.com/hojinzs/github-symphony/pull/1260) [`78125d2`](https://github.com/hojinzs/github-symphony/commit/78125d2b5266e78c1c6bd264b3ffaa2df94a37c9) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Include the browser dashboard in the published CLI and report missing dashboard files when starting a project with `--web` ([#1258](https://github.com/hojinzs/github-symphony/issues/1258)).
+
+- [#1255](https://github.com/hojinzs/github-symphony/pull/1255) [`ce1fb50`](https://github.com/hojinzs/github-symphony/commit/ce1fb5054512739a2b6359ff9e73db8c37b76f76) Thanks [@moncher-dev](https://github.com/moncher-dev)! - Preserve command origin across management agent restarts and reject unsupported autostart commands before execution ([#1068](https://github.com/hojinzs/github-symphony/issues/1068)).
+
 ## 3.0.4
 
 ### Patch Changes
