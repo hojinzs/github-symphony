@@ -115,6 +115,7 @@ vi.mock("@gh-symphony/dashboard", () => ({
 }));
 
 vi.mock("@gh-symphony/control-plane", () => ({
+  assertDashboardAvailable: vi.fn(),
   startControlPlaneServer,
 }));
 

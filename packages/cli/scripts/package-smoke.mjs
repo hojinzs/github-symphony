@@ -1,3 +1,4 @@
+import { checkDashboard } from "./dashboard-smoke.mjs";
 import {
   mkdtempSync,
   rmSync,
@@ -68,6 +69,7 @@ try {
   );
   const packageRoot = join(temporaryDirectory, "node_modules/@gh-symphony/cli");
   const dist = join(packageRoot, "dist");
+  await checkDashboard(dist, temporaryDirectory);
   const sdkChunks = readdirSync(dist).filter(
     (name) =>
       name.endsWith(".js") &&

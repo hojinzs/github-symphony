@@ -113,14 +113,10 @@ export function createControlPlaneHandler(options: {
 | -------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
 | `issue_url` on running/retrying rows (§13.3) | `activeRuns[].issueUrl`, `retryQueue[].issueUrl` | Captured from the tracker issue when a run is created; exposed unchanged by `GET /api/v1/state`. |
 
-Static assets are resolved relative to `import.meta.url`:
-
-```typescript
-const clientDist = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "../client/dist"
-);
-```
+The server resolves static assets relative to `import.meta.url`. The bundled CLI
+ships them in `dist/client`. The standalone control-plane package uses Vite's
+`client/dist` output. The monitored project's working directory is never used
+to locate dashboard code.
 
 ---
 

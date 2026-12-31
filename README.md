@@ -383,6 +383,10 @@ where issue identifiers such as `acme/web#42` are URL-encoded as
 `acme%2Fweb%2342`. It is backed by the same JSON API used for status snapshots
 and refresh.
 
+The CLI includes the dashboard client. If its HTML, script or stylesheet is missing,
+`--web` reports the missing file before starting. Reinstall `@gh-symphony/cli`
+or run `pnpm build:cli` from a source checkout. Use `--http` for the JSON API alone.
+
 The browser overview shows the runtime profile, kind and model for each active
 run. Runtime slots show running agents against each profile's cap. An infinity
 symbol means the profile has no separate cap. Global and state limits still apply.
