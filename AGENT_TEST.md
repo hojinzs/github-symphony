@@ -632,6 +632,12 @@ reached marker; eight copied-artifact mutations must fail their reached assertio
 Native macOS runs and Linux container runs are distinct evidence. Neither claims
 native systemd/launchd isolation or preservation of actual managed processes.
 
+### Local intent observation (SL05)
+
+| Scenario                                        | Unit coverage                                                                                           | Docker procedure                                                                                                                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Offline alias stop and live alias start (#1069) | `intent.test.ts` and `registry.test.ts` cover startup, watch, polling, migration and concurrent writes. | After the Compose build run `docker run --rm --network none -i "$SYMPHONY_E2E_IMAGE" node --input-type=module < e2e/agent-local-intent.mjs`. Expect REACHED and PASS for the two-cache stop and alias watch. Changing the fixture origin to agent must fail at REACHED. |
+
 ### Local management adapter contract cases (C03)
 
 Run `./e2e/run-management-agent-e2e.sh` for the isolated Linux Docker contract and

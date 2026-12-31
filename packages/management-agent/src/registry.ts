@@ -17,11 +17,15 @@ import {
 } from "@gh-symphony/orchestrator";
 import {
   LIMITS,
+  projectSupervisionSchema,
+  type SupervisionObservation,
+  type ExitRecord,
   uuidSchema,
   type EnrollmentResponse,
   type ProjectObservation,
 } from "@gh-symphony/management-protocol";
 
+import { localIntentJournal, type LocalIntent } from "./journal.js";
 export interface AgentIdentity {
   environmentId: string;
   agentId: string;
@@ -33,10 +37,29 @@ export interface RegisteredProject {
   canonicalPath: string;
   registeredPath: string;
 }
+export interface ProjectSupervision extends Omit<
+  SupervisionObservation,
+  "restartsInWindow" | "lastExit"
+> {
+  restartWindow: { startedAt: string; count: number };
+  lastExit?: ExitRecord;
+}
+function unsupervised(): ProjectSupervision {
+  const now = new Date().toISOString();
+  return {
+    desired: "unset",
+    desiredSetAt: now,
+    desiredSetBy: "reconciler",
+    state: "idle",
+    restartWindow: { startedAt: now, count: 0 },
+  };
+}
+type ManagedProject = RegisteredProject & { supervision: ProjectSupervision };
 interface RegistryState {
-  version: 1;
+  version: 2;
+  localIntents: LocalIntent[];
   identity: AgentIdentity | null;
-  projects: RegisteredProject[];
+  projects: ManagedProject[];
 }
 /** Local metadata only; the server assigns aggregate project UUIDs. */
 export type LocalInventory = Omit<ProjectObservation, "projectId">;
@@ -99,7 +122,13 @@ export class AgentRegistry {
     });
     try {
       const path = join(canonicalDirectory, "registry.json");
-      let state: RegistryState = { version: 1, identity: null, projects: [] };
+      let migrate = false;
+      let state: RegistryState = {
+        version: 2,
+        localIntents: [],
+        identity: null,
+        projects: [],
+      };
       try {
         const metadata = await lstat(path);
         if (
@@ -110,11 +139,13 @@ export class AgentRegistry {
         ) {
           throw new Error("Agent registry must be a user-only regular file");
         }
-        state = parseState(await readFile(path, "utf8"));
+        ({ state, migrate } = parseState(await readFile(path, "utf8")));
       } catch (error) {
         if (!isMissing(error)) throw error;
       }
-      return new AgentRegistry(canonicalDirectory, lock, state);
+      const registry = new AgentRegistry(canonicalDirectory, lock, state);
+      if (migrate) await registry.update(() => ({ ...state }));
+      return registry;
     } catch (error) {
       await releaseProjectLock(lock);
       throw error;
@@ -125,9 +156,69 @@ export class AgentRegistry {
     this.assertOpen();
     return this.state.identity ? { ...this.state.identity } : null;
   }
-  list(): RegisteredProject[] {
+  list(): ManagedProject[] {
     this.assertOpen();
-    return this.state.projects.map((project) => ({ ...project }));
+    return structuredClone(this.state.projects);
+  }
+  localIntents(): LocalIntent[] {
+    this.assertOpen();
+    return structuredClone(this.state.localIntents);
+  }
+  async setDesired(
+    id: string,
+    desired: ProjectSupervision["desired"],
+    by: ProjectSupervision["desiredSetBy"],
+    at = new Date().toISOString(),
+    requestedAt = at
+  ): Promise<void> {
+    await this.update((state) => {
+      const project = state.projects.find((p) => p.localProjectId === id);
+      if (!project) throw new Error("project_unmanaged");
+      const current = project.supervision;
+      if (
+        by === "local-cli" &&
+        (current.desired === "unset" || desired === "unset")
+      )
+        return state;
+      const delta = Date.parse(at) - Date.parse(current.desiredSetAt);
+      // A future running decision cannot safely override a confirmed local stop.
+      const clockRollback =
+        by === "local-cli" &&
+        desired === "stopped" &&
+        current.desired === "running" &&
+        Date.parse(current.desiredSetAt) > Date.now();
+      // A stop wins an equal-time local start. Replays never refresh the clock.
+      if (
+        (delta < 0 && !clockRollback) ||
+        (delta === 0 &&
+          by === "local-cli" &&
+          !(
+            desired === "stopped" &&
+            current.desired === "running" &&
+            current.desiredSetBy === "local-cli"
+          ))
+      )
+        return state;
+      const supervision = projectSupervisionSchema.parse({
+        ...current,
+        desired,
+        desiredSetBy: by,
+        desiredSetAt: at,
+      });
+      const projects = state.projects.map((p) =>
+        p === project ? { ...p, supervision } : p
+      );
+      const localIntents =
+        by === "local-cli"
+          ? localIntentJournal(state.localIntents, {
+              localProjectId: id,
+              origin: by,
+              operation: desired === "running" ? "start" : "stop",
+              requestedAt,
+            })
+          : state.localIntents;
+      return { ...state, projects, localIntents };
+    });
   }
   async saveIdentity(
     serverOrigin: string,
@@ -163,12 +254,13 @@ export class AgentRegistry {
       return { ...state, identity };
     });
   }
-  async add(path: string): Promise<RegisteredProject> {
+  async add(path: string): Promise<ManagedProject> {
     const registeredPath = resolve(path);
     const canonicalPath = await realpath(registeredPath);
     if (!(await stat(canonicalPath)).isDirectory())
       throw new Error("Project must be a directory");
     const project = {
+      supervision: unsupervised(),
       registeredPath,
       canonicalPath,
       localProjectId: localProjectId(canonicalPath),
@@ -186,7 +278,7 @@ export class AgentRegistry {
         throw new Error("Agent project limit reached");
       return { ...state, projects: [...state.projects, project] };
     });
-    return result;
+    return structuredClone(result);
   }
   async remove(id: string): Promise<void> {
     // Configuration removal never signals, stops, or deletes a local runtime.
@@ -195,7 +287,7 @@ export class AgentRegistry {
       projects: state.projects.filter((entry) => entry.localProjectId !== id),
     }));
   }
-  async resolveManaged(id: string): Promise<RegisteredProject> {
+  async resolveManaged(id: string): Promise<ManagedProject> {
     this.assertOpen();
     const project = this.state.projects.find(
       (entry) => entry.localProjectId === id
@@ -207,7 +299,7 @@ export class AgentRegistry {
         (await realpath(project.canonicalPath)) === project.canonicalPath &&
         (await stat(project.canonicalPath)).isDirectory()
       ) {
-        return { ...project };
+        return structuredClone(project);
       }
     } catch {
       // Missing, moved, or inaccessible folders revoke control identically.
@@ -301,6 +393,7 @@ export class AgentRegistry {
     this.assertOpen();
     const task = this.writes.then(async () => {
       const next = transform(this.state);
+      if (next === this.state) return;
       const path = join(this.directory, "registry.json");
       const temporary = join(this.directory, `.registry-${randomUUID()}`);
       try {
@@ -344,15 +437,16 @@ function validateIdentity(identity: AgentIdentity): void {
   if (origin.protocol !== "https:" || origin.origin !== identity.serverOrigin)
     throw new Error("Invalid agent server origin");
 }
-function parseState(raw: string): RegistryState {
-  let value: RegistryState;
+function parseState(raw: string) {
+  let value: Omit<RegistryState, "version"> & { version: 1 | 2 };
   try {
-    value = JSON.parse(raw) as RegistryState;
+    value = JSON.parse(raw) as typeof value;
   } catch {
     throw new Error("Invalid agent registry");
   }
   if (
-    value.version !== 1 ||
+    !value ||
+    (value.version !== 1 && value.version !== 2) ||
     !Array.isArray(value.projects) ||
     value.projects.length > LIMITS.managedProjectsPerAgent
   )
@@ -369,9 +463,20 @@ function parseState(raw: string): RegistryState {
       ids.has(project.localProjectId)
     )
       throw new Error("Invalid registered project");
+    project.supervision =
+      value.version === 1
+        ? unsupervised()
+        : projectSupervisionSchema.parse(project.supervision);
     ids.add(project.localProjectId);
   }
-  return value;
+  const migrate = value.version === 1;
+  const state: RegistryState = {
+    version: 2,
+    identity: value.identity,
+    projects: value.projects,
+    localIntents: migrate ? [] : localIntentJournal(value.localIntents ?? []),
+  };
+  return { state, migrate };
 }
 
 function metadataSnapshot(metadata: LocalProjectMetadata): {

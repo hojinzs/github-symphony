@@ -153,9 +153,9 @@ Resolve open questions 1 and 2 of the design before the guard values are fixed.
 - Add optional `ProjectObservation.supervision`, `LifecycleOperation`
   `set-autostart`, journal/command `origin`, and an agent capability flag in
   `SessionRequest`.
-- Validation and schemas, with v1 compatibility in both directions: a v1 Control
-  Plane ignores the field, and a Control Plane never sends `set-autostart` to an
-  agent without the capability.
+- Validation and schemas, with v1 compatibility in both directions: omit new fields
+  until server support is confirmed. A Control Plane never sends `set-autostart`
+  to an agent without the capability.
 - **Acceptance:** schema tests for valid, invalid and absent fields; cross-version
   fixtures.
 

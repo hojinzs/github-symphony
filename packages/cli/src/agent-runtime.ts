@@ -41,6 +41,11 @@ export async function runAgentRuntime(
   const ca = config.caFile ? await readFile(config.caFile) : undefined;
   await runForegroundAgent({
     directory: config.dataDirectory,
+    observeLifecycle: (registry) =>
+      createLocalReadAdapter(
+        registry,
+        config.projectConfigDir
+      ).observeLifecycle(),
     agentVersion: __CLI_VERSION__,
     signal: options.signal,
     client:
