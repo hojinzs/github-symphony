@@ -50,6 +50,7 @@ cli → @gh-symphony/control-plane  (--web flag:  JSON API + HTML dashboard)
 packages/control-plane/
 ├── client/
 │   ├── src/
+│   │   ├── favicon.svg              # Dashboard tab icon bundled from index.html
 │   │   ├── main.tsx
 │   │   ├── router.tsx               # TanStack Router instance
 │   │   ├── routes/
