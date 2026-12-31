@@ -156,7 +156,7 @@ jobs:
           Smoke test workflow.
           EOF
 
-          echo "[]" > "${TMPDIR}/config/issues.json"
+          echo "[]" > "${TMPDIR}/config/repo/issues.json"
           git -C "${TMPDIR}/config/repo" init
           git -C "${TMPDIR}/config/repo" remote add origin https://github.com/smoke-org/smoke-repo.git
           sudo chown -R 1000:1000 "${TMPDIR}/config"
@@ -164,16 +164,16 @@ jobs:
           docker run --rm "${IMAGE_REF}" gh-symphony --version
           docker run --rm \
             -v "${TMPDIR}/config:/var/lib/gh-symphony" \
-            -e GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/var/lib/gh-symphony/issues.json \
+            -e GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/var/lib/gh-symphony/repo/issues.json \
             "${IMAGE_REF}" \
             gh-symphony project start --project-dir /var/lib/gh-symphony/repo --once
 
           default_container="$(docker run -d \
-            -v "${TMPDIR}/config:/var/lib/gh-symphony" \
-            -e GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/var/lib/gh-symphony/issues.json \
+            -v "${TMPDIR}/config/repo:/var/lib/gh-symphony/repo" \
+            -e GH_SYMPHONY_FILE_TRACKER_ISSUES_PATH=/var/lib/gh-symphony/repo/issues.json \
             -w /var/lib/gh-symphony/repo \
             "${IMAGE_REF}")"
-          trap 'docker rm -f "${default_container}" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -fv "${default_container}" >/dev/null 2>&1 || true' EXIT
           sleep 5
 
           if [ "$(docker inspect -f '{{.State.Running}}' "${default_container}")" != "true" ]; then
@@ -184,7 +184,7 @@ jobs:
           fi
 
           docker stop "${default_container}"
-          docker rm "${default_container}"
+          docker rm -v "${default_container}"
           trap - EXIT
 
       - name: Ensure release tag
