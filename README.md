@@ -639,8 +639,8 @@ The project folder is the runtime source of truth and the address: every command
 The official image is designed for headless orchestration and defaults to:
 
 - image: `ghcr.io/hojinzs/github-symphony:<tag>`
-- project folder mount: `/project`
-- default command: `gh-symphony project start --project-dir <path>`
+- project folder mount: `/var/lib/gh-symphony/repo`
+- default command: `gh-symphony project start --project-dir /var/lib/gh-symphony/repo`
 - runtime user: `symphony` (`UID:GID 1000:1000`)
 
 Supported container environment variables:
@@ -653,37 +653,35 @@ See
 for GHES endpoints, token brokers, runtime credentials, and tuning knobs used by
 containerized workers.
 
-Supported volume mounts:
+The container writes to two directories:
 
-- a project folder: persists `WORKFLOW.md`, `.env`, optional skills, and runtime state across restarts
+- The project folder (`/var/lib/gh-symphony/repo`) holds `WORKFLOW.md`, `.env` and optional skills. Setup writes here, and startup creates `.gh-symphony-start.lock`. For setup, long-running Docker and the first Compose example below, the host project folder must be writable by `1000:1000`. Otherwise startup can fail repeatedly under `unless-stopped`.
+- The config directory (`/var/lib/gh-symphony`) holds `project.json`, status and lifecycle records. With only the project mounted, Docker keeps these in an anonymous volume across restarts of the same container. After you remove the container, a new container will not automatically reuse that volume. To reuse this state, mount a named volume or a host directory writable by the container user.
 
-Named Docker volumes work as-is. If you use a host bind mount such as `-v ./data:/var/lib/gh-symphony`, the host directory must be writable by `UID:GID 1000:1000` or the container will fail to persist state.
-
-Prepare a bind-mounted host directory:
+To run an initialized project as your host user, create `./data` as that user and make sure both the project and `./data` are writable by that UID/GID:
 
 ```bash
 mkdir -p ./data
-sudo chown -R 1000:1000 ./data
-```
-
-If you need to run the container with your host user instead, pass `--user "$(id -u):$(id -g)"` and make sure the mounted directory is writable by that same UID/GID:
-
-```bash
 docker run --rm -it \
   --user "$(id -u):$(id -g)" \
-  -e GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token \
   -v "$(pwd)/data:/var/lib/gh-symphony" \
+  -e GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token \
+  -v "$(pwd):/var/lib/gh-symphony/repo" \
   ghcr.io/hojinzs/github-symphony:latest \
-  gh-symphony project start --project-dir <path> --once
+  gh-symphony project start --project-dir /var/lib/gh-symphony/repo --once
 ```
+
+The image always starts the project at `/var/lib/gh-symphony/repo` by default.
+If you mount the project elsewhere, pass `gh-symphony project start --project-dir /your/mount`
+after the image name. Changing the working directory alone leaves the default command unchanged.
 
 Initialize the mounted project folder once:
 
 ```bash
 docker run --rm -it \
   -e GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token \
-  -v "$(pwd):/project" \
-  -w /project \
+  -v "$(pwd):/var/lib/gh-symphony/repo" \
+  -w /var/lib/gh-symphony/repo \
   ghcr.io/hojinzs/github-symphony:latest \
   gh-symphony setup --non-interactive
 ```
@@ -696,8 +694,8 @@ docker run -d \
   --name gh-symphony \
   --restart unless-stopped \
   -e GITHUB_GRAPHQL_TOKEN=ghp_your_classic_token \
-  -v "$(pwd):/project" \
-  -w /project \
+  -v "$(pwd):/var/lib/gh-symphony/repo" \
+  -w /var/lib/gh-symphony/repo \
   ghcr.io/hojinzs/github-symphony:latest
 ```
 
@@ -708,32 +706,32 @@ services:
   gh-symphony:
     image: ghcr.io/hojinzs/github-symphony:latest
     restart: unless-stopped
-    working_dir: /project
+    working_dir: /var/lib/gh-symphony/repo
     environment:
       GITHUB_GRAPHQL_TOKEN: ${GITHUB_GRAPHQL_TOKEN}
     volumes:
-      - ./:/project
+      - ./:/var/lib/gh-symphony/repo
 ```
 
 Run `gh-symphony setup` once before starting the service so the mounted project
 folder has `WORKFLOW.md`.
 
-If you prefer a host bind mount in `docker compose`, align the container user with the host directory owner:
+To also persist the configuration directory on the host, align the container user with the host directory owner:
 
 ```yaml
 services:
   gh-symphony:
     image: ghcr.io/hojinzs/github-symphony:latest
-    working_dir: /project
+    working_dir: /var/lib/gh-symphony/repo
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       GITHUB_GRAPHQL_TOKEN: ${GITHUB_GRAPHQL_TOKEN}
     volumes:
-      - ./:/project
+      - ./:/var/lib/gh-symphony/repo
       - ./data:/var/lib/gh-symphony
 ```
 
-Create `./data` ahead of time and ensure it is writable by the UID/GID that you pass through `user`.
+Create `./data` ahead of time and ensure both the project and `./data` are writable by the UID/GID you pass through `user`.
 
 For a first-run smoke check against an existing mounted config directory:
 
